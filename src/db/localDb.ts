@@ -733,12 +733,27 @@ export async function getAllBiometriasEnroladas(): Promise<BiometriaEnroladaReco
 }
 
 export async function getBiometriasByEmail(
-  email: string,
+  identifier: string,
 ): Promise<BiometriaEnroladaRecord[]> {
   try {
+    const normalized = identifier.trim().toLowerCase();
+    if (!normalized) return [];
     const db = await getLocalDb();
     if (!db.objectStoreNames.contains('biometria_enrolada')) return [];
-    return await db.getAllFromIndex('biometria_enrolada', 'by-email', email.toLowerCase());
+    const exact = await db.getAllFromIndex('biometria_enrolada', 'by-email', normalized);
+    if (exact.length > 0) return exact;
+
+    // Respaldo tolerante para username / email normalizado (ej. 'luistech' o prefijo de correo)
+    const all = await db.getAll('biometria_enrolada');
+    return all.filter((rec) => {
+      const recEmail = rec.email.trim().toLowerCase();
+      const recUser = recEmail.includes('@') ? recEmail.split('@')[0] : recEmail;
+      return (
+        recEmail === normalized ||
+        recUser === normalized ||
+        rec.credential_id.trim().toLowerCase() === normalized
+      );
+    });
   } catch {
     return [];
   }

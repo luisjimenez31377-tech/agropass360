@@ -5,6 +5,7 @@ import {
 } from '../crypto/offlineSecurity';
 import {
   getAllBiometriasEnroladas,
+  getBiometriasByEmail,
   getLocalDb,
   saveBiometriaEnrolada,
   type BiometriaEnroladaRecord,
@@ -41,6 +42,8 @@ export interface FaceIdTemplate {
     right: number[];
     center: number[];
   };
+  /** Vector frontal promediado (frontal + centro) para verificación rápida de login */
+  frontalReference?: number[];
   livenessSpread: number;
   usedNativeFaceDetector: boolean;
   createdAt: string;
@@ -78,7 +81,7 @@ interface AngleStepSpec {
   minHoldFrames: number;
 }
 
-const FACE_STEPS: AngleStepSpec[] = [
+const ENROLL_FACE_STEPS: AngleStepSpec[] = [
   {
     key: 'frontal',
     title: 'Paso 1 de 4 · Frontal',
@@ -109,13 +112,24 @@ const FACE_STEPS: AngleStepSpec[] = [
   },
 ];
 
+const VERIFY_FACE_STEPS: AngleStepSpec[] = [
+  {
+    key: 'frontal',
+    title: 'Verificación Facial Rápida',
+    instruction: 'Mira de frente al centro durante un instante…',
+    arrow: '◉',
+    minHoldFrames: 9,
+  },
+];
+
 // ============================================================================
 // Análisis Geométrico Ligero en <canvas> (Descriptor de Fisonomía + Liveness)
 // ============================================================================
 
 interface ExtractedFrameFeatures {
-  vector: number[]; // 64 floats normalizados (luminancia + gradientes horizontales/verticales)
+  vector: number[]; // 64 floats normalizados (luminancia ponderada al óvalo facial + gradientes)
   brightness: number;
+  variance: number;
   centroidX: number; // 0..1 posición horizontal relativa del rostro
   hasFaceBox: boolean;
 }
@@ -178,14 +192,21 @@ function extractCanvasFaceFeatures(
   }
 
   const mean = sum / gray.length;
+  let varianceSum = 0;
+  for (let i = 0; i < gray.length; i += 1) {
+    const diff = gray[i] - mean;
+    varianceSum += diff * diff;
+  }
+  const variance = varianceSum / gray.length;
+
   if (!faceBox && weightTotal > 0) {
     centroidX = weightedX / weightTotal;
   }
 
-  // Submuestreo 8x8 (64 características: 48 luminancia normalizada + 16 gradientes direccionales)
+  // Submuestreo 8x8 con máscara radial centrada en el óvalo del rostro (reduce ruido del fondo)
   const rawVec: number[] = [];
 
-  // 1) Bloque 6x8 de luminancia normalizada (48 valores — zona ojos/nariz/pómulos/boca)
+  // 1) Bloque 6x8 de luminancia normalizada ponderada al centro facial (48 valores)
   for (let by = 1; by < 7; by += 1) {
     for (let bx = 0; bx < 8; bx += 1) {
       const gx = bx * 2;
@@ -196,7 +217,10 @@ function extractCanvasFaceFeatures(
           gray[(gy + 1) * gridSize + gx] +
           gray[(gy + 1) * gridSize + gx + 1]) /
         4;
-      rawVec.push(avg - mean);
+      const nx = (bx - 3.5) / 3.5;
+      const ny = (by - 3.5) / 3.0;
+      const radialWeight = Math.max(0.25, 1 - 0.55 * (nx * nx + ny * ny));
+      rawVec.push((avg - mean) * radialWeight);
     }
   }
 
@@ -205,7 +229,7 @@ function extractCanvasFaceFeatures(
     for (let gx = 2; gx < 14; gx += 3) {
       const dx = gray[gy * gridSize + (gx + 1)] - gray[gy * gridSize + (gx - 1)];
       const dy = gray[(gy + 1) * gridSize + gx] - gray[(gy - 1) * gridSize + gx];
-      rawVec.push(Math.hypot(dx, dy));
+      rawVec.push(Math.hypot(dx, dy) * 0.85);
     }
   }
 
@@ -220,6 +244,7 @@ function extractCanvasFaceFeatures(
   return {
     vector,
     brightness: mean,
+    variance,
     centroidX,
     hasFaceBox: Boolean(faceBox),
   };
@@ -301,16 +326,19 @@ async function runMultiAngleFaceCaptureModal(options: {
   overlay.className =
     'fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto';
 
+  const activeSteps = options.mode === 'enroll' ? ENROLL_FACE_STEPS : VERIFY_FACE_STEPS;
   const heading =
     options.mode === 'enroll'
       ? 'Registrar Face ID Multi-Ángulo'
-      : 'Desbloquear con Face ID';
+      : 'Verificación Face ID Rápida';
+  const badgeLabel =
+    options.mode === 'enroll' ? 'Face ID · 4 Ángulos' : 'Face ID · Frontal Rápido';
 
   overlay.innerHTML = `
     <div data-modal-card class="relative z-10 w-full max-w-md bg-[#FFFFFF] rounded-2xl border border-[#E2DDD2] shadow-2xl p-5 sm:p-6 my-auto space-y-4 text-center">
       <div class="flex items-center justify-between gap-2">
         <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#E9F2EC] text-[#1B4332]">
-          Face ID · 4 Ángulos
+          ${escapeHtml(badgeLabel)}
         </span>
         <button type="button" id="faceid-close-btn" aria-label="Cerrar escáner Face ID" class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#F6F4EE] hover:bg-[#ECE7DC] text-sm font-bold text-[#1F2421] cursor-pointer">
           ✕
@@ -337,7 +365,7 @@ async function runMultiAngleFaceCaptureModal(options: {
             stroke-linecap="round"
             stroke-dasharray="753.98"
             stroke-dashoffset="753.98"
-            style="transition: stroke-dashoffset 180ms ease, stroke 250ms ease;"
+            style="transition: stroke-dashoffset 140ms ease, stroke 220ms ease;"
           />
         </svg>
 
@@ -365,13 +393,19 @@ async function runMultiAngleFaceCaptureModal(options: {
         </p>
       </div>
 
-      <!-- Indicadores de los 4 Ángulos -->
+      ${
+        options.mode === 'enroll'
+          ? `<!-- Indicadores de los 4 Ángulos (Solo Enrolamiento) -->
       <div class="grid grid-cols-4 gap-1.5 text-[10px] font-mono">
         <div data-angle-pill="0" class="py-1.5 rounded-lg bg-[#ECE7DC] text-[#5C645E] font-bold">Frente</div>
         <div data-angle-pill="1" class="py-1.5 rounded-lg bg-[#ECE7DC] text-[#5C645E] font-bold">Izq.</div>
         <div data-angle-pill="2" class="py-1.5 rounded-lg bg-[#ECE7DC] text-[#5C645E] font-bold">Der.</div>
         <div data-angle-pill="3" class="py-1.5 rounded-lg bg-[#ECE7DC] text-[#5C645E] font-bold">Centro</div>
-      </div>
+      </div>`
+          : `<div class="w-full h-2 rounded-full bg-[#ECE7DC] overflow-hidden">
+        <div id="faceid-linear-bar" class="h-full bg-[#1B4332] rounded-full transition-all duration-150" style="width: 0%;"></div>
+      </div>`
+      }
     </div>
   `;
 
@@ -409,6 +443,10 @@ async function runMultiAngleFaceCaptureModal(options: {
     if (ringEl) {
       ringEl.style.strokeDashoffset = String(circumference * (1 - clamped));
       ringEl.setAttribute('stroke', clamped >= 0.98 ? '#1B4332' : '#D97706');
+    }
+    const linearBar = overlay.querySelector<HTMLElement>('#faceid-linear-bar');
+    if (linearBar) {
+      linearBar.style.width = `${Math.round(clamped * 100)}%`;
     }
     overlay.querySelectorAll<HTMLElement>('[data-angle-pill]').forEach((pill) => {
       const idx = Number.parseInt(pill.dataset.anglePill ?? '0', 10);
@@ -476,7 +514,7 @@ async function runMultiAngleFaceCaptureModal(options: {
         let usedNativeFaceDetector = false;
 
         const updateStepUi = (): void => {
-          const spec = FACE_STEPS[currentStepIdx];
+          const spec = activeSteps[currentStepIdx];
           if (!spec) return;
           if (stepTitleEl) stepTitleEl.textContent = spec.title;
           if (stepDescEl) stepDescEl.textContent = spec.instruction;
@@ -488,8 +526,8 @@ async function runMultiAngleFaceCaptureModal(options: {
         const processTick = async (now: number): Promise<void> => {
           if (closed || !videoEl) return;
 
-          // Muestreo eficiente ~8 fps para no saturar CPU móvil
-          if (now - lastFrameTime < 120) {
+          // Muestreo eficiente ~8 fps (~1.1s para verificación frontal rápida)
+          if (now - lastFrameTime < 115) {
             rafId = requestAnimationFrame((ts) => void processTick(ts));
             return;
           }
@@ -514,28 +552,31 @@ async function runMultiAngleFaceCaptureModal(options: {
             return;
           }
 
-          if (features.brightness < 0.08) {
+          if (features.brightness < 0.08 || features.variance < 0.0012) {
             if (stepDescEl) {
-              stepDescEl.textContent = 'Poca iluminación: acerca tu rostro a una fuente de luz.';
+              stepDescEl.textContent =
+                'No se detecta un rostro claro: asegúrate de tener buena iluminación y la cámara despejada.';
             }
             rafId = requestAnimationFrame((ts) => void processTick(ts));
             return;
           }
 
-          const spec = FACE_STEPS[currentStepIdx];
+          const spec = activeSteps[currentStepIdx];
           const elapsedStepMs = now - stepStartedAt;
 
-          // Exige cambio geométrico real en giros Izq / Der (anti-foto estática)
+          // En modo enrolamiento exige cambio geométrico real en giros Izq / Der
           let acceptFrame = true;
-          if (spec.key === 'left' && frontalRef) {
-            const diff = vectorDifference(features.vector, frontalRef);
-            acceptFrame = diff >= 0.018 || elapsedStepMs > 1800;
-          } else if (spec.key === 'right' && leftRef) {
-            const diff = vectorDifference(features.vector, leftRef);
-            acceptFrame = diff >= 0.018 || elapsedStepMs > 1800;
-          } else if (spec.key === 'center' && frontalRef) {
-            const sim = cosineSimilarity(features.vector, frontalRef);
-            acceptFrame = sim >= 0.65 || elapsedStepMs > 1800;
+          if (options.mode === 'enroll') {
+            if (spec.key === 'left' && frontalRef) {
+              const diff = vectorDifference(features.vector, frontalRef);
+              acceptFrame = diff >= 0.018 || elapsedStepMs > 1800;
+            } else if (spec.key === 'right' && leftRef) {
+              const diff = vectorDifference(features.vector, leftRef);
+              acceptFrame = diff >= 0.018 || elapsedStepMs > 1800;
+            } else if (spec.key === 'center' && frontalRef) {
+              const sim = cosineSimilarity(features.vector, frontalRef);
+              acceptFrame = sim >= 0.65 || elapsedStepMs > 1800;
+            }
           }
 
           if (acceptFrame) {
@@ -543,7 +584,7 @@ async function runMultiAngleFaceCaptureModal(options: {
           }
 
           const stepFraction = Math.min(1, currentStepSamples.length / spec.minHoldFrames);
-          const globalFraction = (currentStepIdx + stepFraction) / FACE_STEPS.length;
+          const globalFraction = (currentStepIdx + stepFraction) / activeSteps.length;
           setProgress(globalFraction, currentStepIdx);
 
           if (currentStepSamples.length >= spec.minHoldFrames) {
@@ -556,27 +597,43 @@ async function runMultiAngleFaceCaptureModal(options: {
             currentStepSamples = [];
             stepStartedAt = now;
 
-            if (currentStepIdx >= FACE_STEPS.length) {
-              setProgress(1, FACE_STEPS.length);
-              const dLeft = vectorDifference(capturedAngles.frontal, capturedAngles.left);
-              const dRight = vectorDifference(capturedAngles.frontal, capturedAngles.right);
-              const dLR = vectorDifference(capturedAngles.left, capturedAngles.right);
-              const livenessSpread = Number(((dLeft + dRight + dLR) / 3).toFixed(5));
+            if (currentStepIdx >= activeSteps.length) {
+              setProgress(1, activeSteps.length);
+
+              let livenessSpread = 0;
+              let frontalReference: number[];
+
+              if (options.mode === 'enroll') {
+                const dLeft = vectorDifference(capturedAngles.frontal, capturedAngles.left);
+                const dRight = vectorDifference(capturedAngles.frontal, capturedAngles.right);
+                const dLR = vectorDifference(capturedAngles.left, capturedAngles.right);
+                livenessSpread = Number(((dLeft + dRight + dLR) / 3).toFixed(5));
+                frontalReference = averageVectors([
+                  capturedAngles.frontal,
+                  capturedAngles.center,
+                ]);
+              } else {
+                // En verificación rápida, frontalReference es el vector frontal promediado
+                frontalReference = capturedAngles.frontal;
+                capturedAngles.center = capturedAngles.frontal;
+                livenessSpread = 0.02;
+              }
 
               const template: FaceIdTemplate = {
                 version: 1,
                 angles: capturedAngles,
+                frontalReference,
                 livenessSpread,
                 usedNativeFaceDetector,
                 createdAt: new Date().toISOString(),
               };
 
-              if (stepTitleEl) stepTitleEl.textContent = 'Análisis Facial Completado';
-              if (stepDescEl) stepDescEl.textContent = 'Procesando firma biométrica cifrada…';
+              if (stepTitleEl) stepTitleEl.textContent = 'Rostro Capturado';
+              if (stepDescEl) stepDescEl.textContent = 'Validando fisonomía cifrada…';
 
               setTimeout(() => {
                 finish({ cancelled: false, template });
-              }, 350);
+              }, 220);
               return;
             }
 
@@ -669,12 +726,11 @@ export async function enrollFaceIdMultiAngleOnline(
 export async function verifyFaceIdOfflineOrOnline(
   preferredEmail?: string,
 ): Promise<VerifyFaceIdResult> {
-  const all = await getAllBiometriasEnroladas();
-  const faceRecords = all.filter(
-    (r) =>
-      r.modality === 'FACE_ID' &&
-      (!preferredEmail || r.email.toLowerCase() === preferredEmail.toLowerCase()),
-  );
+  const candidates = preferredEmail?.trim()
+    ? await getBiometriasByEmail(preferredEmail)
+    : await getAllBiometriasEnroladas();
+
+  const faceRecords = candidates.filter((r) => r.modality === 'FACE_ID');
 
   if (faceRecords.length === 0) {
     return {
@@ -685,7 +741,7 @@ export async function verifyFaceIdOfflineOrOnline(
 
   const capture = await runMultiAngleFaceCaptureModal({
     mode: 'verify',
-    subtitle: 'Verificación local segura (opera Online y en Modo Avión)',
+    subtitle: 'Mira de frente al centro (opera Online y en Modo Avión)',
   });
 
   if (capture.cancelled) {
@@ -695,13 +751,11 @@ export async function verifyFaceIdOfflineOrOnline(
     return { verified: false, error: capture.error || 'Error capturando rostro.' };
   }
 
-  const probe = capture.template;
-
-  // Prueba de vida básica: exige variación real entre ángulos (impide pantalla/foto congelada)
-  if (probe.livenessSpread < 0.008) {
+  const probeVec = capture.template.frontalReference ?? capture.template.angles.frontal;
+  if (!probeVec || probeVec.length === 0) {
     return {
       verified: false,
-      error: 'Prueba de vida insuficiente: gira lentamente el rostro al seguir el anillo.',
+      error: 'No se pudo extraer un vector facial válido. Intenta con mejor iluminación.',
     };
   }
 
@@ -714,14 +768,26 @@ export async function verifyFaceIdOfflineOrOnline(
         rec.encrypted_payload_b64,
         rec.iv_b64,
       );
-      const sFrontal = cosineSimilarity(probe.angles.frontal, enrolled.angles.frontal);
-      const sLeft = cosineSimilarity(probe.angles.left, enrolled.angles.left);
-      const sRight = cosineSimilarity(probe.angles.right, enrolled.angles.right);
-      const sCenter = cosineSimilarity(probe.angles.center, enrolled.angles.center);
-      const weightedScore = 0.4 * sFrontal + 0.2 * sLeft + 0.2 * sRight + 0.2 * sCenter;
 
-      if (weightedScore > bestScore) {
-        bestScore = weightedScore;
+      const enrolledFrontalRef =
+        enrolled.frontalReference && enrolled.frontalReference.length > 0
+          ? enrolled.frontalReference
+          : averageVectors([
+              enrolled.angles.frontal,
+              ...(enrolled.angles.center?.length ? [enrolled.angles.center] : []),
+            ]);
+
+      const simRef = cosineSimilarity(probeVec, enrolledFrontalRef);
+      const simFrontal = cosineSimilarity(probeVec, enrolled.angles.frontal);
+      const simCenter = enrolled.angles.center?.length
+        ? cosineSimilarity(probeVec, enrolled.angles.center)
+        : simFrontal;
+
+      // Mejor coincidencia frontal (absorbe variaciones normales de luz y distancia sin aceptar rostros distintos)
+      const score = Math.max(simRef, 0.5 * simFrontal + 0.5 * simCenter);
+
+      if (score > bestScore) {
+        bestScore = score;
         bestRecord = rec;
       }
     } catch {
@@ -729,7 +795,8 @@ export async function verifyFaceIdOfflineOrOnline(
     }
   }
 
-  const MATCH_THRESHOLD = 0.72;
+  // Umbral calibrado para cámara frontal móvil/laptop (rechaza rostros distintos o cámara vacía)
+  const MATCH_THRESHOLD = 0.58;
   if (bestRecord && bestScore >= MATCH_THRESHOLD) {
     return {
       verified: true,

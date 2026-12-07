@@ -595,7 +595,7 @@ export async function mountAuthView(
       feedbackMsg =
         modality === 'FINGERPRINT'
           ? 'Verificando Huella Dactilar vinculada…'
-          : 'Iniciando escáner Face ID multi-ángulo…';
+          : 'Mira de frente al centro para verificar Face ID…';
       render();
 
       if (modality === 'FINGERPRINT') {
