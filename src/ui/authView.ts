@@ -6,10 +6,10 @@ import {
 } from '../crypto/offlineSecurity';
 import {
   generateUUIDv7,
-  getAllBiometriasEnroladas,
+  getBiometriasByEmail,
   getLocalDb,
   SEED_SUPER_ADMIN_ID,
-  type BiometriaEnroladaRecord,
+  type BiometricModality,
   type RolDispositivo,
   type UnidadProduccionRecord,
 } from '../db/localDb';
@@ -70,6 +70,8 @@ const ONLINE_REQUIRED_MSG =
 
 const EYE_OPEN_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const EYE_OFF_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>`;
+const FINGERPRINT_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>`;
+const FACEID_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/></svg>`;
 
 interface GoogleDemoAccount {
   email: string;
@@ -201,7 +203,7 @@ export async function mountAuthView(
   let feedbackMsg = '';
   let feedbackKind: 'error' | 'info' | 'success' = 'info';
   let busy = false;
-  let enrolledBiometrics: BiometriaEnroladaRecord[] = await getAllBiometriasEnroladas();
+  let loginEmailDraft = '';
 
   const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
 
@@ -220,9 +222,6 @@ export async function mountAuthView(
 
   const render = (): void => {
     const online = isNavigatorOnline();
-    const enrolledFingerprint = enrolledBiometrics.find((b) => b.modality === 'FINGERPRINT') ?? null;
-    const enrolledFaceId = enrolledBiometrics.find((b) => b.modality === 'FACE_ID') ?? null;
-    const hasEnrolledBiometrics = Boolean(enrolledFingerprint || enrolledFaceId);
 
     root.innerHTML = `
       <div class="min-h-screen w-full overflow-x-hidden bg-[#F6F4EE] text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
@@ -297,33 +296,57 @@ export async function mountAuthView(
                 <div>
                   <label class="block text-xs font-semibold text-[#5C645E] mb-1">Usuario o correo electrónico</label>
                   <input
+                    id="login-email-input"
                     name="email"
                     type="text"
                     required
                     autocomplete="username"
                     class="agro-input"
                     placeholder="ejemplo@correo.com o productor@gmail.com"
+                    value="${escapeHtml(loginEmailDraft)}"
                   />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-[#5C645E] mb-1">Contraseña</label>
-                  <div class="relative">
-                    <input
-                      name="password"
-                      type="password"
-                      required
-                      autocomplete="current-password"
-                      class="agro-input pr-11"
-                      placeholder="••••••••"
-                    />
+                  <div class="flex items-stretch gap-2">
+                    <div class="relative flex-1 min-w-0">
+                      <input
+                        name="password"
+                        type="password"
+                        required
+                        autocomplete="current-password"
+                        class="agro-input pr-11"
+                        placeholder="••••••••"
+                      />
+                      <button
+                        type="button"
+                        tabindex="-1"
+                        data-toggle-password
+                        aria-label="Mostrar contraseña"
+                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                      >
+                        ${EYE_OPEN_SVG}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      tabindex="-1"
-                      data-toggle-password
-                      aria-label="Mostrar contraseña"
-                      class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                      id="btn-login-fingerprint"
+                      ${busy ? 'disabled' : ''}
+                      title="Iniciar sesión con Huella Dactilar"
+                      aria-label="Iniciar sesión con Huella Dactilar"
+                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#F5ECE3] hover:bg-[#EDE0D1] border border-[#D9C6B2] text-[#7F4F24] flex items-center justify-center transition cursor-pointer"
                     >
-                      ${EYE_OPEN_SVG}
+                      ${FINGERPRINT_SVG}
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-login-faceid"
+                      ${busy ? 'disabled' : ''}
+                      title="Iniciar sesión con Face ID"
+                      aria-label="Iniciar sesión con Face ID"
+                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FCD34D] text-[#B45309] flex items-center justify-center transition cursor-pointer"
+                    >
+                      ${FACEID_SVG}
                     </button>
                   </div>
                 </div>
@@ -332,48 +355,6 @@ export async function mountAuthView(
                   <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
                 </button>
               </form>
-
-              ${
-                hasEnrolledBiometrics
-                  ? `
-                <div class="pt-1 space-y-2">
-                  <p class="text-[11px] font-semibold uppercase tracking-wider text-center text-[#7F4F24]">
-                    Desbloqueo Biométrico Enrolado (Online / Modo Avión)
-                  </p>
-                  <div class="grid grid-cols-1 ${enrolledFingerprint && enrolledFaceId ? 'sm:grid-cols-2' : ''} gap-2.5">
-                    ${
-                      enrolledFingerprint
-                        ? `
-                      <button
-                        type="button"
-                        id="btn-unlock-fingerprint"
-                        ${busy ? 'disabled' : ''}
-                        class="agro-btn-leather w-full text-xs"
-                      >
-                        <span>👆 Desbloquear con Huella Dactilar</span>
-                      </button>
-                    `
-                        : ''
-                    }
-                    ${
-                      enrolledFaceId
-                        ? `
-                      <button
-                        type="button"
-                        id="btn-unlock-faceid"
-                        ${busy ? 'disabled' : ''}
-                        class="agro-btn-amber w-full text-xs"
-                      >
-                        <span>🙂 Desbloquear con Face ID</span>
-                      </button>
-                    `
-                        : ''
-                    }
-                  </div>
-                </div>
-              `
-                  : ''
-              }
             `
                 : `
               ${
@@ -569,47 +550,82 @@ export async function mountAuthView(
       }
     });
 
-    // Desbloquear con Huella Dactilar Enrolada (Online y Modo Avión)
-    root.querySelector('#btn-unlock-fingerprint')?.addEventListener('click', async () => {
-      if (!enrolledFingerprint) return;
-      busy = true;
-      feedbackKind = 'info';
-      feedbackMsg = 'Verificando Huella Dactilar vinculada…';
-      render();
-
-      try {
-        const check = await verifyEnrolledFingerprint(enrolledFingerprint);
-        if (!check.verified) {
-          throw new Error('No se pudo validar la huella dactilar en este dispositivo.');
-        }
-
-        completeSignIn({
-          email: enrolledFingerprint.email,
-          nombre: enrolledFingerprint.nombre,
-          rol: enrolledFingerprint.rol,
-          credentialId: enrolledFingerprint.credential_id,
-          unidadId: enrolledFingerprint.unidad_id || appState.activeUnidadId,
-          provider: 'BIOMETRIC',
-          authenticatedAt: new Date().toISOString(),
-        });
-      } catch (err) {
-        busy = false;
-        feedbackKind = 'error';
-        feedbackMsg = err instanceof Error ? err.message : String(err);
-        render();
-      }
+    const emailInputEl = root.querySelector<HTMLInputElement>('#login-email-input');
+    emailInputEl?.addEventListener('input', () => {
+      loginEmailDraft = emailInputEl.value;
     });
 
-    // Desbloquear con Face ID Multi-Ángulo Enrolado (Online y Modo Avión)
-    root.querySelector('#btn-unlock-faceid')?.addEventListener('click', async () => {
-      if (!enrolledFaceId) return;
+    // Validación estricta previa antes de activar sensores biométricos (Huella o Face ID)
+    const handleStrictBiometricLogin = async (modality: BiometricModality): Promise<void> => {
+      const identifier = (emailInputEl?.value ?? loginEmailDraft).trim().toLowerCase();
+      loginEmailDraft = identifier;
+
+      if (!identifier) {
+        feedbackKind = 'error';
+        feedbackMsg =
+          'Ingresa primero tu correo electrónico registrado para validar tu biometría.';
+        render();
+        return;
+      }
+
+      const accounts = loadLocalAccounts();
+      const userAccount = accounts.find((a) => a.email.toLowerCase() === identifier);
+      const userBiometrics = await getBiometriasByEmail(identifier);
+
+      if (!userAccount && userBiometrics.length === 0) {
+        feedbackKind = 'error';
+        feedbackMsg =
+          'Usuario no registrado. Crea tu cuenta en línea primero antes de usar acceso biométrico.';
+        render();
+        return;
+      }
+
+      const enrolledRecord = userBiometrics.find((b) => b.modality === modality);
+      const modalityLabel = modality === 'FINGERPRINT' ? 'Huella Dactilar' : 'Face ID';
+
+      if (!enrolledRecord) {
+        feedbackKind = 'error';
+        feedbackMsg = `Este usuario aún no tiene configurada la verificación por ${modalityLabel}. Inicia sesión con contraseña y actívala en 'Configurar Biometría'.`;
+        render();
+        return;
+      }
+
       busy = true;
-      feedbackMsg = '';
+      feedbackKind = 'info';
+      feedbackMsg =
+        modality === 'FINGERPRINT'
+          ? 'Verificando Huella Dactilar vinculada…'
+          : 'Iniciando escáner Face ID multi-ángulo…';
       render();
 
-      const res = await verifyFaceIdOfflineOrOnline();
+      if (modality === 'FINGERPRINT') {
+        try {
+          const check = await verifyEnrolledFingerprint(enrolledRecord);
+          if (!check.verified) {
+            throw new Error('No se pudo validar la huella dactilar en este dispositivo.');
+          }
+          completeSignIn({
+            email: enrolledRecord.email,
+            nombre: enrolledRecord.nombre,
+            rol: enrolledRecord.rol,
+            credentialId: enrolledRecord.credential_id,
+            unidadId: enrolledRecord.unidad_id || appState.activeUnidadId,
+            provider: 'BIOMETRIC',
+            authenticatedAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          busy = false;
+          feedbackKind = 'error';
+          feedbackMsg = err instanceof Error ? err.message : String(err);
+          render();
+        }
+        return;
+      }
+
+      const res = await verifyFaceIdOfflineOrOnline(identifier);
       if (res.cancelled) {
         busy = false;
+        feedbackMsg = '';
         render();
         return;
       }
@@ -631,6 +647,14 @@ export async function mountAuthView(
         provider: 'BIOMETRIC',
         authenticatedAt: new Date().toISOString(),
       });
+    };
+
+    root.querySelector('#btn-login-fingerprint')?.addEventListener('click', () => {
+      void handleStrictBiometricLogin('FINGERPRINT');
+    });
+
+    root.querySelector('#btn-login-faceid')?.addEventListener('click', () => {
+      void handleStrictBiometricLogin('FACE_ID');
     });
 
     // Submit Registro (OBLIGATORIAMENTE ONLINE)
@@ -877,14 +901,6 @@ export async function mountAuthView(
           render();
         }
       });
-    });
-
-    // Refresca biometría enrolada si se vuelve a renderizar tras cambios
-    void getAllBiometriasEnroladas().then((fresh) => {
-      if (fresh.length !== enrolledBiometrics.length) {
-        enrolledBiometrics = fresh;
-        render();
-      }
     });
   };
 
