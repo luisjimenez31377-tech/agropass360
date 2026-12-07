@@ -89,7 +89,7 @@ declare global {
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
 const DEFAULT_GOOGLE_CLIENT_ID =
-  '127186423540-kiogdg3q33dkbepmrdv6vlbp9k10vnid.apps.googleusercontent.com';
+  '127186423540-klogdg3q33dk5epmrdv6vlbp9k10vnid.apps.googleusercontent.com';
 const ONLINE_REQUIRED_MSG =
   'Se requiere conexión a internet para crear una cuenta por primera vez y emitir su certificado digital';
 
