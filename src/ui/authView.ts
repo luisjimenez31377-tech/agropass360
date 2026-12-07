@@ -68,6 +68,9 @@ const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
 const ONLINE_REQUIRED_MSG =
   'Se requiere conexión a internet para crear una cuenta por primera vez y emitir su certificado digital';
 
+const EYE_OPEN_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>`;
+
 interface GoogleDemoAccount {
   email: string;
   nombre: string;
@@ -304,14 +307,25 @@ export async function mountAuthView(
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-[#5C645E] mb-1">Contraseña</label>
-                  <input
-                    name="password"
-                    type="password"
-                    required
-                    autocomplete="current-password"
-                    class="agro-input"
-                    placeholder="••••••••"
-                  />
+                  <div class="relative">
+                    <input
+                      name="password"
+                      type="password"
+                      required
+                      autocomplete="current-password"
+                      class="agro-input pr-11"
+                      placeholder="••••••••"
+                    />
+                    <button
+                      type="button"
+                      tabindex="-1"
+                      data-toggle-password
+                      aria-label="Mostrar contraseña"
+                      class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                    >
+                      ${EYE_OPEN_SVG}
+                    </button>
+                  </div>
                 </div>
 
                 <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full">
@@ -381,7 +395,18 @@ export async function mountAuthView(
                   </div>
                   <div>
                     <label class="block text-xs font-semibold text-[#5C645E] mb-1">Contraseña *</label>
-                    <input name="password" type="password" required minlength="6" class="agro-input" placeholder="Mínimo 6 caracteres" />
+                    <div class="relative">
+                      <input name="password" type="password" required minlength="6" autocomplete="new-password" class="agro-input pr-11" placeholder="Mínimo 6 caracteres" />
+                      <button
+                        type="button"
+                        tabindex="-1"
+                        data-toggle-password
+                        aria-label="Mostrar contraseña"
+                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                      >
+                        ${EYE_OPEN_SVG}
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div>
@@ -482,6 +507,18 @@ export async function mountAuthView(
         ${renderInstitutionalFooter('auth')}
       </div>
     `;
+
+    // Botón Mostrar/Ocultar Contraseña (Ojito) en Login y Registro
+    root.querySelectorAll<HTMLButtonElement>('[data-toggle-password]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = btn.parentElement?.querySelector<HTMLInputElement>('input');
+        if (!input) return;
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        btn.innerHTML = showing ? EYE_OPEN_SVG : EYE_OFF_SVG;
+        btn.setAttribute('aria-label', showing ? 'Mostrar contraseña' : 'Ocultar contraseña');
+      });
+    });
 
     // Tabs Login / Registro
     root.querySelectorAll<HTMLButtonElement>('[data-auth-tab]').forEach((btn) => {
