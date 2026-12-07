@@ -1,0 +1,428 @@
+import {
+  getOrCreateLocalRootAuthority,
+  issueLocalDelegationCertificate,
+  registerWebAuthnDeviceCredential,
+} from '../crypto/offlineSecurity';
+import {
+  generateUUIDv7,
+  getConfigValue,
+  getLocalDb,
+  SEED_SUPER_ADMIN_ID,
+  setConfigValue,
+  type EspeciePecuaria,
+  type RolDispositivo,
+  type UnidadProduccionRecord,
+} from '../db/localDb';
+import {
+  getSyncQueueStats,
+  isNavigatorOnline,
+  runDeltaSync,
+  syncTasaBcvOfflineSafe,
+  type SyncRunResult,
+} from '../sync/syncEngine';
+
+export type AppTab = 'panel' | 'registro' | 'auditoria' | 'admin';
+export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
+
+export interface ToastItem {
+  id: string;
+  kind: 'success' | 'warning' | 'error' | 'info';
+  message: string;
+}
+
+export interface SpeciesMeta {
+  code: EspeciePecuaria;
+  label: string;
+  icon: string;
+  defaultMode: 'INDIVIDUAL' | 'LOTE_ANIMAL';
+  metaPlaceholder: string;
+  metaFields: Array<{ key: string; label: string; placeholder: string }>;
+}
+
+export const SPECIES_CATALOG: SpeciesMeta[] = [
+  {
+    code: 'BOVINO',
+    label: 'Bovino',
+    icon: '🐄',
+    defaultMode: 'INDIVIDUAL',
+    metaPlaceholder: 'Hierro, potrero, producción láctea',
+    metaFields: [
+      { key: 'potrero', label: 'Potrero / Lote', placeholder: 'Potrero Norte 4' },
+      { key: 'hierro', label: 'Hierro / Marca', placeholder: 'SR-VE' },
+    ],
+  },
+  {
+    code: 'BUFALINO',
+    label: 'Bufalino',
+    icon: '🐃',
+    defaultMode: 'INDIVIDUAL',
+    metaPlaceholder: 'Módulo de ordeño, registro genealógico',
+    metaFields: [
+      { key: 'modulo', label: 'Módulo / Caño', placeholder: 'Módulo Apure 2' },
+      { key: 'litros_dia', label: 'Litros / día', placeholder: '8.5' },
+    ],
+  },
+  {
+    code: 'EQUINO',
+    label: 'Equino',
+    icon: '🐎',
+    defaultMode: 'INDIVIDUAL',
+    metaPlaceholder: 'Caballeriza, disciplina, microchip',
+    metaFields: [
+      { key: 'caballeriza', label: 'Caballeriza', placeholder: 'Box #12' },
+      { key: 'disciplina', label: 'Disciplina', placeholder: 'Coleo / Trabajo' },
+    ],
+  },
+  {
+    code: 'PORCINO',
+    label: 'Porcino',
+    icon: '🐖',
+    defaultMode: 'LOTE_ANIMAL',
+    metaPlaceholder: 'Camada, nave, cantidad',
+    metaFields: [
+      { key: 'cantidad_lote', label: 'Cantidad en lote', placeholder: '24' },
+      { key: 'nave', label: 'Nave / Corral', placeholder: 'Nave Ceba 3' },
+    ],
+  },
+  {
+    code: 'OVINO',
+    label: 'Ovino',
+    icon: '🐑',
+    defaultMode: 'LOTE_ANIMAL',
+    metaPlaceholder: 'Rebaño, cantidad, esquema sanitario',
+    metaFields: [
+      { key: 'cantidad_lote', label: 'Cabezas en lote', placeholder: '40' },
+      { key: 'corral', label: 'Corral', placeholder: 'Aprisco Sur' },
+    ],
+  },
+  {
+    code: 'CAPRINO',
+    label: 'Caprino',
+    icon: '🐐',
+    defaultMode: 'INDIVIDUAL',
+    metaPlaceholder: 'Aprisco, línea láctea',
+    metaFields: [
+      { key: 'aprisco', label: 'Aprisco', placeholder: 'Aprisco Lara 1' },
+      { key: 'litros_dia', label: 'Litros / día', placeholder: '2.8' },
+    ],
+  },
+  {
+    code: 'AVICOLA',
+    label: 'Avícola',
+    icon: '🐓',
+    defaultMode: 'LOTE_ANIMAL',
+    metaPlaceholder: 'Galpón, número de aves, línea genética',
+    metaFields: [
+      { key: 'galpon', label: 'Galpón', placeholder: 'Galpón B-02' },
+      { key: 'cantidad_lote', label: 'Cantidad de aves', placeholder: '2500' },
+    ],
+  },
+  {
+    code: 'CUNICOLA',
+    label: 'Cunícola',
+    icon: '🐇',
+    defaultMode: 'LOTE_ANIMAL',
+    metaPlaceholder: 'Jaula/módulo, camada, cantidad',
+    metaFields: [
+      { key: 'modulo_jaula', label: 'Módulo / Jaulas', placeholder: 'Bloque C-4' },
+      { key: 'cantidad_lote', label: 'Ejemplares', placeholder: '60' },
+    ],
+  },
+  {
+    code: 'APICOLA',
+    label: 'Apícola',
+    icon: '🐝',
+    defaultMode: 'LOTE_ANIMAL',
+    metaPlaceholder: 'Apiario, colmenas, floración',
+    metaFields: [
+      { key: 'apiario', label: 'Apiario', placeholder: 'Apiario Sierra Nevada' },
+      { key: 'colmenas', label: 'Nro. colmenas', placeholder: '18' },
+    ],
+  },
+];
+
+export const ESTADOS_VENEZUELA = [
+  { code: 'VE-G', name: 'Carabobo' },
+  { code: 'VE-J', name: 'Guárico' },
+  { code: 'VE-V', name: 'Zulia' },
+  { code: 'VE-E', name: 'Barinas' },
+  { code: 'VE-P', name: 'Portuguesa' },
+  { code: 'VE-K', name: 'Lara' },
+  { code: 'VE-C', name: 'Apure' },
+  { code: 'VE-L', name: 'Mérida' },
+  { code: 'VE-S', name: 'Táchira' },
+  { code: 'VE-D', name: 'Aragua' },
+  { code: 'VE-N', name: 'Monagas' },
+  { code: 'VE-B', name: 'Anzoátegui' },
+  { code: 'VE-U', name: 'Yaracuy' },
+  { code: 'VE-H', name: 'Cojedes' },
+  { code: 'VE-I', name: 'Falcón' },
+  { code: 'VE-T', name: 'Trujillo' },
+];
+
+export interface AppState {
+  activeTab: AppTab;
+  role: DemoRoleProfile;
+  online: boolean;
+  simulatedOffline: boolean;
+  pendingSync: number;
+  syncedCount: number;
+  bcvRate: number;
+  bcvFecha: string;
+  bcvStale: boolean;
+  rootPublicKeySpki: string;
+  activeCredentialId: string;
+  activeUnidadId: string;
+  hardwareMode: 'WEBAUTHN_HARDWARE' | 'SIMULATED_LOCAL';
+  pendingAuditPayload: string;
+  lastSyncResult: SyncRunResult | null;
+  toasts: ToastItem[];
+}
+
+export const appState: AppState = {
+  activeTab: 'panel',
+  role: 'PRODUCTOR',
+  online: isNavigatorOnline(),
+  simulatedOffline: false,
+  pendingSync: 0,
+  syncedCount: 0,
+  bcvRate: 45.0,
+  bcvFecha: new Date().toISOString(),
+  bcvStale: true,
+  rootPublicKeySpki: '',
+  activeCredentialId: 'cred-productor-local-001',
+  activeUnidadId: '',
+  hardwareMode: 'SIMULATED_LOCAL',
+  pendingAuditPayload: '',
+  lastSyncResult: null,
+  toasts: [],
+};
+
+type StateListener = () => void;
+const listeners = new Set<StateListener>();
+
+export function subscribeState(listener: StateListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function notifyState(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+export function pushToast(
+  message: string,
+  kind: ToastItem['kind'] = 'info',
+  durationMs = 4000,
+): void {
+  const id = generateUUIDv7();
+  appState.toasts = [...appState.toasts.slice(-3), { id, kind, message }];
+  notifyState();
+  setTimeout(() => {
+    appState.toasts = appState.toasts.filter((t) => t.id !== id);
+    notifyState();
+  }, durationMs);
+}
+
+export function escapeHtml(input: string | number | null | undefined): string {
+  const str = input === null || input === undefined ? '' : String(input);
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function shortHash(hash: string | null | undefined, size = 10): string {
+  if (!hash) return '—';
+  if (hash.length <= size * 2) return hash;
+  return `${hash.slice(0, size)}…${hash.slice(-6)}`;
+}
+
+export function formatBs(usd: number, bcvRate: number): string {
+  if (!Number.isFinite(bcvRate) || bcvRate <= 0) {
+    return 'Bs. —';
+  }
+  const bs = usd * bcvRate;
+  return `Bs. ${bs.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatUsd(usd: number): string {
+  return `$${usd.toLocaleString('en-US', {
+    minimumFractionDigits: usd % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function isEffectivelyOnline(): boolean {
+  return appState.online && !appState.simulatedOffline;
+}
+
+export async function refreshTelemetry(): Promise<void> {
+  const stats = await getSyncQueueStats();
+  appState.pendingSync = stats.pending;
+  appState.syncedCount = stats.synced;
+
+  const rateVal = Number.parseFloat((await getConfigValue('tasa_bcv_usd')) ?? '0');
+  const fechaVal = (await getConfigValue('tasa_bcv_fecha')) ?? new Date().toISOString();
+  if (Number.isFinite(rateVal) && rateVal > 0) {
+    appState.bcvRate = rateVal;
+    appState.bcvFecha = fechaVal;
+  }
+  notifyState();
+}
+
+export async function triggerManualSync(): Promise<SyncRunResult> {
+  if (!isEffectivelyOnline()) {
+    pushToast('Modo Offline activo: los eventos permanecen seguros en IndexedDB.', 'warning');
+    const res: SyncRunResult = {
+      ok: true,
+      mode: 'OFFLINE',
+      processedCount: 0,
+      confirmedCount: 0,
+      rejectedCount: 0,
+      pendingRemaining: appState.pendingSync,
+      rejected: [],
+      message: 'Modo avión / offline activo.',
+      timestamp: new Date().toISOString(),
+    };
+    appState.lastSyncResult = res;
+    notifyState();
+    return res;
+  }
+
+  const result = await runDeltaSync();
+  appState.lastSyncResult = result;
+  await refreshTelemetry();
+  pushToast(result.message, result.ok ? 'success' : 'warning');
+  return result;
+}
+
+export async function refreshBcvRate(): Promise<void> {
+  const bcv = await syncTasaBcvOfflineSafe();
+  if (bcv.tasa_bcv_usd > 0) {
+    appState.bcvRate = bcv.tasa_bcv_usd;
+    appState.bcvFecha = bcv.fecha_actualizacion;
+    appState.bcvStale = bcv.stale;
+  }
+  notifyState();
+}
+
+export async function bootstrapLocalEnvironment(): Promise<void> {
+  const db = await getLocalDb();
+
+  // 1. Garantizar al menos 1 Unidad de Producción inicial para demo inmediata
+  const unidades = await db.getAll('unidades_produccion');
+  let defaultUnit: UnidadProduccionRecord;
+
+  if (unidades.length === 0) {
+    const now = new Date().toISOString();
+    defaultUnit = {
+      id: generateUUIDv7(),
+      nombre: 'Hacienda San Rafael',
+      codigo_estado: 'VE-G',
+      municipio: 'Valencia',
+      vocacion: 'MIXTA',
+      propietario_nombre: 'Agropecuaria San Rafael C.A.',
+      created_at: now,
+      updated_at: now,
+    };
+    await db.put('unidades_produccion', defaultUnit);
+  } else {
+    defaultUnit = unidades[0];
+  }
+  appState.activeUnidadId = defaultUnit.id;
+
+  // 2. Garantizar Autoridad Raíz Local Mini-PKI y Certificados Delegados para demo offline
+  const root = await getOrCreateLocalRootAuthority('Ed25519');
+  appState.rootPublicKeySpki = root.publicKeySpki;
+
+  const ensureDeviceProfile = async (
+    credentialId: string,
+    rol: RolDispositivo,
+    titularNombre: string,
+    unidadId: string | null,
+  ): Promise<'WEBAUTHN_HARDWARE' | 'SIMULATED_LOCAL'> => {
+    const existingKey = await db.get('keystore_local', credentialId);
+    const existingCred = await db.get('credenciales_dispositivo', credentialId);
+
+    let mode: 'WEBAUTHN_HARDWARE' | 'SIMULATED_LOCAL' = existingKey?.webAuthnMode ?? 'SIMULATED_LOCAL';
+
+    if (!existingKey) {
+      const reg = await registerWebAuthnDeviceCredential({
+        credentialId,
+        titularNombre,
+        preferSimulation: true, // Evita popups biométricos inesperados al arrancar
+      });
+      mode = reg.webAuthnMode;
+    }
+
+    if (!existingCred || !existingCred.delegation_cert) {
+      await issueLocalDelegationCertificate({
+        credentialId,
+        unidadId,
+        rol,
+        titularNombre,
+        codigoEstado: defaultUnit.codigo_estado,
+      });
+    }
+
+    return mode;
+  };
+
+  const prodMode = await ensureDeviceProfile(
+    'cred-productor-local-001',
+    'PRODUCTOR',
+    'Ing. Carlos Mendoza (Productor / Vet.)',
+    defaultUnit.id,
+  );
+  await ensureDeviceProfile(
+    'cred-inspector-local-001',
+    'INSPECTOR',
+    'Dra. Elena Vargas (Inspector Sanitario)',
+    defaultUnit.id,
+  );
+  await ensureDeviceProfile(
+    SEED_SUPER_ADMIN_ID,
+    'SUPER_ADMIN',
+    'Super Admin Nacional (AgroPass 360)',
+    null,
+  );
+
+  appState.hardwareMode = prodMode;
+  appState.activeCredentialId = 'cred-productor-local-001';
+
+  // 3. Tasa BCV inicial si sigue en '0'
+  const currentRate = Number.parseFloat((await getConfigValue('tasa_bcv_usd')) ?? '0');
+  if (!Number.isFinite(currentRate) || currentRate <= 0) {
+    await setConfigValue('tasa_bcv_usd', '45.50');
+    await setConfigValue('tasa_bcv_fecha', new Date().toISOString());
+    appState.bcvRate = 45.5;
+  } else {
+    appState.bcvRate = currentRate;
+  }
+
+  await refreshTelemetry();
+  void refreshBcvRate();
+}
+
+export function switchDemoRole(role: DemoRoleProfile): void {
+  appState.role = role;
+  if (role === 'PRODUCTOR') {
+    appState.activeCredentialId = 'cred-productor-local-001';
+    if (appState.activeTab === 'admin') appState.activeTab = 'registro';
+  } else if (role === 'INSPECTOR') {
+    appState.activeCredentialId = 'cred-inspector-local-001';
+    appState.activeTab = 'auditoria';
+  } else {
+    appState.activeCredentialId = SEED_SUPER_ADMIN_ID;
+    appState.activeTab = 'admin';
+  }
+  notifyState();
+}

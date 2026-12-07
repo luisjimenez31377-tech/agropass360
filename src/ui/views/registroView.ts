@@ -1,0 +1,919 @@
+import {
+  GENESIS_HASH,
+  signChainedEvent,
+  type SignedEventEnvelope,
+} from '../../crypto/offlineSecurity';
+import {
+  generateUUIDv7,
+  getLocalDb,
+  type AnimalRecord,
+  type CategoriaEvento,
+  type EspeciePecuaria,
+  type LoteCultivoRecord,
+  type ModalidadRegistro,
+  type PropositoAnimal,
+  type SexoAnimal,
+} from '../../db/localDb';
+import {
+  compressImageToWebP,
+  processAndStoreEvidence,
+  type CompressedWebPResult,
+} from '../../media/imageProcessor';
+import {
+  generateSignedQrDataUrl,
+  isWebNfcSupported,
+  writeSignedEventToNfc,
+} from '../../nfc/hybridReaderWriter';
+import { enqueueSignedEnvelope } from '../../sync/syncEngine';
+import {
+  appState,
+  escapeHtml,
+  notifyState,
+  pushToast,
+  refreshTelemetry,
+  shortHash,
+  SPECIES_CATALOG,
+} from '../state';
+
+type RegistroSubTab = 'cultivos' | 'pecuario' | 'evento';
+
+interface IssuedPassportState {
+  title: string;
+  subtitle: string;
+  payload: string;
+  qrDataUrl: string;
+  envelope: SignedEventEnvelope;
+  photoPreviewUrl: string | null;
+  photoSizeKb: number | null;
+  nfcWrittenUid: string | null;
+}
+
+let activeSubTab: RegistroSubTab = 'pecuario';
+let selectedSpecies: EspeciePecuaria = 'BOVINO';
+let selectedModalidad: ModalidadRegistro = 'INDIVIDUAL';
+let stagedPhotoFile: File | null = null;
+let stagedCompressed: CompressedWebPResult | null = null;
+let stagedPhotoUrl: string | null = null;
+let issuedPassport: IssuedPassportState | null = null;
+
+function clearStagedPhoto(): void {
+  if (stagedPhotoUrl) {
+    URL.revokeObjectURL(stagedPhotoUrl);
+  }
+  stagedPhotoFile = null;
+  stagedCompressed = null;
+  stagedPhotoUrl = null;
+}
+
+function renderPhotoDropzone(): string {
+  return `
+    <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <label class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+          Evidencia Fotográfica WebP (~60–80 KB Offline)
+        </label>
+        <span class="font-mono text-[11px] text-[#7F4F24]">SHA-256 vinculado a firma</span>
+      </div>
+      <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+        <label class="agro-btn-secondary shrink-0">
+          <span>📸 Capturar / Subir Foto</span>
+          <input id="registro-photo-input" type="file" accept="image/*" capture="environment" class="hidden" />
+        </label>
+        <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1">
+          ${
+            stagedCompressed && stagedPhotoUrl
+              ? `<div class="flex items-center gap-3">
+                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-cover border border-[#D5CEC0]" />
+                  <div class="font-mono text-[11px] space-y-0.5">
+                    <p class="font-bold text-[#1B4332]">✔ WebP ${(stagedCompressed.peso_bytes / 1024).toFixed(1)} KB (${stagedCompressed.width}×${stagedCompressed.height})</p>
+                    <p class="text-[#5C645E]">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
+                  </div>
+                </div>`
+              : 'Opcional. Se comprime automáticamente en navegador a WebP y se guarda en IndexedDB.'
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderPassportCard(): string {
+  if (!issuedPassport) return '';
+  const nfcSupported = isWebNfcSupported();
+  const { envelope } = issuedPassport;
+
+  return `
+    <section class="agro-card overflow-hidden border-2 border-[#1B4332]">
+      <div class="bg-[#1B4332] text-white px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div>
+          <p class="font-mono text-[11px] uppercase tracking-wider text-[#B7E4C7]">Pasaporte Criptográfico Emitido · Hash-Chain Seq #${envelope.event.seq}</p>
+          <h3 class="text-lg font-bold">${escapeHtml(issuedPassport.title)}</h3>
+          <p class="text-xs text-[#D8F3DC]">${escapeHtml(issuedPassport.subtitle)}</p>
+        </div>
+        <span class="font-mono text-xs bg-white/15 px-3 py-1 rounded-full self-start sm:self-center">
+          ${escapeHtml(envelope.alg)} · Offline OK
+        </span>
+      </div>
+
+      <div class="p-5 grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+        <!-- QR Descargable -->
+        <div class="flex flex-col items-center p-4 rounded-2xl bg-[#FCFBF8] border border-[#E2DDD2]">
+          <img src="${issuedPassport.qrDataUrl}" alt="Código QR Pasaporte AgroPass 360" class="w-48 h-48 rounded-xl border border-[#E2DDD2] bg-white p-1.5" />
+          <a
+            href="${issuedPassport.qrDataUrl}"
+            download="agropass360-${escapeHtml(envelope.event.event_id.slice(0, 8))}.png"
+            class="mt-3 agro-btn-secondary w-full text-xs"
+          >
+            ⬇️ Descargar QR (.png)
+          </a>
+        </div>
+
+        <!-- Metadatos Criptográficos y Acciones NFC -->
+        <div class="md:col-span-2 space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+              <span class="text-[#5C645E] block">Event ID (UUIDv7)</span>
+              <span class="font-semibold text-[#1B4332]">${escapeHtml(shortHash(envelope.event.event_id, 10))}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+              <span class="text-[#5C645E] block">Event Hash (SHA-256)</span>
+              <span class="font-semibold text-[#1B4332]">${escapeHtml(shortHash(envelope.event_hash, 10))}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+              <span class="text-[#5C645E] block">UID Físico NFC</span>
+              <span class="font-semibold text-[#7F4F24]">${escapeHtml(issuedPassport.nfcWrittenUid ?? envelope.event.nfc_uid ?? 'Modo QR (sin chip)')}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+              <span class="text-[#5C645E] block">foto_sha256</span>
+              <span class="font-semibold text-[#7F4F24]">${escapeHtml(shortHash(envelope.event.foto_sha256, 8))}</span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2.5 pt-2">
+            <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'}">
+              <span>📡 Grabar en Tag NFC${nfcSupported ? '' : ' (Android Web NFC)'}</span>
+            </button>
+            <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary">
+              <span>📋 Copiar Payload</span>
+            </button>
+            <button type="button" id="btn-send-to-audit" class="agro-btn-amber">
+              <span>🔍 Probar en Auditoría Offline</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+export async function renderRegistroView(container: HTMLElement): Promise<void> {
+  const db = await getLocalDb();
+  const [unidades, animales, lotes] = await Promise.all([
+    db.getAll('unidades_produccion'),
+    db.getAll('animales'),
+    db.getAll('lotes_cultivo'),
+  ]);
+
+  const activeSpeciesMeta =
+    SPECIES_CATALOG.find((s) => s.code === selectedSpecies) ?? SPECIES_CATALOG[0];
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const unitOptions = unidades
+    .map(
+      (u) =>
+        `<option value="${escapeHtml(u.id)}" ${u.id === appState.activeUnidadId ? 'selected' : ''}>${escapeHtml(u.nombre)} (${escapeHtml(u.codigo_estado)})</option>`,
+    )
+    .join('');
+
+  container.innerHTML = `
+    <div class="space-y-6">
+      <section class="agro-card p-5 sm:p-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
+              Emisión Offline con Firma Hardware
+            </span>
+            <h2 class="mt-2 text-2xl font-bold text-[#1B4332]">Registro Unificado Agropecuario</h2>
+          </div>
+          <!-- Sub-tabs -->
+          <div class="inline-flex rounded-xl bg-[#F6F4EE] p-1 border border-[#E2DDD2]">
+            <button type="button" data-subtab="pecuario" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'pecuario' ? 'bg-[#7F4F24] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+            }">🐄 Pecuario (9)</button>
+            <button type="button" data-subtab="cultivos" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'cultivos' ? 'bg-[#1B4332] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+            }">🌾 Cultivos</button>
+            <button type="button" data-subtab="evento" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+            }">💉 Evento Sanitario</button>
+          </div>
+        </div>
+
+        ${
+          activeSubTab === 'pecuario'
+            ? `
+            <form id="form-pecuario" class="space-y-5">
+              <!-- Selector Visual de 9 Especies -->
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wide text-[#7F4F24] mb-2.5">
+                  1. Selecciona la Especie Pecuaria (9 Especies Soportadas)
+                </label>
+                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
+                  ${SPECIES_CATALOG.map(
+                    (sp) => `
+                      <button
+                        type="button"
+                        data-species="${sp.code}"
+                        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition cursor-pointer ${
+                          selectedSpecies === sp.code
+                            ? 'bg-[#7F4F24] text-white border-[#7F4F24] shadow-sm'
+                            : 'bg-[#FCFBF8] text-[#1F2421] border-[#E2DDD2] hover:border-[#7F4F24]'
+                        }"
+                      >
+                        <span class="text-2xl">${sp.icon}</span>
+                        <span class="mt-1 text-[11px] font-bold leading-tight">${sp.label}</span>
+                      </button>
+                    `,
+                  ).join('')}
+                </div>
+              </div>
+
+              <!-- Modalidad INDIVIDUAL vs LOTE_ANIMAL -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción</label>
+                  <select name="unidad_id" class="agro-input" required>${unitOptions}</select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Modalidad de Registro</label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-modalidad="INDIVIDUAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      selectedModalidad === 'INDIVIDUAL'
+                        ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                        : 'bg-[#FCFBF8] text-[#5C645E] border-[#D5CEC0]'
+                    }">🏷️ INDIVIDUAL</button>
+                    <button type="button" data-modalidad="LOTE_ANIMAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      selectedModalidad === 'LOTE_ANIMAL'
+                        ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                        : 'bg-[#FCFBF8] text-[#5C645E] border-[#D5CEC0]'
+                    }">📦 LOTE_ANIMAL</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Identificador Visual (Arete/Chip/Lote) *</label>
+                  <input name="identificador_visual" type="text" required class="agro-input font-mono" placeholder="${selectedModalidad === 'INDIVIDUAL' ? 'VE-G-00482' : 'LOTE-2026-01'}" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre / Referencia</label>
+                  <input name="nombre" type="text" class="agro-input" placeholder="Ej. Tormenta / Galpón Norte" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Raza / Línea Genética *</label>
+                  <input name="raza" type="text" required class="agro-input" placeholder="Ej. Carora, Brahman, Cobb 500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Propósito *</label>
+                  <select name="proposito" class="agro-input" required>
+                    <option value="LECHE">LECHE</option>
+                    <option value="CEBA">CEBA</option>
+                    <option value="CRIA">CRIA</option>
+                    <option value="DEPORTE">DEPORTE</option>
+                    <option value="TRABAJO">TRABAJO</option>
+                    <option value="POSTURA">POSTURA</option>
+                    <option value="MIEL">MIEL</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Sexo</label>
+                  <select name="sexo" class="agro-input">
+                    <option value="H">Hembra (H)</option>
+                    <option value="M">Macho (M)</option>
+                    <option value="MIXTO" ${selectedModalidad === 'LOTE_ANIMAL' ? 'selected' : ''}>Mixto (Lote)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Peso Actual (kg)</label>
+                  <input name="peso_actual_kg" type="number" step="0.1" min="0" class="agro-input font-mono" placeholder="420.5" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Fecha Nacimiento / Ingreso</label>
+                  <input name="fecha_nacimiento" type="date" value="${todayStr}" class="agro-input font-mono" />
+                </div>
+              </div>
+
+              <!-- Atributos Dinámicos JSON por Especie -->
+              <div class="p-4 rounded-2xl bg-[#F5ECE3]/60 border border-[#E2DDD2]">
+                <p class="text-xs font-bold uppercase tracking-wide text-[#7F4F24] mb-3">
+                  Atributos Dinámicos (<span class="font-mono">metadatos_especie</span> JSON) · ${activeSpeciesMeta.icon} ${activeSpeciesMeta.label}
+                </p>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  ${activeSpeciesMeta.metaFields
+                    .map(
+                      (field) => `
+                        <div>
+                          <label class="block text-xs font-semibold text-[#5C645E] mb-1">${escapeHtml(field.label)}</label>
+                          <input data-meta-key="${escapeHtml(field.key)}" type="text" class="agro-input" placeholder="${escapeHtml(field.placeholder)}" />
+                        </div>
+                      `,
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <!-- Vacuna / Sanidad Inicial -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Vacuna / Tratamiento Inicial</label>
+                  <input name="producto_aplicado" type="text" class="agro-input" placeholder="Ej. Fiebre Aftosa / Ivermectina" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Dosis</label>
+                  <input name="dosis" type="text" class="agro-input" placeholder="Ej. 2 ml subcutáneo" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Días de Retiro Sanitario</label>
+                  <input name="dias_retiro" type="number" min="0" value="0" class="agro-input font-mono" />
+                </div>
+              </div>
+
+              ${renderPhotoDropzone()}
+
+              <div class="flex justify-end">
+                <button type="submit" class="agro-btn-primary w-full sm:w-auto">
+                  <span>🔐 Firmar y Emitir Pasaporte Pecuario</span>
+                </button>
+              </div>
+            </form>
+          `
+            : activeSubTab === 'cultivos'
+              ? `
+            <form id="form-cultivo" class="space-y-5">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción</label>
+                  <select name="unidad_id" class="agro-input" required>${unitOptions}</select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Código de Parcela / Lote *</label>
+                  <input name="codigo_lote" type="text" required class="agro-input font-mono" placeholder="PARC-MAIZ-2026-A" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Rubro Agrícola *</label>
+                  <input name="rubro" type="text" required class="agro-input" placeholder="Maíz Blanco, Café, Cacao, Papa" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Variedad</label>
+                  <input name="variedad" type="text" class="agro-input" placeholder="Ej. Híbrido INIA / Criollo" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Superficie (ha) *</label>
+                  <input name="superficie_ha" type="number" step="0.1" min="0.1" required class="agro-input font-mono" placeholder="12.5" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Fecha de Siembra *</label>
+                  <input name="fecha_siembra" type="date" value="${todayStr}" required class="agro-input font-mono" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Fecha Estimada de Cosecha</label>
+                  <input name="fecha_cosecha_estimada" type="date" class="agro-input font-mono" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Agroinsumos Aplicados</label>
+                  <input name="agroinsumos" type="text" class="agro-input" placeholder="Ej. Biofertilizante NPK + Trichoderma" />
+                </div>
+              </div>
+
+              ${renderPhotoDropzone()}
+
+              <div class="flex justify-end">
+                <button type="submit" class="agro-btn-primary w-full sm:w-auto">
+                  <span>🔐 Firmar y Emitir Pasaporte de Cosecha</span>
+                </button>
+              </div>
+            </form>
+          `
+              : `
+            <form id="form-evento" class="space-y-5">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Entidad Registrada (Animal o Lote) *</label>
+                  <select name="target_entity" class="agro-input" required>
+                    <option value="">— Selecciona un registro existente —</option>
+                    ${animales
+                      .map(
+                        (a) =>
+                          `<option value="ANIMAL:${escapeHtml(a.id)}">🐾 [${escapeHtml(a.especie)}] ${escapeHtml(a.nombre || a.identificador_visual)} (${escapeHtml(a.identificador_visual)})</option>`,
+                      )
+                      .join('')}
+                    ${lotes
+                      .map(
+                        (l) =>
+                          `<option value="LOTE:${escapeHtml(l.id)}">🌾 [LOTE] ${escapeHtml(l.rubro)} (${escapeHtml(l.codigo_lote)})</option>`,
+                      )
+                      .join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Categoría de Evento *</label>
+                  <select name="categoria_evento" class="agro-input" required>
+                    <option value="VACUNA">VACUNA</option>
+                    <option value="DESPARASITACION">DESPARASITACION</option>
+                    <option value="HERRAJE">HERRAJE</option>
+                    <option value="COSECHA">COSECHA</option>
+                    <option value="INSUMO">INSUMO</option>
+                    <option value="MOVILIZACION">MOVILIZACION</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Descripción Clínica / Productiva *</label>
+                <input name="descripcion" type="text" required class="agro-input" placeholder="Ej. Refuerzo Aftosa ciclo 2026 / Despacho a centro de acopio" />
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Producto / Vacuna Aplicada</label>
+                  <input name="producto_aplicado" type="text" class="agro-input" placeholder="Ej. Oxitetraciclina LA" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Dosis</label>
+                  <input name="dosis" type="text" class="agro-input" placeholder="Ej. 10 ml IM" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Días de Retiro (Alerta Sanitaria)</label>
+                  <input name="dias_retiro" type="number" min="0" value="0" class="agro-input font-mono" />
+                </div>
+              </div>
+
+              ${renderPhotoDropzone()}
+
+              <div class="flex justify-end">
+                <button type="submit" class="agro-btn-amber w-full sm:w-auto">
+                  <span>⛓️ Encadenar Evento en Hash-Chain</span>
+                </button>
+              </div>
+            </form>
+          `
+        }
+      </section>
+
+      <div id="passport-output-slot">${renderPassportCard()}</div>
+    </div>
+  `;
+
+  // Sub-tabs
+  container.querySelectorAll<HTMLButtonElement>('[data-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeSubTab = btn.dataset.subtab as RegistroSubTab;
+      clearStagedPhoto();
+      void renderRegistroView(container);
+    });
+  });
+
+  // Selector 9 especies
+  container.querySelectorAll<HTMLButtonElement>('[data-species]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const spCode = btn.dataset.species as EspeciePecuaria;
+      selectedSpecies = spCode;
+      const meta = SPECIES_CATALOG.find((s) => s.code === spCode);
+      if (meta) {
+        selectedModalidad = meta.defaultMode;
+      }
+      void renderRegistroView(container);
+    });
+  });
+
+  // Selector modalidad
+  container.querySelectorAll<HTMLButtonElement>('[data-modalidad]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedModalidad = btn.dataset.modalidad as ModalidadRegistro;
+      void renderRegistroView(container);
+    });
+  });
+
+  // Input de foto WebP
+  const photoInput = container.querySelector<HTMLInputElement>('#registro-photo-input');
+  photoInput?.addEventListener('change', async () => {
+    const file = photoInput.files?.[0];
+    if (!file) return;
+    const statusEl = container.querySelector<HTMLElement>('#registro-photo-status');
+    if (statusEl) statusEl.textContent = 'Comprimiendo imagen a WebP (~60–80 KB)…';
+    try {
+      clearStagedPhoto();
+      const compressed = await compressImageToWebP(file);
+      stagedPhotoFile = file;
+      stagedCompressed = compressed;
+      stagedPhotoUrl = URL.createObjectURL(compressed.blob);
+      pushToast(
+        `Foto comprimida a ${(compressed.peso_bytes / 1024).toFixed(1)} KB WebP.`,
+        'success',
+      );
+      void renderRegistroView(container);
+    } catch (err) {
+      pushToast(
+        `Error comprimiendo imagen: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  });
+
+  // Form Pecuario
+  container.querySelector<HTMLFormElement>('#form-pecuario')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(form);
+    const unidadId = String(fd.get('unidad_id') || appState.activeUnidadId);
+    const identificador = String(fd.get('identificador_visual') || '').trim();
+    const nombre = String(fd.get('nombre') || '').trim() || null;
+    const raza = String(fd.get('raza') || '').trim();
+    const proposito = String(fd.get('proposito') || 'CRIA') as PropositoAnimal;
+    const sexo = String(fd.get('sexo') || 'H') as SexoAnimal;
+    const pesoRaw = String(fd.get('peso_actual_kg') || '').trim();
+    const fechaNac = String(fd.get('fecha_nacimiento') || '').trim() || null;
+    const producto = String(fd.get('producto_aplicado') || '').trim() || null;
+    const dosis = String(fd.get('dosis') || '').trim() || null;
+    const diasRetiro = Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0);
+
+    const metaObj: Record<string, string> = {};
+    form.querySelectorAll<HTMLInputElement>('[data-meta-key]').forEach((input) => {
+      const k = input.dataset.metaKey;
+      const v = input.value.trim();
+      if (k && v) metaObj[k] = v;
+    });
+
+    const animalId = generateUUIDv7();
+    const nowIso = new Date().toISOString();
+    const fechaFinRetiro =
+      diasRetiro > 0
+        ? new Date(Date.now() + diasRetiro * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+        : null;
+
+    try {
+      let fotoSha256: string | null = null;
+      let photoPreviewUrl: string | null = null;
+      let photoSizeKb: number | null = null;
+
+      if (stagedPhotoFile) {
+        const saved = await processAndStoreEvidence({
+          file: stagedPhotoFile,
+          unidadId,
+          entidadTipo: 'ANIMAL',
+          entidadId: animalId,
+        });
+        fotoSha256 = saved.record.foto_sha256;
+        photoSizeKb = saved.record.peso_bytes / 1024;
+        photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
+      }
+
+      const { envelope, eventRecord } = await signChainedEvent({
+        credentialId: appState.activeCredentialId,
+        unidadId,
+        entidadTipo: 'ANIMAL',
+        entidadId: animalId,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        categoriaEvento: producto ? 'VACUNA' : 'INSUMO',
+        descripcion: `Alta ${selectedSpecies} (${selectedModalidad}) ${identificador}${nombre ? ` - ${nombre}` : ''}, raza ${raza}`,
+        productoAplicado: producto,
+        dosis,
+        diasRetiro,
+        nfcUid: null,
+        fotoSha256,
+        requireBiometric: false,
+      });
+
+      const animalRecord: AnimalRecord = {
+        id: animalId,
+        unidad_id: unidadId,
+        especie: selectedSpecies,
+        modalidad_registro: selectedModalidad,
+        identificador_visual: identificador,
+        nfc_uid: null,
+        nombre,
+        raza,
+        sexo,
+        fecha_nacimiento: fechaNac,
+        proposito,
+        peso_actual_kg: pesoRaw ? Number.parseFloat(pesoRaw) : null,
+        metadatos_especie: Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj) : null,
+        estado_sanitario: diasRetiro > 0 ? 'EN_RETIRO' : 'APTO',
+        fecha_fin_retiro: fechaFinRetiro,
+        ultimo_hash: eventRecord.event_hash,
+        seq_actual: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
+      await tx.objectStore('animales').put(animalRecord);
+      await tx.objectStore('eventos_trazabilidad').put(eventRecord);
+      await tx.done;
+
+      await enqueueSignedEnvelope({ envelope });
+      const qr = await generateSignedQrDataUrl(envelope);
+
+      issuedPassport = {
+        title: `${activeSpeciesMeta.icon} ${nombre || identificador} (${selectedSpecies})`,
+        subtitle: `Raza ${raza} · ${selectedModalidad} · ${diasRetiro > 0 ? `Retiro ${diasRetiro} días` : 'APTO'}`,
+        payload: qr.payload,
+        qrDataUrl: qr.dataUrl,
+        envelope,
+        photoPreviewUrl,
+        photoSizeKb,
+        nfcWrittenUid: null,
+      };
+
+      clearStagedPhoto();
+      await refreshTelemetry();
+      pushToast('Pasaporte pecuario firmado offline y encolado para Delta Sync.', 'success');
+      void renderRegistroView(container);
+    } catch (err) {
+      pushToast(`Error al registrar animal: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  });
+
+  // Form Cultivo
+  container.querySelector<HTMLFormElement>('#form-cultivo')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget as HTMLFormElement);
+    const unidadId = String(fd.get('unidad_id') || appState.activeUnidadId);
+    const codigoLote = String(fd.get('codigo_lote') || '').trim();
+    const rubro = String(fd.get('rubro') || '').trim();
+    const variedad = String(fd.get('variedad') || '').trim() || null;
+    const superficieHa = Number.parseFloat(String(fd.get('superficie_ha') || '1')) || 1;
+    const fechaSiembra = String(fd.get('fecha_siembra') || todayStr);
+    const fechaCosecha = String(fd.get('fecha_cosecha_estimada') || '').trim() || null;
+    const agroinsumos = String(fd.get('agroinsumos') || '').trim() || null;
+
+    const loteId = generateUUIDv7();
+    const nowIso = new Date().toISOString();
+
+    try {
+      let fotoSha256: string | null = null;
+      let photoPreviewUrl: string | null = null;
+      let photoSizeKb: number | null = null;
+
+      if (stagedPhotoFile) {
+        const saved = await processAndStoreEvidence({
+          file: stagedPhotoFile,
+          unidadId,
+          entidadTipo: 'LOTE',
+          entidadId: loteId,
+        });
+        fotoSha256 = saved.record.foto_sha256;
+        photoSizeKb = saved.record.peso_bytes / 1024;
+        photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
+      }
+
+      const { envelope, eventRecord } = await signChainedEvent({
+        credentialId: appState.activeCredentialId,
+        unidadId,
+        entidadTipo: 'LOTE',
+        entidadId: loteId,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        categoriaEvento: 'COSECHA',
+        descripcion: `Lote agrícola ${codigoLote}: ${rubro}${variedad ? ` (${variedad})` : ''}, ${superficieHa} ha`,
+        productoAplicado: agroinsumos,
+        dosis: null,
+        diasRetiro: 0,
+        nfcUid: null,
+        fotoSha256,
+        requireBiometric: false,
+      });
+
+      const loteRecord: LoteCultivoRecord = {
+        id: loteId,
+        unidad_id: unidadId,
+        codigo_lote: codigoLote,
+        nfc_uid: null,
+        rubro,
+        variedad,
+        superficie_ha: superficieHa,
+        fecha_siembra: fechaSiembra,
+        fecha_cosecha_estimada: fechaCosecha,
+        estado_lote: 'ACTIVO',
+        ultimo_hash: eventRecord.event_hash,
+        seq_actual: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const tx = db.transaction(['lotes_cultivo', 'eventos_trazabilidad'], 'readwrite');
+      await tx.objectStore('lotes_cultivo').put(loteRecord);
+      await tx.objectStore('eventos_trazabilidad').put(eventRecord);
+      await tx.done;
+
+      await enqueueSignedEnvelope({ envelope });
+      const qr = await generateSignedQrDataUrl(envelope);
+
+      issuedPassport = {
+        title: `🌾 ${rubro} · ${codigoLote}`,
+        subtitle: `${superficieHa} ha · Siembra ${fechaSiembra}`,
+        payload: qr.payload,
+        qrDataUrl: qr.dataUrl,
+        envelope,
+        photoPreviewUrl,
+        photoSizeKb,
+        nfcWrittenUid: null,
+      };
+
+      clearStagedPhoto();
+      await refreshTelemetry();
+      pushToast('Pasaporte de cosecha firmado offline y listo en QR/NFC.', 'success');
+      void renderRegistroView(container);
+    } catch (err) {
+      pushToast(`Error al registrar cultivo: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  });
+
+  // Form Evento Sanitario / Encadenado
+  container.querySelector<HTMLFormElement>('#form-evento')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget as HTMLFormElement);
+    const targetRaw = String(fd.get('target_entity') || '');
+    const [entidadTipo, entidadId] = targetRaw.split(':') as ['ANIMAL' | 'LOTE', string];
+    if (!entidadTipo || !entidadId) {
+      pushToast('Selecciona un animal o lote existente.', 'warning');
+      return;
+    }
+
+    const categoria = String(fd.get('categoria_evento') || 'VACUNA') as CategoriaEvento;
+    const descripcion = String(fd.get('descripcion') || '').trim();
+    const producto = String(fd.get('producto_aplicado') || '').trim() || null;
+    const dosis = String(fd.get('dosis') || '').trim() || null;
+    const diasRetiro = Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0);
+
+    try {
+      const entity =
+        entidadTipo === 'ANIMAL'
+          ? await db.get('animales', entidadId)
+          : await db.get('lotes_cultivo', entidadId);
+      if (!entity) {
+        pushToast('No se encontró la entidad seleccionada.', 'error');
+        return;
+      }
+
+      const nextSeq = entity.seq_actual + 1;
+      const prevHash = entity.ultimo_hash;
+      const unidadId = entity.unidad_id;
+
+      let fotoSha256: string | null = null;
+      if (stagedPhotoFile) {
+        const saved = await processAndStoreEvidence({
+          file: stagedPhotoFile,
+          unidadId,
+          entidadTipo: 'EVENTO',
+          entidadId,
+        });
+        fotoSha256 = saved.record.foto_sha256;
+      }
+
+      const { envelope, eventRecord } = await signChainedEvent({
+        credentialId: appState.activeCredentialId,
+        unidadId,
+        entidadTipo,
+        entidadId,
+        seq: nextSeq,
+        prevHash,
+        categoriaEvento: categoria,
+        descripcion,
+        productoAplicado: producto,
+        dosis,
+        diasRetiro,
+        nfcUid: entity.nfc_uid,
+        fotoSha256,
+        requireBiometric: false,
+      });
+
+      const nowIso = new Date().toISOString();
+      if (entidadTipo === 'ANIMAL') {
+        const animal = entity as AnimalRecord;
+        animal.ultimo_hash = eventRecord.event_hash;
+        animal.seq_actual = nextSeq;
+        animal.updated_at = nowIso;
+        if (diasRetiro > 0) {
+          animal.estado_sanitario = 'EN_RETIRO';
+          animal.fecha_fin_retiro = new Date(
+            Date.now() + diasRetiro * 24 * 60 * 60 * 1000,
+          )
+            .toISOString()
+            .slice(0, 10);
+        }
+        const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
+        await tx.objectStore('animales').put(animal);
+        await tx.objectStore('eventos_trazabilidad').put(eventRecord);
+        await tx.done;
+      } else {
+        const lote = entity as LoteCultivoRecord;
+        lote.ultimo_hash = eventRecord.event_hash;
+        lote.seq_actual = nextSeq;
+        lote.updated_at = nowIso;
+        const tx = db.transaction(['lotes_cultivo', 'eventos_trazabilidad'], 'readwrite');
+        await tx.objectStore('lotes_cultivo').put(lote);
+        await tx.objectStore('eventos_trazabilidad').put(eventRecord);
+        await tx.done;
+      }
+
+      await enqueueSignedEnvelope({ envelope });
+      const qr = await generateSignedQrDataUrl(envelope);
+
+      issuedPassport = {
+        title: `⛓️ Evento #${nextSeq} · ${categoria}`,
+        subtitle: descripcion,
+        payload: qr.payload,
+        qrDataUrl: qr.dataUrl,
+        envelope,
+        photoPreviewUrl: null,
+        photoSizeKb: null,
+        nfcWrittenUid: entity.nfc_uid,
+      };
+
+      clearStagedPhoto();
+      await refreshTelemetry();
+      pushToast(`Evento #${nextSeq} encadenado al Hash-Chain correctamente.`, 'success');
+      void renderRegistroView(container);
+    } catch (err) {
+      pushToast(`Error al encadenar evento: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  });
+
+  // Botones de la tarjeta pasaporte emitida
+  container.querySelector('#btn-copy-passport-payload')?.addEventListener('click', async () => {
+    if (!issuedPassport) return;
+    try {
+      await navigator.clipboard.writeText(issuedPassport.payload);
+      pushToast('Payload firmado copiado al portapapeles.', 'success');
+    } catch {
+      pushToast('No se pudo acceder al portapapeles.', 'warning');
+    }
+  });
+
+  container.querySelector('#btn-send-to-audit')?.addEventListener('click', () => {
+    if (!issuedPassport) return;
+    appState.pendingAuditPayload = issuedPassport.payload;
+    appState.activeTab = 'auditoria';
+    notifyState();
+  });
+
+  container.querySelector('#btn-write-nfc-tag')?.addEventListener('click', async () => {
+    if (!issuedPassport) return;
+    if (!isWebNfcSupported()) {
+      pushToast(
+        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR descargable como respaldo.',
+        'info',
+      );
+      return;
+    }
+
+    const ev = issuedPassport.envelope.event;
+    pushToast('Acerca la etiqueta NFC (NTAG213/215) para vincular UID y grabar…', 'info');
+    try {
+      const nfcWrite = await writeSignedEventToNfc({
+        credentialId: ev.credential_id,
+        unidadId: ev.unidad_id,
+        entidadTipo: ev.entidad_tipo,
+        entidadId: ev.entidad_id,
+        seq: ev.seq + 1,
+        prevHash: issuedPassport.envelope.event_hash,
+        categoriaEvento: ev.categoria_evento,
+        descripcion: `${ev.descripcion} [Sellado NFC]`,
+        productoAplicado: ev.producto_aplicado,
+        dosis: ev.dosis,
+        diasRetiro: ev.dias_retiro,
+        fotoSha256: ev.foto_sha256,
+        requireBiometric: false,
+      });
+
+      await db.put('eventos_trazabilidad', nfcWrite.eventRecord);
+      await enqueueSignedEnvelope({ envelope: nfcWrite.envelope });
+      const qr = await generateSignedQrDataUrl(nfcWrite.envelope);
+
+      issuedPassport = {
+        ...issuedPassport,
+        payload: nfcWrite.payload,
+        qrDataUrl: qr.dataUrl,
+        envelope: nfcWrite.envelope,
+        nfcWrittenUid: nfcWrite.physicalNfcUid,
+      };
+      await refreshTelemetry();
+      pushToast(`Tag NFC grabado y vinculado al UID físico ${nfcWrite.physicalNfcUid}.`, 'success');
+      void renderRegistroView(container);
+    } catch (err) {
+      pushToast(`Error NFC: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  });
+}
