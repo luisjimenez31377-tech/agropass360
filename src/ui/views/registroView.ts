@@ -37,6 +37,128 @@ import {
 
 type RegistroSubTab = 'cultivos' | 'pecuario' | 'evento';
 
+interface EspecieFormConfig {
+  razaPlaceholder: string;
+  nombrePlaceholder: string;
+  propositos: Array<{ value: PropositoAnimal; label: string }>;
+}
+
+const PEC_ESPECIE_CONFIG: Record<EspeciePecuaria, EspecieFormConfig> = {
+  BOVINO: {
+    razaPlaceholder: 'Ej. Carora, Brahman, Gyr, Girolando, Holstein',
+    nombrePlaceholder: 'Ej. Tormenta / Lote Potrero Norte',
+    propositos: [
+      { value: 'LECHE', label: 'Leche' },
+      { value: 'CEBA', label: 'Carne' },
+      { value: 'LECHE', label: 'Doble Propósito' },
+      { value: 'CRIA', label: 'Cría / Genética' },
+    ],
+  },
+  BUFALINO: {
+    razaPlaceholder: 'Ej. Murrah, Mediterráneo, Jafarabadi, Carabao',
+    nombrePlaceholder: 'Ej. Reina del Caño / Módulo Apure',
+    propositos: [
+      { value: 'LECHE', label: 'Leche (Quesería)' },
+      { value: 'CEBA', label: 'Carne' },
+      { value: 'CRIA', label: 'Doble Propósito' },
+      { value: 'TRABAJO', label: 'Trabajo / Tracción' },
+    ],
+  },
+  AVICOLA: {
+    razaPlaceholder: 'Ej. Cobb 500, Ross 308, Hy-Line Brown, Lohmann, Criolla',
+    nombrePlaceholder: 'Ej. Galpón Norte B-02',
+    propositos: [
+      { value: 'CEBA', label: 'Engorde (Pollo de Carne)' },
+      { value: 'POSTURA', label: 'Postura (Huevo Comercial)' },
+      { value: 'CRIA', label: 'Reproducción / Genética' },
+      { value: 'POSTURA', label: 'Doble Propósito' },
+    ],
+  },
+  PORCINO: {
+    razaPlaceholder: 'Ej. Landrace, Yorkshire, Duroc, Pietrain, Hampshire',
+    nombrePlaceholder: 'Ej. Camada Nave Ceba 3',
+    propositos: [
+      { value: 'CEBA', label: 'Engorde / Ceba' },
+      { value: 'CRIA', label: 'Cría / Maternidad' },
+      { value: 'CRIA', label: 'Genética / Reproductor' },
+    ],
+  },
+  CAPRINO: {
+    razaPlaceholder: 'Ej. Alpina, Saanen, Nubian, Toggenburg, Canaria',
+    nombrePlaceholder: 'Ej. Aprisco Lara 1',
+    propositos: [
+      { value: 'LECHE', label: 'Leche' },
+      { value: 'CEBA', label: 'Carne' },
+      { value: 'LECHE', label: 'Doble Propósito' },
+      { value: 'CRIA', label: 'Cría / Genética' },
+    ],
+  },
+  OVINO: {
+    razaPlaceholder: 'Ej. West African, Santa Inés, Dorper, Katahdin, Pelibuey',
+    nombrePlaceholder: 'Ej. Rebaño Aprisco Sur',
+    propositos: [
+      { value: 'CEBA', label: 'Carne' },
+      { value: 'CRIA', label: 'Cría / Genética' },
+      { value: 'CRIA', label: 'Piel / Lana' },
+    ],
+  },
+  EQUINO: {
+    razaPlaceholder: 'Ej. Criollo Venezolano, Cuarto de Milla, Pura Sangre, Paso Fino',
+    nombrePlaceholder: 'Ej. Relámpago / Box #12',
+    propositos: [
+      { value: 'TRABAJO', label: 'Trabajo de Llano / Vaquería' },
+      { value: 'DEPORTE', label: 'Deporte / Coleo' },
+      { value: 'CRIA', label: 'Cría / Genética' },
+      { value: 'DEPORTE', label: 'Recreación' },
+    ],
+  },
+  CUNICOLA: {
+    razaPlaceholder: 'Ej. Nueva Zelanda Blanco, California, Rex, Chinchilla',
+    nombrePlaceholder: 'Ej. Módulo Jaulas C-4',
+    propositos: [
+      { value: 'CEBA', label: 'Carne' },
+      { value: 'CRIA', label: 'Cría / Genética' },
+      { value: 'CRIA', label: 'Piel / Reproducción' },
+    ],
+  },
+  APICOLA: {
+    razaPlaceholder: 'Ej. Apis mellifera, Italiana, Carniola, Melipona',
+    nombrePlaceholder: 'Ej. Apiario Sierra Nevada',
+    propositos: [
+      { value: 'MIEL', label: 'Miel / Propóleo' },
+      { value: 'TRABAJO', label: 'Polinización' },
+      { value: 'CRIA', label: 'Cría de Reinas / Núcleos' },
+    ],
+  },
+};
+
+const CULTIVO_RUBRO_CONFIG: Array<{ key: string; label: string; variedadPlaceholder: string }> = [
+  { key: 'maiz', label: 'Maíz', variedadPlaceholder: 'Ej. Himeca 3005, Turén 2000, INIA-7' },
+  { key: 'cafe', label: 'Café', variedadPlaceholder: 'Ej. Caturra, Catuaí, Castillo' },
+  { key: 'cacao', label: 'Cacao', variedadPlaceholder: 'Ej. Criollo Chuao, Ocumare 61, Trinitario' },
+  { key: 'arroz', label: 'Arroz', variedadPlaceholder: 'Ej. Fundación Danac, INIA-100, Cimarrón' },
+  { key: 'papa', label: 'Papa', variedadPlaceholder: 'Ej. Granola, María Bonita, Única' },
+  { key: 'platano', label: 'Plátano', variedadPlaceholder: 'Ej. Hartón Gigante, Dominico, Pineo' },
+  { key: 'caraota', label: 'Caraota', variedadPlaceholder: 'Ej. Tacarigua, Montalbán, Tuy' },
+  { key: 'cana', label: 'Caña de Azúcar', variedadPlaceholder: 'Ej. V75-6, CR74-250, PR69-2176' },
+  { key: 'yuca', label: 'Yuca', variedadPlaceholder: 'Ej. Valencia, Llanera, Señorita' },
+];
+
+function getVariedadPlaceholderForRubro(rubroInput: string): string {
+  const normalized = rubroInput
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!normalized) {
+    return 'Ej. Himeca 3005, Caturra, Criollo Chuao';
+  }
+  const match = CULTIVO_RUBRO_CONFIG.find(
+    (item) => normalized.includes(item.key) || item.key.includes(normalized),
+  );
+  return match?.variedadPlaceholder ?? 'Ej. Himeca 3005, Turén 2000, Criollo INIA';
+}
+
 interface IssuedPassportState {
   title: string;
   subtitle: string;
@@ -176,6 +298,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   const activeSpeciesMeta =
     SPECIES_CATALOG.find((s) => s.code === selectedSpecies) ?? SPECIES_CATALOG[0];
+  const activeSpeciesConfig = PEC_ESPECIE_CONFIG[selectedSpecies] ?? PEC_ESPECIE_CONFIG.BOVINO;
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const unitOptions = unidades
@@ -187,24 +310,24 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   container.innerHTML = `
     <div class="space-y-6">
-      <section class="agro-card p-5 sm:p-6">
+      <section class="agro-card p-4 sm:p-6">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
-          <div>
-            <span class="text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
+          <div class="min-w-0">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
               Emisión Offline con Firma Hardware
             </span>
-            <h2 class="mt-2 text-2xl font-bold text-[#1B4332]">Registro Unificado Agropecuario</h2>
+            <h2 class="mt-2 text-xl sm:text-2xl font-bold text-[#1B4332]">Registro Unificado Agropecuario</h2>
           </div>
           <!-- Sub-tabs -->
-          <div class="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-xl bg-[#F6F4EE] p-1 border border-[#E2DDD2] gap-1">
-            <button type="button" data-subtab="pecuario" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'pecuario' ? 'bg-[#7F4F24] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+          <div class="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-2xl bg-[#1B4332]/7 p-1 border border-white/70 gap-1">
+            <button type="button" data-subtab="pecuario" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+              activeSubTab === 'pecuario' ? 'bg-[#9C4F32] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">🐄 Pecuario</button>
-            <button type="button" data-subtab="cultivos" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'cultivos' ? 'bg-[#1B4332] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+            <button type="button" data-subtab="cultivos" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+              activeSubTab === 'cultivos' ? 'bg-[#1B4332] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">🌾 Cultivos</button>
-            <button type="button" data-subtab="evento" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
+            <button type="button" data-subtab="evento" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+              activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">💉 Evento</button>
           </div>
         </div>
@@ -212,26 +335,26 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         ${
           activeSubTab === 'pecuario'
             ? `
-            <form id="form-pecuario" class="space-y-5">
+            <form id="form-pecuario" class="space-y-5 view-enter">
               <!-- Selector Visual de 9 Especies -->
               <div>
-                <label class="block text-xs font-bold uppercase tracking-wide text-[#7F4F24] mb-2.5">
+                <label class="block text-xs font-bold uppercase tracking-wide text-[#9C4F32] mb-2.5">
                   1. Selecciona la Especie Pecuaria (9 Especies Soportadas)
                 </label>
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2.5">
+                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
                   ${SPECIES_CATALOG.map(
                     (sp) => `
                       <button
                         type="button"
                         data-species="${sp.code}"
-                        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition cursor-pointer ${
+                        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                           selectedSpecies === sp.code
-                            ? 'bg-[#7F4F24] text-white border-[#7F4F24] shadow-sm'
-                            : 'bg-[#FCFBF8] text-[#1F2421] border-[#E2DDD2] hover:border-[#7F4F24]'
+                            ? 'bg-[#9C4F32] text-white border-[#9C4F32] shadow-sm'
+                            : 'bg-white/75 text-[#1F2421] border-[#DCE4DA] hover:border-[#9C4F32]'
                         }"
                       >
-                        <span class="text-2xl">${sp.icon}</span>
-                        <span class="mt-1 text-[11px] font-bold leading-tight">${sp.label}</span>
+                        <span class="text-xl sm:text-2xl leading-none">${sp.icon}</span>
+                        <span class="mt-1 text-[11px] font-bold leading-tight truncate max-w-full">${sp.label}</span>
                       </button>
                     `,
                   ).join('')}
@@ -241,21 +364,21 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
               <!-- Modalidad INDIVIDUAL vs LOTE_ANIMAL -->
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Unidad de Producción</label>
                   <select name="unidad_id" class="agro-input" required>${unitOptions}</select>
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Modalidad de Registro</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Modalidad de Registro</label>
                   <div class="grid grid-cols-2 gap-2">
-                    <button type="button" data-modalidad="INDIVIDUAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    <button type="button" data-modalidad="INDIVIDUAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                       selectedModalidad === 'INDIVIDUAL'
                         ? 'bg-[#1B4332] text-white border-[#1B4332]'
-                        : 'bg-[#FCFBF8] text-[#5C645E] border-[#D5CEC0]'
+                        : 'bg-white/75 text-[#556159] border-[#DCE4DA]'
                     }">🏷️ INDIVIDUAL</button>
-                    <button type="button" data-modalidad="LOTE_ANIMAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    <button type="button" data-modalidad="LOTE_ANIMAL" class="py-2.5 px-3 rounded-xl text-xs font-bold border transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                       selectedModalidad === 'LOTE_ANIMAL'
                         ? 'bg-[#1B4332] text-white border-[#1B4332]'
-                        : 'bg-[#FCFBF8] text-[#5C645E] border-[#D5CEC0]'
+                        : 'bg-white/75 text-[#556159] border-[#DCE4DA]'
                     }">📦 LOTE_ANIMAL</button>
                   </div>
                 </div>
@@ -263,27 +386,33 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Identificador Visual (Arete/Chip/Lote) *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Identificador Visual (Arete/Chip/Lote) *</label>
                   <input name="identificador_visual" type="text" required class="agro-input font-mono" placeholder="${selectedModalidad === 'INDIVIDUAL' ? 'VE-G-00482' : 'LOTE-2026-01'}" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre / Referencia</label>
-                  <input name="nombre" type="text" class="agro-input" placeholder="Ej. Tormenta / Galpón Norte" />
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre / Referencia</label>
+                  <input name="nombre" type="text" class="agro-input" placeholder="${escapeHtml(activeSpeciesConfig.nombrePlaceholder)}" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Raza / Línea Genética *</label>
-                  <input name="raza" type="text" required class="agro-input" placeholder="Ej. Carora, Brahman, Cobb 500" />
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Raza / Línea Genética *</label>
+                  <input
+                    id="pecuario-raza-input"
+                    name="raza"
+                    type="text"
+                    required
+                    class="agro-input"
+                    placeholder="${escapeHtml(activeSpeciesConfig.razaPlaceholder)}"
+                  />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Propósito *</label>
-                  <select name="proposito" class="agro-input" required>
-                    <option value="LECHE">LECHE</option>
-                    <option value="CEBA">CEBA</option>
-                    <option value="CRIA">CRIA</option>
-                    <option value="DEPORTE">DEPORTE</option>
-                    <option value="TRABAJO">TRABAJO</option>
-                    <option value="POSTURA">POSTURA</option>
-                    <option value="MIEL">MIEL</option>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Propósito Productivo *</label>
+                  <select id="pecuario-proposito-select" name="proposito" class="agro-input" required>
+                    ${activeSpeciesConfig.propositos
+                      .map(
+                        (opt) =>
+                          `<option value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</option>`,
+                      )
+                      .join('')}
                   </select>
                 </div>
               </div>
@@ -353,44 +482,83 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           `
             : activeSubTab === 'cultivos'
               ? `
-            <form id="form-cultivo" class="space-y-5">
+            <form id="form-cultivo" class="space-y-5 view-enter">
+              <!-- Selección Rápida de Rubros Venezolanos -->
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332] mb-2">
+                  Rubros Frecuentes en Venezuela (Sugerencia de Variedad)
+                </label>
+                <div class="flex flex-wrap gap-1.5">
+                  ${CULTIVO_RUBRO_CONFIG.slice(0, 6)
+                    .map(
+                      (rub) => `
+                        <button
+                          type="button"
+                          data-cultivo-chip="${escapeHtml(rub.label)}"
+                          class="px-3 py-1.5 rounded-full text-xs font-semibold bg-white/80 hover:bg-[#1B4332] hover:text-white border border-[#1B4332]/20 text-[#1B4332] transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                        >
+                          🌾 ${escapeHtml(rub.label)}
+                        </button>
+                      `,
+                    )
+                    .join('')}
+                </div>
+              </div>
+
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Unidad de Producción</label>
                   <select name="unidad_id" class="agro-input" required>${unitOptions}</select>
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Código de Parcela / Lote *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Código de Parcela / Lote *</label>
                   <input name="codigo_lote" type="text" required class="agro-input font-mono" placeholder="PARC-MAIZ-2026-A" />
                 </div>
               </div>
 
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Rubro Agrícola *</label>
-                  <input name="rubro" type="text" required class="agro-input" placeholder="Maíz Blanco, Café, Cacao, Papa" />
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Rubro Agrícola *</label>
+                  <input
+                    id="cultivo-rubro-input"
+                    name="rubro"
+                    type="text"
+                    list="cultivo-rubros-list"
+                    required
+                    class="agro-input"
+                    placeholder="Ej. Maíz, Café, Cacao, Arroz, Papa"
+                  />
+                  <datalist id="cultivo-rubros-list">
+                    ${CULTIVO_RUBRO_CONFIG.map((r) => `<option value="${escapeHtml(r.label)}"></option>`).join('')}
+                  </datalist>
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Variedad</label>
-                  <input name="variedad" type="text" class="agro-input" placeholder="Ej. Híbrido INIA / Criollo" />
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Variedad / Híbrido</label>
+                  <input
+                    id="cultivo-variedad-input"
+                    name="variedad"
+                    type="text"
+                    class="agro-input"
+                    placeholder="Ej. Himeca 3005, Turén 2000, INIA-7"
+                  />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Superficie (ha) *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Superficie (ha) *</label>
                   <input name="superficie_ha" type="number" step="0.1" min="0.1" required class="agro-input font-mono" placeholder="12.5" />
                 </div>
               </div>
 
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Fecha de Siembra *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Fecha de Siembra *</label>
                   <input name="fecha_siembra" type="date" value="${todayStr}" required class="agro-input font-mono" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Fecha Estimada de Cosecha</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Fecha Estimada de Cosecha</label>
                   <input name="fecha_cosecha_estimada" type="date" class="agro-input font-mono" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Agroinsumos Aplicados</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Agroinsumos Aplicados</label>
                   <input name="agroinsumos" type="text" class="agro-input" placeholder="Ej. Biofertilizante NPK + Trichoderma" />
                 </div>
               </div>
@@ -405,7 +573,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             </form>
           `
               : `
-            <form id="form-evento" class="space-y-5">
+            <form id="form-evento" class="space-y-5 view-enter">
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-xs font-semibold text-[#5C645E] mb-1">Entidad Registrada (Animal o Lote) *</label>
@@ -501,6 +669,29 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     btn.addEventListener('click', () => {
       selectedModalidad = btn.dataset.modalidad as ModalidadRegistro;
       void renderRegistroView(container);
+    });
+  });
+
+  // Sugerencias dinámicas de variedades venezolanas según rubro agrícola
+  const rubroInputEl = container.querySelector<HTMLInputElement>('#cultivo-rubro-input');
+  const variedadInputEl = container.querySelector<HTMLInputElement>('#cultivo-variedad-input');
+  const syncVariedadPlaceholder = (): void => {
+    if (!rubroInputEl || !variedadInputEl) return;
+    variedadInputEl.placeholder = getVariedadPlaceholderForRubro(rubroInputEl.value);
+  };
+  rubroInputEl?.addEventListener('input', syncVariedadPlaceholder);
+  rubroInputEl?.addEventListener('change', syncVariedadPlaceholder);
+
+  container.querySelectorAll<HTMLButtonElement>('[data-cultivo-chip]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const rubro = chip.dataset.cultivoChip ?? '';
+      if (rubroInputEl) {
+        rubroInputEl.value = rubro;
+      }
+      if (variedadInputEl) {
+        variedadInputEl.value = '';
+        variedadInputEl.placeholder = getVariedadPlaceholderForRubro(rubro);
+      }
     });
   });
 
