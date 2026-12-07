@@ -27,6 +27,7 @@ import {
 import { renderAdminView } from './views/adminView';
 import { cleanupAuditoriaResources, renderAuditoriaView } from './views/auditoriaView';
 import { renderDashboardView } from './views/dashboardView';
+import { renderPerfilView } from './views/perfilView';
 import { renderRegistroView } from './views/registroView';
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; shortLabel: string; icon: string }> = [
@@ -54,6 +55,8 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
     await renderRegistroView(contentEl);
   } else if (appState.activeTab === 'auditoria') {
     await renderAuditoriaView(contentEl);
+  } else if (appState.activeTab === 'perfil') {
+    await renderPerfilView(contentEl);
   } else if (isSuperAdminSession()) {
     await renderAdminView(contentEl);
   } else {
@@ -119,6 +122,19 @@ function updateTelemetryAndChrome(): void {
   const roleSelect = rootContainer.querySelector<HTMLSelectElement>('#telemetry-role-select');
   if (roleSelect && roleSelect.value !== appState.role) {
     roleSelect.value = appState.role;
+  }
+
+  const sidebarNameEl = rootContainer.querySelector<HTMLElement>('#sidebar-session-name');
+  if (sidebarNameEl && appState.currentSession?.nombre) {
+    sidebarNameEl.textContent = appState.currentSession.nombre;
+  }
+
+  const perfilHeaderBtn = rootContainer.querySelector<HTMLButtonElement>('#btn-header-perfil');
+  if (perfilHeaderBtn) {
+    const isPerfilActive = appState.activeTab === 'perfil';
+    perfilHeaderBtn.className = isPerfilActive
+      ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B4332] text-white border border-[#1B4332] text-xs font-bold shadow-xs transition cursor-pointer'
+      : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E9F2EC] hover:bg-[#D8F3DC] border border-[#B7E4C7] text-[#1B4332] text-xs font-bold transition cursor-pointer';
   }
 
   // Actualizar estilos de navegación (sidebar y barra inferior móvil)
@@ -463,21 +479,21 @@ export async function mountAgroPassApp(
         <div class="p-3.5 m-3 rounded-xl bg-white/8 border border-white/10 text-[11px] space-y-2">
           <div>
             <p class="font-bold text-[#FDE68A]">🔐 Seguridad Biométrica</p>
-            <p class="text-[#D8F3DC]/80">Vincula Huella WebAuthn y Face ID para desbloqueo offline.</p>
+            <p class="text-[#D8F3DC]/80">Gestiona tu perfil, Huella WebAuthn y Face ID offline.</p>
           </div>
           <button
             type="button"
-            data-biometric-settings="desktop"
+            data-action="open-perfil"
             class="w-full py-2 px-3 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-bold transition cursor-pointer"
           >
-            Configurar Biometría
+            Mi Perfil / Biometría
           </button>
         </div>
 
         <!-- Sesión Activa y Botón Discreto de Cerrar Sesión -->
         <div class="px-4 py-3.5 border-t border-white/10 space-y-2.5">
           <div class="min-w-0">
-            <p class="text-xs font-semibold text-white truncate">${escapeHtml(sessionName)}</p>
+            <p id="sidebar-session-name" class="text-xs font-semibold text-white truncate">${escapeHtml(sessionName)}</p>
             <p class="text-[11px] font-mono text-[#B7E4C7]/80 truncate">${escapeHtml(sessionEmail)}</p>
           </div>
           <button
@@ -540,14 +556,16 @@ export async function mountAgroPassApp(
                 ${canAccessSuperAdmin ? '<option value="SUPER_ADMIN">⚙️ SUPER_ADMIN</option>' : ''}
               </select>
 
-              <!-- Botón Biometría en móvil -->
+              <!-- Acceso Directo a Mi Perfil / Biometría (Escritorio y Móvil) -->
               <button
                 type="button"
-                data-biometric-settings="mobile"
-                title="Seguridad Biométrica del Dispositivo"
-                class="lg:hidden inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FCD34D] text-xs font-bold text-[#92400E] cursor-pointer"
+                id="btn-header-perfil"
+                data-action="open-perfil"
+                title="Abrir Mi Perfil y Seguridad Biométrica"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E9F2EC] hover:bg-[#D8F3DC] border border-[#B7E4C7] text-[#1B4332] text-xs font-bold transition cursor-pointer"
               >
-                🔐 Bio
+                <span>🛡️</span>
+                <span>Mi Perfil / Biometría</span>
               </button>
 
               <!-- Botón discreto Cerrar Sesión en móvil -->
@@ -664,6 +682,13 @@ export async function mountAgroPassApp(
   const handleDocumentClick = (event: MouseEvent): void => {
     const target = event.target as HTMLElement | null;
     if (!target) return;
+
+    if (target.closest('[data-action="open-perfil"]')) {
+      event.preventDefault();
+      appState.activeTab = 'perfil';
+      notifyState();
+      return;
+    }
 
     if (target.closest('[data-biometric-settings]')) {
       event.preventDefault();

@@ -21,12 +21,13 @@ import {
   type SyncRunResult,
 } from '../sync/syncEngine';
 
-export type AppTab = 'panel' | 'registro' | 'auditoria' | 'admin';
+export type AppTab = 'panel' | 'registro' | 'auditoria' | 'perfil' | 'admin';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 
 export interface ActiveSession {
   email: string;
   nombre: string;
+  telefono?: string;
   rol: DemoRoleProfile;
   credentialId: string;
   unidadId: string;
