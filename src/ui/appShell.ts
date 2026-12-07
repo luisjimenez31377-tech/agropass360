@@ -36,6 +36,8 @@ const NAV_ICONS: Record<AppTab, string> = {
   admin: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
 };
 
+const LOGOUT_ICON_SVG = `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`;
+
 const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
   { id: 'panel', label: 'Inicio' },
   { id: 'registro', label: 'Registrar' },
@@ -129,8 +131,8 @@ function updateTelemetryAndChrome(): void {
   if (perfilHeaderBtn) {
     const isPerfilActive = appState.activeTab === 'perfil';
     perfilHeaderBtn.className = isPerfilActive
-      ? 'inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
-      : 'inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
+      ? 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
+      : 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
   }
 
   // Actualizar estilos de navegación (escritorio y barra inferior flotante móvil)
@@ -451,17 +453,17 @@ export async function mountAgroPassApp(
     <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
       <!-- Encabezado Superior Minimalista Glassmorphism -->
       <header class="sticky top-0 z-30 bg-white/75 backdrop-blur-lg border-b border-white/60 shadow-[0_4px_24px_-12px_rgba(20,48,34,0.14)]">
-        <div class="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2">
+        <div class="max-w-7xl mx-auto px-2.5 sm:px-6 h-16 flex items-center justify-between gap-1.5 sm:gap-2">
           <!-- Logo Oficial AgroPass 360 -->
           <button
             type="button"
             data-shell-tab="panel"
-            class="flex items-center gap-2.5 min-w-0 shrink-0 text-left cursor-pointer active:scale-[0.98] transition-all duration-200"
+            class="flex items-center gap-2 min-w-0 shrink-0 text-left cursor-pointer active:scale-[0.98] transition-all duration-200"
             aria-label="Ir a Inicio de AgroPass 360"
           >
-            ${renderAgroPassEmblem({ sizeClass: 'w-9 h-9 sm:w-10 sm:h-10', roundedClass: 'rounded-xl' })}
+            ${renderAgroPassEmblem({ sizeClass: 'w-8 h-8 sm:w-10 sm:h-10', roundedClass: 'rounded-xl' })}
             <div class="min-w-0">
-              <span class="block font-bold text-sm sm:text-base tracking-tight text-[#1B4332] leading-tight truncate">AgroPass 360</span>
+              <span class="block font-bold text-[13px] sm:text-base tracking-tight text-[#1B4332] leading-tight truncate">AgroPass 360</span>
               <span class="hidden sm:block text-[10px] font-medium text-[#556159] leading-tight">Trazabilidad Certificada</span>
             </div>
           </button>
@@ -485,8 +487,8 @@ export async function mountAgroPassApp(
               .join('')}
           </nav>
 
-          <!-- Estado de Conexión + Mi Perfil / Biometría -->
-          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <!-- Estado de Conexión + Mi Perfil / Biometría + Cerrar Sesión -->
+          <div class="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               id="telemetry-net-pill"
@@ -499,11 +501,25 @@ export async function mountAgroPassApp(
               data-action="open-perfil"
               title="Mi Perfil / Biometría"
               aria-label="Mi Perfil y Biometría"
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
             >
               <span class="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">${NAV_ICONS.perfil}</span>
-              <span class="hidden sm:inline">Mi Perfil / Biometría</span>
+              <span class="hidden lg:inline">Mi Perfil / Biometría</span>
+              <span class="hidden sm:inline lg:hidden">Perfil</span>
               <span class="sm:hidden">Perfil</span>
+            </button>
+
+            <button
+              type="button"
+              id="btn-header-logout"
+              data-action="logout"
+              title="Cerrar Sesión"
+              aria-label="Cerrar Sesión"
+              class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 border border-stone-200/80 text-[#556159] hover:bg-red-50 hover:text-red-700 hover:border-red-200/80 active:bg-red-100/80 text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+            >
+              ${LOGOUT_ICON_SVG}
+              <span class="sm:hidden">Salir</span>
+              <span class="hidden sm:inline">Cerrar Sesión</span>
             </button>
           </div>
         </div>

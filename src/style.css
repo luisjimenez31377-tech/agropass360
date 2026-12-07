@@ -275,6 +275,16 @@
   animation: statusPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
+.auth-atmosphere {
+  background-color: #143022;
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(45, 106, 79, 0.62) 0%, transparent 46%),
+    radial-gradient(circle at 88% 14%, rgba(184, 93, 59, 0.42) 0%, transparent 44%),
+    radial-gradient(circle at 82% 86%, rgba(217, 119, 6, 0.28) 0%, transparent 46%),
+    radial-gradient(circle at 16% 84%, rgba(16, 185, 129, 0.24) 0%, transparent 48%),
+    linear-gradient(155deg, #0E2318 0%, #143022 48%, #1F3D2D 100%);
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }

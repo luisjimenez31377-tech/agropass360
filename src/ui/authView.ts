@@ -72,6 +72,8 @@ const EYE_OPEN_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 2
 const EYE_OFF_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>`;
 const FINGERPRINT_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>`;
 const FACEID_SVG = `<svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/></svg>`;
+const USER_MAIL_SVG = `<svg class="w-4 h-4 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>`;
+const LOCK_SVG = `<svg class="w-4 h-4 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 
 interface GoogleDemoAccount {
   email: string;
@@ -224,268 +226,333 @@ export async function mountAuthView(
     const online = isNavigatorOnline();
 
     root.innerHTML = `
-      <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
+      <div class="auth-atmosphere min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
         <div class="w-full max-w-md space-y-5 view-enter">
-          <!-- Cabecera con Logo Oficial (Maíz + Ganado) -->
-          <div class="text-center space-y-2.5">
-            <div class="flex justify-center">
-              <div class="p-2 rounded-3xl glass-surface shadow-md">
-                ${renderAgroPassLogo({ sizeClass: 'w-20 h-20', roundedClass: 'rounded-2xl' })}
-              </div>
-            </div>
-            <div>
-              <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[#1B4332]">AgroPass 360</h1>
-              <p class="mt-1 text-xs sm:text-sm text-[#556159]">
-                Pasaporte Sanitario, Productivo y Comercial · <span class="font-semibold text-[#B85D3B]">Offline-First</span>
-              </p>
-            </div>
-            <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-semibold backdrop-blur-md border ${
-              online
-                ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
-                : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
-            }">
-              <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
-              <span>${online ? 'En Línea' : 'Modo Respaldo Offline'}</span>
-            </div>
-          </div>
+          <!-- Tarjeta Principal Estilizada Glassmorphism -->
+          <div class="glass-card !bg-white/85 backdrop-blur-xl border border-white/60 rounded-3xl shadow-[0_24px_60px_-15px_rgba(8,24,16,0.52)] overflow-hidden">
+            <!-- Halo Superior Decorativo Verde Bosque -> Terracota -->
+            <div class="h-1.5 w-full bg-gradient-to-r from-[#143022] via-[#2D6A4F] to-[#B85D3B]"></div>
 
-          <!-- Tarjeta Principal Flotante Glassmorphism -->
-          <div class="glass-card rounded-3xl p-5 sm:p-7 space-y-5">
-            <!-- Selector Iniciar Sesión / Registrarse -->
-            <div class="grid grid-cols-2 rounded-2xl bg-[#1B4332]/7 p-1 border border-white/60">
-              <button
-                type="button"
-                data-auth-tab="login"
-                class="py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
-                  activeTab === 'login'
-                    ? 'bg-[#1B4332] text-white shadow-sm'
-                    : 'text-[#556159] hover:text-[#1B4332]'
-                }"
-              >
-                Iniciar Sesión
-              </button>
-              <button
-                type="button"
-                data-auth-tab="register"
-                class="py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
-                  activeTab === 'register'
-                    ? 'bg-[#1B4332] text-white shadow-sm'
-                    : 'text-[#556159] hover:text-[#1B4332]'
-                }"
-              >
-                Registrarse
-              </button>
-            </div>
-
-            ${
-              feedbackMsg
-                ? `<div class="rounded-2xl px-3.5 py-2.5 text-xs font-semibold border backdrop-blur-sm ${
-                    feedbackKind === 'error'
-                      ? 'bg-red-50/90 text-red-800 border-red-200'
-                      : feedbackKind === 'success'
-                        ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200'
-                        : 'bg-amber-50/90 text-amber-900 border-amber-200'
-                  }">${escapeHtml(feedbackMsg)}</div>`
-                : ''
-            }
-
-            ${
-              activeTab === 'login'
-                ? `
-              <form id="auth-login-form" class="space-y-3.5">
-                <div>
-                  <label class="block text-xs font-semibold text-[#556159] mb-1">Usuario o correo electrónico</label>
-                  <input
-                    id="login-email-input"
-                    name="email"
-                    type="text"
-                    required
-                    autocomplete="username"
-                    class="agro-input"
-                    placeholder="ejemplo@correo.com o productor@gmail.com"
-                    value="${escapeHtml(loginEmailDraft)}"
-                  />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-[#556159] mb-1">Contraseña</label>
-                  <div class="flex items-stretch gap-2">
-                    <div class="relative flex-1 min-w-0">
-                      <input
-                        name="password"
-                        type="password"
-                        required
-                        autocomplete="current-password"
-                        class="agro-input pr-11"
-                        placeholder="••••••••"
-                      />
-                      <button
-                        type="button"
-                        tabindex="-1"
-                        data-toggle-password
-                        aria-label="Mostrar contraseña"
-                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#556159] hover:text-[#1B4332] transition-all duration-200 active:scale-[0.95] cursor-pointer"
-                      >
-                        ${EYE_OPEN_SVG}
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      id="btn-login-fingerprint"
-                      ${busy ? 'disabled' : ''}
-                      title="Iniciar sesión con Huella Dactilar"
-                      aria-label="Iniciar sesión con Huella Dactilar"
-                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#F9EBE4]/90 hover:bg-[#F3DDD1] border border-[#B85D3B]/30 text-[#9C4F32] flex items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer"
-                    >
-                      ${FINGERPRINT_SVG}
-                    </button>
-                    <button
-                      type="button"
-                      id="btn-login-faceid"
-                      ${busy ? 'disabled' : ''}
-                      title="Iniciar sesión con Face ID"
-                      aria-label="Iniciar sesión con Face ID"
-                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-amber-100/85 hover:bg-amber-200/85 border border-amber-400/45 text-amber-800 flex items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer"
-                    >
-                      ${FACEID_SVG}
-                    </button>
+            <div class="p-5 sm:p-7 space-y-5">
+              <!-- Cabecera de Marca con Presencia -->
+              <div class="text-center space-y-2.5">
+                <div class="flex justify-center">
+                  <div class="p-2 rounded-3xl bg-white/90 backdrop-blur-md border border-white/80 shadow-[0_12px_28px_-10px_rgba(20,48,34,0.32)]">
+                    ${renderAgroPassLogo({ sizeClass: 'w-18 h-18 sm:w-20 sm:h-20', roundedClass: 'rounded-2xl' })}
                   </div>
                 </div>
+                <div>
+                  <h1 class="text-2xl sm:text-[28px] font-bold tracking-tight text-[#143022] leading-tight">AgroPass 360</h1>
+                  <p class="mt-1 text-xs sm:text-sm font-medium text-[#556159]">
+                    Trazabilidad Agropecuaria Inteligente
+                  </p>
+                </div>
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-semibold border ${
+                  online
+                    ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
+                    : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
+                }">
+                  <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
+                  <span>${online ? 'Sistema Conectado' : 'Modo Respaldo Offline'}</span>
+                </div>
+              </div>
 
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full active:scale-[0.98] transition-all duration-200">
-                  <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
+              <!-- Selector Segmentado Iniciar Sesión / Registrarse -->
+              <div class="grid grid-cols-2 rounded-full bg-[#143022]/8 p-1 border border-[#143022]/10">
+                <button
+                  type="button"
+                  data-auth-tab="login"
+                  class="py-2 rounded-full text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+                    activeTab === 'login'
+                      ? 'bg-[#143022] text-white shadow-sm'
+                      : 'text-[#556159] hover:text-[#143022]'
+                  }"
+                >
+                  Iniciar Sesión
                 </button>
-              </form>
-            `
-                : `
+                <button
+                  type="button"
+                  data-auth-tab="register"
+                  class="py-2 rounded-full text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+                    activeTab === 'register'
+                      ? 'bg-[#143022] text-white shadow-sm'
+                      : 'text-[#556159] hover:text-[#143022]'
+                  }"
+                >
+                  Registrarse
+                </button>
+              </div>
+
               ${
-                !online
-                  ? `<div class="rounded-2xl p-3.5 bg-amber-50/90 border border-amber-300/70 text-amber-900 text-xs font-semibold">
-                      📡 ${escapeHtml(ONLINE_REQUIRED_MSG)}
-                    </div>`
+                feedbackMsg
+                  ? `<div class="rounded-2xl px-3.5 py-2.5 text-xs font-semibold border ${
+                      feedbackKind === 'error'
+                        ? 'bg-red-50/95 text-red-800 border-red-200'
+                        : feedbackKind === 'success'
+                          ? 'bg-emerald-50/95 text-emerald-900 border-emerald-200'
+                          : 'bg-amber-50/95 text-amber-900 border-amber-200'
+                    }">${escapeHtml(feedbackMsg)}</div>`
                   : ''
               }
-              <form id="auth-register-form" class="space-y-3">
-                <div>
-                  <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre completo *</label>
-                  <input name="nombre" type="text" required class="agro-input" placeholder="Ej. Ing. María Fernanda Rojas" />
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+              ${
+                activeTab === 'login'
+                  ? `
+                <form id="auth-login-form" class="space-y-3.5">
                   <div>
-                    <label class="block text-xs font-semibold text-[#556159] mb-1">Correo electrónico *</label>
-                    <input name="email" type="email" required class="agro-input" placeholder="correo@finca.ve" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-[#556159] mb-1">Contraseña *</label>
+                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Usuario o correo electrónico</label>
                     <div class="relative">
-                      <input name="password" type="password" required minlength="6" autocomplete="new-password" class="agro-input pr-11" placeholder="Mínimo 6 caracteres" />
+                      <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
+                        ${USER_MAIL_SVG}
+                      </span>
+                      <input
+                        id="login-email-input"
+                        name="email"
+                        type="text"
+                        required
+                        autocomplete="username"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-10 pr-3.5 text-sm text-[#1F2421] placeholder:text-[#8A948D] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="ejemplo@correo.com o productor@gmail.com"
+                        value="${escapeHtml(loginEmailDraft)}"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Contraseña</label>
+                    <div class="flex items-center gap-2">
+                      <div class="relative flex-1 min-w-0">
+                        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
+                          ${LOCK_SVG}
+                        </span>
+                        <input
+                          name="password"
+                          type="password"
+                          required
+                          autocomplete="current-password"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-10 pr-10 text-sm text-[#1F2421] placeholder:text-[#8A948D] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          tabindex="-1"
+                          data-toggle-password
+                          aria-label="Mostrar contraseña"
+                          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#556159] hover:text-[#143022] transition-all duration-200 active:scale-[0.95] cursor-pointer"
+                        >
+                          ${EYE_OPEN_SVG}
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        tabindex="-1"
-                        data-toggle-password
-                        aria-label="Mostrar contraseña"
-                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#556159] hover:text-[#1B4332] transition-all duration-200 active:scale-[0.95] cursor-pointer"
+                        id="btn-login-fingerprint"
+                        ${busy ? 'disabled' : ''}
+                        title="Iniciar sesión con Huella Dactilar"
+                        aria-label="Iniciar sesión con Huella Dactilar"
+                        class="shrink-0 h-11 w-11 rounded-xl bg-[#F9EBE4] hover:bg-[#F3DDD1] border border-[#B85D3B]/35 text-[#9C4F32] flex items-center justify-center shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
                       >
-                        ${EYE_OPEN_SVG}
+                        ${FINGERPRINT_SVG}
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-login-faceid"
+                        ${busy ? 'disabled' : ''}
+                        title="Iniciar sesión con Face ID"
+                        aria-label="Iniciar sesión con Face ID"
+                        class="shrink-0 h-11 w-11 rounded-xl bg-amber-100/90 hover:bg-amber-200/90 border border-amber-400/50 text-amber-800 flex items-center justify-center shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                      >
+                        ${FACEID_SVG}
                       </button>
                     </div>
                   </div>
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre de la Finca / Unidad de Producción *</label>
-                  <input name="finca_nombre" type="text" required class="agro-input" placeholder="Ej. Hato La Esperanza" />
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                  <button
+                    type="submit"
+                    ${busy ? 'disabled' : ''}
+                    class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-8px_rgba(20,48,34,0.55)] transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
+                  </button>
+                </form>
+              `
+                  : `
+                ${
+                  !online
+                    ? `<div class="rounded-2xl p-3.5 bg-amber-50/95 border border-amber-300/70 text-amber-900 text-xs font-semibold">
+                        📡 ${escapeHtml(ONLINE_REQUIRED_MSG)}
+                      </div>`
+                    : ''
+                }
+                <form id="auth-register-form" class="space-y-3">
                   <div>
-                    <label class="block text-xs font-semibold text-[#556159] mb-1">Estado de Venezuela *</label>
-                    <select name="codigo_estado" class="agro-input font-mono text-xs" required>
-                      ${ESTADOS_VENEZUELA.map((e) => `<option value="${e.code}">${e.code} · ${e.name}</option>`).join('')}
-                    </select>
+                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre completo *</label>
+                    <div class="relative">
+                      <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
+                        ${USER_MAIL_SVG}
+                      </span>
+                      <input
+                        name="nombre"
+                        type="text"
+                        required
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-10 pr-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="Ej. Ing. María Fernanda Rojas"
+                      />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Correo electrónico *</label>
+                      <input
+                        name="email"
+                        type="email"
+                        required
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="correo@finca.ve"
+                      />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Contraseña *</label>
+                      <div class="relative">
+                        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-[#556159]">
+                          ${LOCK_SVG}
+                        </span>
+                        <input
+                          name="password"
+                          type="password"
+                          required
+                          minlength="6"
+                          autocomplete="new-password"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-9 pr-10 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="Mínimo 6 caracteres"
+                        />
+                        <button
+                          type="button"
+                          tabindex="-1"
+                          data-toggle-password
+                          aria-label="Mostrar contraseña"
+                          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#556159] hover:text-[#143022] transition-all duration-200 active:scale-[0.95] cursor-pointer"
+                        >
+                          ${EYE_OPEN_SVG}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-[#556159] mb-1">Rol Inicial *</label>
-                    <select name="rol" class="agro-input text-xs font-semibold" required>
-                      <option value="PRODUCTOR">PRODUCTOR / VETERINARIO</option>
-                      <option value="INSPECTOR">INSPECTOR / COMPRADOR</option>
-                    </select>
+                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre de la Finca / Unidad de Producción *</label>
+                    <input
+                      name="finca_nombre"
+                      type="text"
+                      required
+                      class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                      placeholder="Ej. Hato La Esperanza"
+                    />
                   </div>
-                </div>
-
-                <p class="text-[11px] text-[#556159] bg-white/60 p-2.5 rounded-xl border border-white/70">
-                  🛡️ Enrolamiento inicial online: genera automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
-                </p>
-
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full active:scale-[0.98] transition-all duration-200">
-                  <span>${busy ? 'Generando Certificado Mini-PKI…' : 'Crear Cuenta y Emitir Certificado'}</span>
-                </button>
-              </form>
-            `
-            }
-
-            <!-- Separador -->
-            <div class="relative flex items-center py-0.5">
-              <div class="flex-grow border-t border-[#1B4332]/12"></div>
-              <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-[#556159]">o continúa con</span>
-              <div class="flex-grow border-t border-[#1B4332]/12"></div>
-            </div>
-
-            <!-- Botón Continuar con Google (Requiere conexión para enrolamiento inicial) -->
-            <button
-              type="button"
-              id="btn-google-auth"
-              ${busy ? 'disabled' : ''}
-              class="w-full min-h-[44px] flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-white/85 hover:bg-white border border-[#1B4332]/15 text-[#1F2421] text-sm font-semibold shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
-            >
-              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"/>
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24Z"/>
-                <path fill="#FBBC05" d="M5.28 14.27A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.38-2.27V6.62H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.11Z"/>
-                <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.11c.95-2.84 3.6-4.96 6.72-4.96Z"/>
-              </svg>
-              <span>Continuar con Google</span>
-            </button>
-
-            ${
-              showGoogleAccountPicker
-                ? `
-              <div class="p-3.5 rounded-2xl bg-white/70 border border-white/80 space-y-2.5 view-enter">
-                <div class="flex items-center justify-between">
-                  <p class="text-xs font-bold text-[#1B4332]">Selecciona tu cuenta de Google</p>
-                  <button type="button" id="btn-close-google-picker" class="text-xs text-[#556159] hover:text-[#1F2421] cursor-pointer">✕</button>
-                </div>
-                <div class="space-y-2">
-                  ${GOOGLE_DEMO_ACCOUNTS.map(
-                    (acc) => `
-                      <button
-                        type="button"
-                        data-google-account="${escapeHtml(acc.email)}"
-                        class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white/90 hover:bg-white border border-[#1B4332]/12 hover:border-[#2D6A4F] text-left transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Estado de Venezuela *</label>
+                      <select
+                        name="codigo_estado"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 font-mono text-xs text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        required
                       >
-                        <span class="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${acc.avatarBg}">
-                          ${escapeHtml(acc.nombre.slice(0, 2).toUpperCase())}
-                        </span>
-                        <div class="min-w-0 flex-1">
-                          <p class="text-xs font-bold text-[#1F2421] truncate">${escapeHtml(acc.nombre)}</p>
-                          <p class="text-[11px] font-mono text-[#556159] truncate">${escapeHtml(acc.email)}</p>
-                        </div>
-                        <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32] shrink-0">
-                          ${escapeHtml(acc.rol)}
-                        </span>
-                      </button>
-                    `,
-                  ).join('')}
-                </div>
+                        ${ESTADOS_VENEZUELA.map((e) => `<option value="${e.code}">${e.code} · ${e.name}</option>`).join('')}
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Rol Inicial *</label>
+                      <select
+                        name="rol"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        required
+                      >
+                        <option value="PRODUCTOR">PRODUCTOR / VETERINARIO</option>
+                        <option value="INSPECTOR">INSPECTOR / COMPRADOR</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <p class="text-[11px] text-[#556159] bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-900/10">
+                    🛡️ Enrolamiento inicial online: genera automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
+                  </p>
+
+                  <button
+                    type="submit"
+                    ${busy ? 'disabled' : ''}
+                    class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-8px_rgba(20,48,34,0.55)] transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <span>${busy ? 'Generando Certificado Mini-PKI…' : 'Crear Cuenta y Emitir Certificado'}</span>
+                  </button>
+                </form>
+              `
+              }
+
+              <!-- Separador -->
+              <div class="relative flex items-center py-0.5">
+                <div class="flex-grow border-t border-[#143022]/12"></div>
+                <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-[#556159]">o continúa con</span>
+                <div class="flex-grow border-t border-[#143022]/12"></div>
               </div>
-            `
-                : ''
-            }
+
+              <!-- Botón Continuar con Google (Requiere conexión para enrolamiento inicial) -->
+              <button
+                type="button"
+                id="btn-google-auth"
+                ${busy ? 'disabled' : ''}
+                class="w-full h-11 flex items-center justify-center gap-3 px-4 rounded-xl bg-white/95 hover:bg-white border border-stone-300/80 text-[#1F2421] text-sm font-semibold shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
+              >
+                <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"/>
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24Z"/>
+                  <path fill="#FBBC05" d="M5.28 14.27A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.38-2.27V6.62H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.11Z"/>
+                  <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.11c.95-2.84 3.6-4.96 6.72-4.96Z"/>
+                </svg>
+                <span>Continuar con Google</span>
+              </button>
+
+              ${
+                showGoogleAccountPicker
+                  ? `
+                <div class="p-3.5 rounded-2xl bg-white/80 border border-stone-200/80 space-y-2.5 view-enter">
+                  <div class="flex items-center justify-between">
+                    <p class="text-xs font-bold text-[#143022]">Selecciona tu cuenta de Google</p>
+                    <button type="button" id="btn-close-google-picker" class="text-xs text-[#556159] hover:text-[#1F2421] cursor-pointer">✕</button>
+                  </div>
+                  <div class="space-y-2">
+                    ${GOOGLE_DEMO_ACCOUNTS.map(
+                      (acc) => `
+                        <button
+                          type="button"
+                          data-google-account="${escapeHtml(acc.email)}"
+                          class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white hover:bg-[#F5F7F2] border border-stone-200/80 hover:border-emerald-700 text-left transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                        >
+                          <span class="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${acc.avatarBg}">
+                            ${escapeHtml(acc.nombre.slice(0, 2).toUpperCase())}
+                          </span>
+                          <div class="min-w-0 flex-1">
+                            <p class="text-xs font-bold text-[#1F2421] truncate">${escapeHtml(acc.nombre)}</p>
+                            <p class="text-[11px] font-mono text-[#556159] truncate">${escapeHtml(acc.email)}</p>
+                          </div>
+                          <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32] shrink-0">
+                            ${escapeHtml(acc.rol)}
+                          </span>
+                        </button>
+                      `,
+                    ).join('')}
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+            </div>
           </div>
 
-          <p class="text-center text-[11px] text-[#556159]">
+          <p class="text-center text-[11px] text-white/75 tracking-wide">
             PWA Instalable · Criptografía Ed25519 / ECDSA P-256 · Web NFC + QR
           </p>
         </div>
 
-        <div class="w-full max-w-md sm:max-w-2xl mt-2 overflow-x-hidden">
+        <!-- Footer Institucional Armonioso (UPTPC, CyT, MinCyT, MPPEU) -->
+        <div class="w-full max-w-md sm:max-w-2xl mt-5 rounded-2xl bg-white/88 backdrop-blur-md border border-white/60 px-2.5 py-1 shadow-[0_14px_34px_-12px_rgba(8,24,16,0.45)] overflow-x-hidden">
           ${renderInstitutionalFooter('auth')}
         </div>
       </div>
