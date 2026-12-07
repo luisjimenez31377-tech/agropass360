@@ -224,42 +224,42 @@ export async function mountAuthView(
     const online = isNavigatorOnline();
 
     root.innerHTML = `
-      <div class="min-h-screen w-full overflow-x-hidden bg-[#F6F4EE] text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
-        <div class="w-full max-w-md space-y-5">
+      <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
+        <div class="w-full max-w-md space-y-5 view-enter">
           <!-- Cabecera con Logo Oficial (Maíz + Ganado) -->
           <div class="text-center space-y-2.5">
             <div class="flex justify-center">
-              <div class="p-2 rounded-3xl bg-white border border-[#E2DDD2] shadow-sm">
+              <div class="p-2 rounded-3xl glass-surface shadow-md">
                 ${renderAgroPassLogo({ sizeClass: 'w-20 h-20', roundedClass: 'rounded-2xl' })}
               </div>
             </div>
             <div>
               <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[#1B4332]">AgroPass 360</h1>
-              <p class="mt-1 text-xs sm:text-sm text-[#5C645E]">
-                Pasaporte Sanitario, Productivo y Comercial · <span class="font-semibold text-[#7F4F24]">Offline-First</span>
+              <p class="mt-1 text-xs sm:text-sm text-[#556159]">
+                Pasaporte Sanitario, Productivo y Comercial · <span class="font-semibold text-[#B85D3B]">Offline-First</span>
               </p>
             </div>
-            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono border ${
+            <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-semibold backdrop-blur-md border ${
               online
-                ? 'bg-[#E9F2EC] text-[#1B4332] border-[#B7E4C7]'
-                : 'bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]'
+                ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
+                : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
             }">
-              <span class="w-2 h-2 rounded-full ${online ? 'bg-[#1B4332]' : 'bg-[#D97706]'}"></span>
-              <span>${online ? 'EN LÍNEA · MINI-PKI LISTA' : 'MODO OFFLINE / AVIÓN · ACCESO CON CUENTA VINCULADA'}</span>
+              <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
+              <span>${online ? 'En Línea' : 'Modo Respaldo Offline'}</span>
             </div>
           </div>
 
-          <!-- Tarjeta Principal de Acceso -->
-          <div class="agro-card p-5 sm:p-6 space-y-5">
+          <!-- Tarjeta Principal Flotante Glassmorphism -->
+          <div class="glass-card rounded-3xl p-5 sm:p-7 space-y-5">
             <!-- Selector Iniciar Sesión / Registrarse -->
-            <div class="grid grid-cols-2 rounded-xl bg-[#F6F4EE] p-1 border border-[#E2DDD2]">
+            <div class="grid grid-cols-2 rounded-2xl bg-[#1B4332]/7 p-1 border border-white/60">
               <button
                 type="button"
                 data-auth-tab="login"
-                class="py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                class="py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                   activeTab === 'login'
                     ? 'bg-[#1B4332] text-white shadow-sm'
-                    : 'text-[#5C645E] hover:text-[#1B4332]'
+                    : 'text-[#556159] hover:text-[#1B4332]'
                 }"
               >
                 Iniciar Sesión
@@ -267,10 +267,10 @@ export async function mountAuthView(
               <button
                 type="button"
                 data-auth-tab="register"
-                class="py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                class="py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                   activeTab === 'register'
                     ? 'bg-[#1B4332] text-white shadow-sm'
-                    : 'text-[#5C645E] hover:text-[#1B4332]'
+                    : 'text-[#556159] hover:text-[#1B4332]'
                 }"
               >
                 Registrarse
@@ -279,12 +279,12 @@ export async function mountAuthView(
 
             ${
               feedbackMsg
-                ? `<div class="rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
+                ? `<div class="rounded-2xl px-3.5 py-2.5 text-xs font-semibold border backdrop-blur-sm ${
                     feedbackKind === 'error'
-                      ? 'bg-red-50 text-red-800 border-red-200'
+                      ? 'bg-red-50/90 text-red-800 border-red-200'
                       : feedbackKind === 'success'
-                        ? 'bg-[#E9F2EC] text-[#1B4332] border-[#B7E4C7]'
-                        : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
+                        ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200'
+                        : 'bg-amber-50/90 text-amber-900 border-amber-200'
                   }">${escapeHtml(feedbackMsg)}</div>`
                 : ''
             }
@@ -294,7 +294,7 @@ export async function mountAuthView(
                 ? `
               <form id="auth-login-form" class="space-y-3.5">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Usuario o correo electrónico</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Usuario o correo electrónico</label>
                   <input
                     id="login-email-input"
                     name="email"
@@ -307,7 +307,7 @@ export async function mountAuthView(
                   />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Contraseña</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Contraseña</label>
                   <div class="flex items-stretch gap-2">
                     <div class="relative flex-1 min-w-0">
                       <input
@@ -323,7 +323,7 @@ export async function mountAuthView(
                         tabindex="-1"
                         data-toggle-password
                         aria-label="Mostrar contraseña"
-                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#556159] hover:text-[#1B4332] transition-all duration-200 active:scale-[0.95] cursor-pointer"
                       >
                         ${EYE_OPEN_SVG}
                       </button>
@@ -334,7 +334,7 @@ export async function mountAuthView(
                       ${busy ? 'disabled' : ''}
                       title="Iniciar sesión con Huella Dactilar"
                       aria-label="Iniciar sesión con Huella Dactilar"
-                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#F5ECE3] hover:bg-[#EDE0D1] border border-[#D9C6B2] text-[#7F4F24] flex items-center justify-center transition cursor-pointer"
+                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#F9EBE4]/90 hover:bg-[#F3DDD1] border border-[#B85D3B]/30 text-[#9C4F32] flex items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer"
                     >
                       ${FINGERPRINT_SVG}
                     </button>
@@ -344,14 +344,14 @@ export async function mountAuthView(
                       ${busy ? 'disabled' : ''}
                       title="Iniciar sesión con Face ID"
                       aria-label="Iniciar sesión con Face ID"
-                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FCD34D] text-[#B45309] flex items-center justify-center transition cursor-pointer"
+                      class="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl bg-amber-100/85 hover:bg-amber-200/85 border border-amber-400/45 text-amber-800 flex items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer"
                     >
                       ${FACEID_SVG}
                     </button>
                   </div>
                 </div>
 
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full">
+                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full active:scale-[0.98] transition-all duration-200">
                   <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
                 </button>
               </form>
@@ -359,23 +359,23 @@ export async function mountAuthView(
                 : `
               ${
                 !online
-                  ? `<div class="rounded-xl p-3.5 bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] text-xs font-semibold">
+                  ? `<div class="rounded-2xl p-3.5 bg-amber-50/90 border border-amber-300/70 text-amber-900 text-xs font-semibold">
                       📡 ${escapeHtml(ONLINE_REQUIRED_MSG)}
                     </div>`
                   : ''
               }
               <form id="auth-register-form" class="space-y-3">
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre completo *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre completo *</label>
                   <input name="nombre" type="text" required class="agro-input" placeholder="Ej. Ing. María Fernanda Rojas" />
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-xs font-semibold text-[#5C645E] mb-1">Correo electrónico *</label>
+                    <label class="block text-xs font-semibold text-[#556159] mb-1">Correo electrónico *</label>
                     <input name="email" type="email" required class="agro-input" placeholder="correo@finca.ve" />
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-[#5C645E] mb-1">Contraseña *</label>
+                    <label class="block text-xs font-semibold text-[#556159] mb-1">Contraseña *</label>
                     <div class="relative">
                       <input name="password" type="password" required minlength="6" autocomplete="new-password" class="agro-input pr-11" placeholder="Mínimo 6 caracteres" />
                       <button
@@ -383,7 +383,7 @@ export async function mountAuthView(
                         tabindex="-1"
                         data-toggle-password
                         aria-label="Mostrar contraseña"
-                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#5C645E] hover:text-[#1B4332] transition cursor-pointer"
+                        class="absolute inset-y-0 right-0 flex items-center justify-center px-3 text-[#556159] hover:text-[#1B4332] transition-all duration-200 active:scale-[0.95] cursor-pointer"
                       >
                         ${EYE_OPEN_SVG}
                       </button>
@@ -391,18 +391,18 @@ export async function mountAuthView(
                   </div>
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre de la Finca / Unidad de Producción *</label>
+                  <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre de la Finca / Unidad de Producción *</label>
                   <input name="finca_nombre" type="text" required class="agro-input" placeholder="Ej. Hato La Esperanza" />
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-xs font-semibold text-[#5C645E] mb-1">Estado de Venezuela *</label>
+                    <label class="block text-xs font-semibold text-[#556159] mb-1">Estado de Venezuela *</label>
                     <select name="codigo_estado" class="agro-input font-mono text-xs" required>
                       ${ESTADOS_VENEZUELA.map((e) => `<option value="${e.code}">${e.code} · ${e.name}</option>`).join('')}
                     </select>
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-[#5C645E] mb-1">Rol Inicial *</label>
+                    <label class="block text-xs font-semibold text-[#556159] mb-1">Rol Inicial *</label>
                     <select name="rol" class="agro-input text-xs font-semibold" required>
                       <option value="PRODUCTOR">PRODUCTOR / VETERINARIO</option>
                       <option value="INSPECTOR">INSPECTOR / COMPRADOR</option>
@@ -410,11 +410,11 @@ export async function mountAuthView(
                   </div>
                 </div>
 
-                <p class="text-[11px] text-[#5C645E] bg-[#F6F4EE] p-2.5 rounded-xl border border-[#E2DDD2]">
+                <p class="text-[11px] text-[#556159] bg-white/60 p-2.5 rounded-xl border border-white/70">
                   🛡️ Enrolamiento inicial online: genera automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
                 </p>
 
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full">
+                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full active:scale-[0.98] transition-all duration-200">
                   <span>${busy ? 'Generando Certificado Mini-PKI…' : 'Crear Cuenta y Emitir Certificado'}</span>
                 </button>
               </form>
@@ -423,9 +423,9 @@ export async function mountAuthView(
 
             <!-- Separador -->
             <div class="relative flex items-center py-0.5">
-              <div class="flex-grow border-t border-[#E2DDD2]"></div>
-              <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-[#5C645E]">o continúa con</span>
-              <div class="flex-grow border-t border-[#E2DDD2]"></div>
+              <div class="flex-grow border-t border-[#1B4332]/12"></div>
+              <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-[#556159]">o continúa con</span>
+              <div class="flex-grow border-t border-[#1B4332]/12"></div>
             </div>
 
             <!-- Botón Continuar con Google (Requiere conexión para enrolamiento inicial) -->
@@ -433,7 +433,7 @@ export async function mountAuthView(
               type="button"
               id="btn-google-auth"
               ${busy ? 'disabled' : ''}
-              class="w-full min-h-[44px] flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-white hover:bg-[#FCFBF8] border border-[#D5CEC0] text-[#1F2421] text-sm font-semibold shadow-xs transition cursor-pointer"
+              class="w-full min-h-[44px] flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-white/85 hover:bg-white border border-[#1B4332]/15 text-[#1F2421] text-sm font-semibold shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
             >
               <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"/>
@@ -447,10 +447,10 @@ export async function mountAuthView(
             ${
               showGoogleAccountPicker
                 ? `
-              <div class="p-3.5 rounded-2xl bg-[#F6F4EE] border border-[#D5CEC0] space-y-2.5">
+              <div class="p-3.5 rounded-2xl bg-white/70 border border-white/80 space-y-2.5 view-enter">
                 <div class="flex items-center justify-between">
                   <p class="text-xs font-bold text-[#1B4332]">Selecciona tu cuenta de Google</p>
-                  <button type="button" id="btn-close-google-picker" class="text-xs text-[#5C645E] hover:text-[#1F2421] cursor-pointer">✕</button>
+                  <button type="button" id="btn-close-google-picker" class="text-xs text-[#556159] hover:text-[#1F2421] cursor-pointer">✕</button>
                 </div>
                 <div class="space-y-2">
                   ${GOOGLE_DEMO_ACCOUNTS.map(
@@ -458,16 +458,16 @@ export async function mountAuthView(
                       <button
                         type="button"
                         data-google-account="${escapeHtml(acc.email)}"
-                        class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white hover:bg-[#FCFBF8] border border-[#E2DDD2] hover:border-[#2D6A4F] text-left transition cursor-pointer"
+                        class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white/90 hover:bg-white border border-[#1B4332]/12 hover:border-[#2D6A4F] text-left transition-all duration-200 active:scale-[0.98] cursor-pointer"
                       >
                         <span class="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${acc.avatarBg}">
                           ${escapeHtml(acc.nombre.slice(0, 2).toUpperCase())}
                         </span>
                         <div class="min-w-0 flex-1">
                           <p class="text-xs font-bold text-[#1F2421] truncate">${escapeHtml(acc.nombre)}</p>
-                          <p class="text-[11px] font-mono text-[#5C645E] truncate">${escapeHtml(acc.email)}</p>
+                          <p class="text-[11px] font-mono text-[#556159] truncate">${escapeHtml(acc.email)}</p>
                         </div>
-                        <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F6F4EE] text-[#7F4F24] shrink-0">
+                        <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32] shrink-0">
                           ${escapeHtml(acc.rol)}
                         </span>
                       </button>
@@ -480,12 +480,14 @@ export async function mountAuthView(
             }
           </div>
 
-          <p class="text-center text-[11px] text-[#5C645E]">
+          <p class="text-center text-[11px] text-[#556159]">
             PWA Instalable · Criptografía Ed25519 / ECDSA P-256 · Web NFC + QR
           </p>
         </div>
 
-        ${renderInstitutionalFooter('auth')}
+        <div class="w-full max-w-md sm:max-w-2xl mt-2 overflow-x-hidden">
+          ${renderInstitutionalFooter('auth')}
+        </div>
       </div>
     `;
 

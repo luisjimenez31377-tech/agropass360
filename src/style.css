@@ -1,27 +1,43 @@
 @import "tailwindcss";
 
 @theme {
-  --color-agro-linen: #F6F4EE;
-  --color-agro-linen-dark: #ECE7DC;
+  --color-agro-linen: #F5F7F2;
+  --color-agro-linen-dark: #E8EFE6;
   --color-agro-surface: #FFFFFF;
-  --color-agro-border: #E2DDD2;
+  --color-agro-border: #DCE4DA;
   --color-agro-forest: #1B4332;
   --color-agro-forest-mid: #2D6A4F;
   --color-agro-forest-soft: #E9F2EC;
+  --color-agro-terracotta: #B85D3B;
+  --color-agro-terracotta-soft: #F9EBE4;
   --color-agro-leather: #7F4F24;
   --color-agro-leather-soft: #F5ECE3;
   --color-agro-amber: #D97706;
   --color-agro-amber-soft: #FEF3C7;
   --color-agro-ink: #1F2421;
-  --color-agro-muted: #5C645E;
+  --color-agro-muted: #556159;
 }
 
 @layer base {
-  html,
-  body {
-    background-color: #F6F4EE;
+  html {
+    background-color: #F5F7F2;
     color: #1F2421;
     font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: #F5F7F2;
+    background-image:
+      radial-gradient(circle at 8% 6%, rgba(27, 67, 50, 0.14) 0%, transparent 42%),
+      radial-gradient(circle at 92% 14%, rgba(16, 185, 129, 0.11) 0%, transparent 38%),
+      radial-gradient(circle at 84% 84%, rgba(184, 93, 59, 0.10) 0%, transparent 44%),
+      radial-gradient(circle at 14% 88%, rgba(45, 106, 79, 0.09) 0%, transparent 42%),
+      linear-gradient(160deg, #F5F7F2 0%, #EEF3EC 52%, #F6F2EB 100%);
+    background-attachment: fixed;
+    color: #1F2421;
     overflow-x: hidden;
   }
 
@@ -30,24 +46,55 @@
   }
 }
 
-.agro-card {
-  background-color: #FFFFFF;
-  border: 1px solid #E2DDD2;
-  border-radius: 1rem;
-  box-shadow: 0 1px 2px rgba(27, 67, 50, 0.04), 0 4px 12px rgba(127, 79, 36, 0.03);
+/* === Sistema Glassmorphism Agro-Terracota & Bosque === */
+.glass-card {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 10px 30px -10px rgba(20, 48, 34, 0.12);
+  border-radius: 1.25rem;
   min-width: 0;
 }
 
+.glass-surface {
+  background: rgba(255, 255, 255, 0.64);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+.glass-bar {
+  background: rgba(255, 255, 255, 0.80);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  box-shadow: 0 12px 32px -10px rgba(20, 48, 34, 0.18);
+}
+
+.agro-card {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  border-radius: 1.25rem;
+  box-shadow: 0 10px 30px -10px rgba(20, 48, 34, 0.12);
+  min-width: 0;
+}
+
+/* === Inputs === */
 .agro-input {
   width: 100%;
-  border-radius: 0.75rem;
-  border: 1px solid #D5CEC0;
-  background-color: #FCFBF8;
-  padding: 0.65rem 0.875rem;
+  border-radius: 0.875rem;
+  border: 1px solid rgba(203, 213, 204, 0.9);
+  background-color: rgba(255, 255, 255, 0.84);
+  padding: 0.68rem 0.9rem;
   font-size: 1rem;
   line-height: 1.4;
   color: #1F2421;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (min-width: 640px) {
@@ -60,31 +107,34 @@
   outline: none;
   border-color: #2D6A4F;
   background-color: #FFFFFF;
-  box-shadow: 0 0 0 3px rgba(45, 106, 79, 0.14);
+  box-shadow: 0 0 0 3px rgba(45, 106, 79, 0.15);
 }
 
+/* === Botones con Feedback Táctil === */
 .agro-btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
   min-height: 44px;
-  border-radius: 0.75rem;
-  background-color: #1B4332;
+  border-radius: 0.875rem;
+  background: linear-gradient(135deg, #1B4332 0%, #245A43 100%);
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.75rem 1rem;
-  transition: background-color 150ms ease, transform 100ms ease;
+  padding: 0.75rem 1.1rem;
+  box-shadow: 0 6px 18px -6px rgba(27, 67, 50, 0.45);
+  transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
 }
 
 .agro-btn-primary:hover {
-  background-color: #2D6A4F;
+  background: linear-gradient(135deg, #245A43 0%, #2D6A4F 100%);
+  box-shadow: 0 8px 22px -6px rgba(27, 67, 50, 0.52);
 }
 
 .agro-btn-primary:active {
-  transform: scale(0.99);
+  transform: scale(0.98);
 }
 
 .agro-btn-leather {
@@ -93,18 +143,24 @@
   justify-content: center;
   gap: 0.5rem;
   min-height: 44px;
-  border-radius: 0.75rem;
-  background-color: #7F4F24;
+  border-radius: 0.875rem;
+  background: linear-gradient(135deg, #9C4F32 0%, #B85D3B 100%);
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.75rem 1rem;
-  transition: background-color 150ms ease, transform 100ms ease;
+  padding: 0.75rem 1.1rem;
+  box-shadow: 0 6px 18px -6px rgba(156, 79, 50, 0.42);
+  transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
 }
 
 .agro-btn-leather:hover {
-  background-color: #6B411D;
+  background: linear-gradient(135deg, #874228 0%, #A34F30 100%);
+  box-shadow: 0 8px 22px -6px rgba(156, 79, 50, 0.5);
+}
+
+.agro-btn-leather:active {
+  transform: scale(0.98);
 }
 
 .agro-btn-amber {
@@ -113,18 +169,23 @@
   justify-content: center;
   gap: 0.5rem;
   min-height: 44px;
-  border-radius: 0.75rem;
-  background-color: #D97706;
+  border-radius: 0.875rem;
+  background: linear-gradient(135deg, #D97706 0%, #B45309 100%);
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.75rem 1rem;
-  transition: background-color 150ms ease, transform 100ms ease;
+  padding: 0.75rem 1.1rem;
+  box-shadow: 0 6px 18px -6px rgba(217, 119, 6, 0.42);
+  transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
 }
 
 .agro-btn-amber:hover {
-  background-color: #B45309;
+  background: linear-gradient(135deg, #B45309 0%, #92400E 100%);
+}
+
+.agro-btn-amber:active {
+  transform: scale(0.98);
 }
 
 .agro-btn-secondary {
@@ -133,20 +194,85 @@
   justify-content: center;
   gap: 0.5rem;
   min-height: 44px;
-  border-radius: 0.75rem;
-  background-color: #F6F4EE;
-  border: 1px solid #D5CEC0;
+  border-radius: 0.875rem;
+  background: rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(27, 67, 50, 0.16);
   color: #1B4332;
   font-weight: 600;
   font-size: 0.875rem;
   padding: 0.7rem 1rem;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
 }
 
 .agro-btn-secondary:hover {
-  background-color: #ECE7DC;
-  border-color: #B8AE9B;
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(27, 67, 50, 0.3);
+}
+
+.agro-btn-secondary:active {
+  transform: scale(0.98);
+}
+
+/* === Animaciones de Vistas, Modales y Pulso === */
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes overlayEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes statusPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.view-enter {
+  animation: viewEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.modal-enter {
+  animation: modalEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.overlay-enter {
+  animation: overlayEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.status-dot-pulse {
+  animation: statusPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 .pb-safe {

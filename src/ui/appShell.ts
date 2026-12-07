@@ -19,8 +19,6 @@ import {
   refreshTelemetry,
   shortHash,
   subscribeState,
-  switchDemoRole,
-  triggerManualSync,
   type AppTab,
   type DemoRoleProfile,
 } from './state';
@@ -30,11 +28,27 @@ import { renderDashboardView } from './views/dashboardView';
 import { renderPerfilView } from './views/perfilView';
 import { renderRegistroView } from './views/registroView';
 
-const NAV_ITEMS: Array<{ id: AppTab; label: string; shortLabel: string; icon: string }> = [
-  { id: 'panel', label: 'Panel Productivo', shortLabel: 'Panel', icon: '🌿' },
-  { id: 'registro', label: 'Registro Unificado', shortLabel: 'Registro', icon: '📝' },
-  { id: 'auditoria', label: 'Auditoría NFC / QR', shortLabel: 'Auditar', icon: '🛡️' },
-  { id: 'admin', label: 'Panel SUPER_ADMIN', shortLabel: 'Admin', icon: '⚙️' },
+const NAV_ICONS: Record<AppTab, string> = {
+  panel: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>`,
+  registro: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>`,
+  auditoria: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4" rx="0.5"/><rect x="13" y="13" width="4" height="4" rx="0.5"/><path d="M13 7h4v4"/><path d="M7 13h4v4"/></svg>`,
+  perfil: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>`,
+  admin: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
+};
+
+const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
+  { id: 'panel', label: 'Inicio' },
+  { id: 'registro', label: 'Registrar' },
+  { id: 'auditoria', label: 'Auditar QR/NFC' },
+  { id: 'admin', label: 'Admin' },
+];
+
+const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
+  { id: 'panel', label: 'Inicio', title: 'Inicio' },
+  { id: 'registro', label: 'Registrar', title: 'Registrar' },
+  { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
+  { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
+  { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
 ];
 
 let lastRenderedTab: AppTab | null = null;
@@ -49,6 +63,8 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
   }
   lastRenderedTab = appState.activeTab;
 
+  contentEl.classList.remove('view-enter');
+
   if (appState.activeTab === 'panel') {
     await renderDashboardView(contentEl);
   } else if (appState.activeTab === 'registro') {
@@ -62,24 +78,27 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
   } else {
     await renderDashboardView(contentEl);
   }
+
+  void contentEl.offsetWidth;
+  contentEl.classList.add('view-enter');
 }
 
 function renderToastsHtml(): string {
   if (appState.toasts.length === 0) return '';
   return `
-    <div class="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]">
+    <div class="fixed bottom-24 md:bottom-6 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]">
       ${appState.toasts
         .map((t) => {
           const style =
             t.kind === 'success'
-              ? 'bg-[#1B4332] text-white border-[#2D6A4F]'
+              ? 'bg-[#1B4332]/95 text-white border-[#2D6A4F]'
               : t.kind === 'error'
-                ? 'bg-red-700 text-white border-red-800'
+                ? 'bg-red-700/95 text-white border-red-800'
                 : t.kind === 'warning'
-                  ? 'bg-[#D97706] text-white border-[#B45309]'
-                  : 'bg-[#1F2421] text-[#F6F4EE] border-[#3A413D]';
+                  ? 'bg-[#D97706]/95 text-white border-[#B45309]'
+                  : 'bg-[#1F2421]/95 text-[#F5F7F2] border-[#3A413D]';
           return `
-            <div class="px-4 py-3 rounded-xl border shadow-lg text-xs font-semibold ${style}">
+            <div class="px-4 py-3 rounded-2xl border backdrop-blur-md shadow-xl text-xs font-semibold view-enter ${style}">
               ${escapeHtml(t.message)}
             </div>
           `;
@@ -95,62 +114,41 @@ function updateTelemetryAndChrome(): void {
   const online = isEffectivelyOnline();
   const netPill = rootContainer.querySelector<HTMLButtonElement>('#telemetry-net-pill');
   if (netPill) {
-    netPill.className = `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+    netPill.className = `inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
       online
-        ? 'bg-[#E9F2EC] text-[#1B4332] border border-[#B7E4C7]'
-        : 'bg-[#FEF3C7] text-[#B45309] border border-[#FCD34D]'
+        ? 'bg-emerald-500/12 text-emerald-900 border border-emerald-500/25 hover:bg-emerald-500/18'
+        : 'bg-amber-500/15 text-amber-900 border border-amber-500/35 hover:bg-amber-500/22'
     }`;
     netPill.innerHTML = `
-      <span class="w-2 h-2 rounded-full ${online ? 'bg-[#1B4332]' : 'bg-[#D97706] animate-pulse'}"></span>
-      <span>${online ? 'EN LÍNEA' : 'MODO OFFLINE / AVIÓN'}</span>
+      <span class="w-2 h-2 rounded-full shrink-0 status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
+      <span>${online ? 'En Línea' : 'Modo Respaldo Offline'}</span>
     `;
-  }
-
-  const pendingBadge = rootContainer.querySelector<HTMLElement>('#telemetry-pending-count');
-  if (pendingBadge) {
-    pendingBadge.textContent = String(appState.pendingSync);
-  }
-
-  const bcvEl = rootContainer.querySelector<HTMLElement>('#telemetry-bcv-rate');
-  if (bcvEl) {
-    bcvEl.textContent = `Bs. ${appState.bcvRate.toLocaleString('es-VE', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  }
-
-  const roleSelect = rootContainer.querySelector<HTMLSelectElement>('#telemetry-role-select');
-  if (roleSelect && roleSelect.value !== appState.role) {
-    roleSelect.value = appState.role;
-  }
-
-  const sidebarNameEl = rootContainer.querySelector<HTMLElement>('#sidebar-session-name');
-  if (sidebarNameEl && appState.currentSession?.nombre) {
-    sidebarNameEl.textContent = appState.currentSession.nombre;
   }
 
   const perfilHeaderBtn = rootContainer.querySelector<HTMLButtonElement>('#btn-header-perfil');
   if (perfilHeaderBtn) {
     const isPerfilActive = appState.activeTab === 'perfil';
     perfilHeaderBtn.className = isPerfilActive
-      ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B4332] text-white border border-[#1B4332] text-xs font-bold shadow-xs transition cursor-pointer'
-      : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E9F2EC] hover:bg-[#D8F3DC] border border-[#B7E4C7] text-[#1B4332] text-xs font-bold transition cursor-pointer';
+      ? 'inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
+      : 'inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
   }
 
-  // Actualizar estilos de navegación (sidebar y barra inferior móvil)
-  rootContainer.querySelectorAll<HTMLButtonElement>('[data-shell-tab]').forEach((btn) => {
+  // Actualizar estilos de navegación (escritorio y barra inferior flotante móvil)
+  rootContainer.querySelectorAll<HTMLButtonElement>('[data-shell-nav]').forEach((btn) => {
     const id = btn.dataset.shellTab as AppTab;
     const isActive = id === appState.activeTab;
     const isMobile = btn.dataset.shellNav === 'mobile';
     if (isMobile) {
-      btn.className = `flex flex-col items-center justify-center min-h-[48px] py-2 px-1 text-[11px] font-bold transition cursor-pointer ${
-        isActive ? 'text-[#1B4332]' : 'text-[#5C645E]'
+      btn.className = `flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+        isActive
+          ? 'bg-[#1B4332] text-white shadow-sm'
+          : 'text-[#556159] hover:text-[#1B4332] hover:bg-[#1B4332]/8'
       }`;
     } else {
-      btn.className = `w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+      btn.className = `inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
         isActive
-          ? 'bg-[#2D6A4F] text-white shadow-sm'
-          : 'text-[#D8F3DC]/85 hover:bg-white/10 hover:text-white'
+          ? 'bg-[#1B4332] text-white shadow-sm'
+          : 'text-[#4B5850] hover:text-[#1B4332] hover:bg-white/75'
       }`;
     }
   });
@@ -174,7 +172,7 @@ async function openBiometricSecurityModal(): Promise<void> {
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agropass-modal', 'biometric-settings');
   overlay.className =
-    'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto';
+    'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/55 backdrop-blur-sm overflow-y-auto overlay-enter';
 
   const closeModal = (): void => {
     document.removeEventListener('keydown', onEscape);
@@ -196,7 +194,7 @@ async function openBiometricSecurityModal(): Promise<void> {
 
   // Render inmediato de la tarjeta blanca con botón "✕" (nunca queda solo el fondo oscuro)
   overlay.innerHTML = `
-    <div class="relative z-10 w-full max-w-md bg-[#FFFFFF] rounded-2xl border border-[#E2DDD2] shadow-2xl p-5 sm:p-6 my-auto space-y-4">
+    <div class="relative z-10 w-full max-w-md glass-card !bg-white/95 rounded-3xl shadow-2xl p-5 sm:p-6 my-auto space-y-4 modal-enter">
       <div class="flex items-start justify-between gap-3">
         <div>
           <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#E9F2EC] text-[#1B4332]">
@@ -231,7 +229,7 @@ async function openBiometricSecurityModal(): Promise<void> {
     if (!overlay.isConnected) return;
 
     overlay.innerHTML = `
-      <div class="relative z-10 w-full max-w-md bg-[#FFFFFF] rounded-2xl border border-[#E2DDD2] shadow-2xl p-5 sm:p-6 my-auto space-y-5">
+      <div class="relative z-10 w-full max-w-md glass-card !bg-white/95 rounded-3xl shadow-2xl p-5 sm:p-6 my-auto space-y-5 modal-enter">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
             <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#E9F2EC] text-[#1B4332]">
@@ -427,11 +425,11 @@ export async function mountAgroPassApp(
 ): Promise<void> {
   rootContainer = root;
   root.innerHTML = `
-    <div class="min-h-screen flex items-center justify-center bg-[#F6F4EE] p-6">
-      <div class="agro-card p-6 max-w-sm w-full text-center">
+    <div class="min-h-screen flex items-center justify-center p-6">
+      <div class="glass-card rounded-3xl p-6 max-w-sm w-full text-center view-enter">
         <div class="flex justify-center">${renderAgroPassEmblem({ sizeClass: 'w-16 h-16', roundedClass: 'rounded-2xl' })}</div>
         <h1 class="mt-3 text-lg font-bold text-[#1B4332]">AgroPass 360</h1>
-        <p class="mt-1 text-xs text-[#5C645E]">Inicializando IndexedDB y llaves criptográficas locales…</p>
+        <p class="mt-1 text-xs text-[#556159]">Inicializando IndexedDB y llaves criptográficas locales…</p>
       </div>
     </div>
   `;
@@ -442,161 +440,100 @@ export async function mountAgroPassApp(
   if (!canAccessSuperAdmin && appState.activeTab === 'admin') {
     appState.activeTab = 'panel';
   }
-  const visibleNavItems = canAccessSuperAdmin
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.id !== 'admin');
-
-  const sessionName = appState.currentSession?.nombre ?? 'Productor Local';
-  const sessionEmail = appState.currentSession?.email ?? 'modo-local@agropass360.ve';
+  const visibleDesktopNav = canAccessSuperAdmin
+    ? DESKTOP_NAV_ITEMS
+    : DESKTOP_NAV_ITEMS.filter((item) => item.id !== 'admin');
+  const visibleMobileNav = canAccessSuperAdmin
+    ? MOBILE_NAV_ITEMS
+    : MOBILE_NAV_ITEMS.filter((item) => item.id !== 'admin');
 
   root.innerHTML = `
-    <div class="min-h-screen w-full overflow-x-hidden bg-[#F6F4EE] text-[#1F2421] flex">
-      <!-- Barra Lateral Elegante (Escritorio) -->
-      <aside class="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#1B4332] text-[#F6F4EE] border-r border-[#143325] z-30">
-        <div class="px-5 py-5 border-b border-white/10">
-          <div class="flex items-center gap-3.5">
-            ${renderAgroPassEmblem({ sizeClass: 'w-14 h-14', roundedClass: 'rounded-2xl' })}
+    <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
+      <!-- Encabezado Superior Minimalista Glassmorphism -->
+      <header class="sticky top-0 z-30 bg-white/75 backdrop-blur-lg border-b border-white/60 shadow-[0_4px_24px_-12px_rgba(20,48,34,0.14)]">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2">
+          <!-- Logo Oficial AgroPass 360 -->
+          <button
+            type="button"
+            data-shell-tab="panel"
+            class="flex items-center gap-2.5 min-w-0 shrink-0 text-left cursor-pointer active:scale-[0.98] transition-all duration-200"
+            aria-label="Ir a Inicio de AgroPass 360"
+          >
+            ${renderAgroPassEmblem({ sizeClass: 'w-9 h-9 sm:w-10 sm:h-10', roundedClass: 'rounded-xl' })}
             <div class="min-w-0">
-              <h1 class="text-lg font-bold tracking-tight text-white leading-tight truncate">AgroPass 360</h1>
-              <p class="mt-0.5 text-[11px] font-mono text-[#B7E4C7]">Offline-First · Mini-PKI</p>
+              <span class="block font-bold text-sm sm:text-base tracking-tight text-[#1B4332] leading-tight truncate">AgroPass 360</span>
+              <span class="hidden sm:block text-[10px] font-medium text-[#556159] leading-tight">Trazabilidad Certificada</span>
             </div>
-          </div>
-        </div>
-
-        <nav class="flex-1 px-3 py-4 space-y-1.5">
-          ${visibleNavItems
-            .map(
-              (item) => `
-                <button type="button" data-shell-tab="${item.id}" data-shell-nav="desktop" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer">
-                  <span class="text-base">${item.icon}</span>
-                  <span>${item.label}</span>
-                </button>
-              `,
-            )
-            .join('')}
-        </nav>
-
-        <div class="p-3.5 m-3 rounded-xl bg-white/8 border border-white/10 text-[11px] space-y-2">
-          <div>
-            <p class="font-bold text-[#FDE68A]">🔐 Seguridad Biométrica</p>
-            <p class="text-[#D8F3DC]/80">Gestiona tu perfil, Huella WebAuthn y Face ID offline.</p>
-          </div>
-          <button
-            type="button"
-            data-action="open-perfil"
-            class="w-full py-2 px-3 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-bold transition cursor-pointer"
-          >
-            Mi Perfil / Biometría
           </button>
-        </div>
 
-        <!-- Sesión Activa y Botón Discreto de Cerrar Sesión -->
-        <div class="px-4 py-3.5 border-t border-white/10 space-y-2.5">
-          <div class="min-w-0">
-            <p id="sidebar-session-name" class="text-xs font-semibold text-white truncate">${escapeHtml(sessionName)}</p>
-            <p class="text-[11px] font-mono text-[#B7E4C7]/80 truncate">${escapeHtml(sessionEmail)}</p>
+          <!-- Navegación Superior Limpia (Escritorio) -->
+          <nav class="hidden md:flex items-center gap-1 p-1 rounded-full bg-[#1B4332]/6 border border-white/70 backdrop-blur-md" aria-label="Navegación principal">
+            ${visibleDesktopNav
+              .map(
+                (item) => `
+                  <button
+                    type="button"
+                    data-shell-tab="${item.id}"
+                    data-shell-nav="desktop"
+                    class="inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                  >
+                    <span class="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">${NAV_ICONS[item.id]}</span>
+                    <span>${item.label}</span>
+                  </button>
+                `,
+              )
+              .join('')}
+          </nav>
+
+          <!-- Estado de Conexión + Mi Perfil / Biometría -->
+          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              id="telemetry-net-pill"
+              title="Clic para alternar simulación Modo Respaldo Offline / En Línea"
+            ></button>
+
+            <button
+              type="button"
+              id="btn-header-perfil"
+              data-action="open-perfil"
+              title="Mi Perfil / Biometría"
+              aria-label="Mi Perfil y Biometría"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+            >
+              <span class="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">${NAV_ICONS.perfil}</span>
+              <span class="hidden sm:inline">Mi Perfil / Biometría</span>
+              <span class="sm:hidden">Perfil</span>
+            </button>
           </div>
-          <button
-            type="button"
-            data-action="logout"
-            data-logout-btn="desktop"
-            class="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-[#F6F4EE] text-xs font-semibold transition cursor-pointer"
-          >
-            <span>⎋</span>
-            <span>Cerrar Sesión</span>
-          </button>
         </div>
-      </aside>
+      </header>
 
-      <!-- Contenedor Principal -->
-      <div class="flex-1 flex flex-col lg:pl-64 min-w-0">
-        <!-- Barra Superior de Telemetría y Roles -->
-        <header class="sticky top-0 z-20 bg-[#F6F4EE]/95 backdrop-blur border-b border-[#E2DDD2] px-4 sm:px-6 py-3">
-          <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-            <!-- Marca en móvil + Píldora de Red -->
-            <div class="flex items-center gap-2.5">
-              <span class="lg:hidden font-bold text-sm text-[#1B4332] flex items-center gap-2">
-                ${renderAgroPassEmblem({ sizeClass: 'w-8 h-8', roundedClass: 'rounded-xl' })}
-                <span>AgroPass 360</span>
-              </span>
-              <button
-                type="button"
-                id="telemetry-net-pill"
-                title="Clic para alternar simulación Modo Avión / En Línea"
-              ></button>
-            </div>
+      <!-- Contenedor Principal (con espacio inferior seguro para barra móvil y footer) -->
+      <div class="flex-1 flex flex-col min-w-0 pb-24 md:pb-8">
+        <main id="agro-view-content" class="flex-1 px-3.5 sm:px-6 py-4 sm:py-6 max-w-7xl w-full mx-auto min-w-0"></main>
 
-            <!-- Telemetría Sync, BCV y Selector de Perfil -->
-            <div class="flex flex-wrap items-center gap-2">
-              <!-- Tasa BCV -->
-              <div class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E2DDD2] text-xs">
-                <span class="text-[#5C645E] font-semibold">BCV:</span>
-                <span id="telemetry-bcv-rate" class="font-mono font-bold text-[#D97706]">Bs. —</span>
-              </div>
-
-              <!-- Cola Sync + Botón Manual -->
-              <button
-                type="button"
-                id="btn-manual-sync"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#ECE7DC] border border-[#E2DDD2] text-xs font-bold text-[#1B4332] transition cursor-pointer"
-                title="Sincronizar eventos pendientes en cola_sincronizacion"
-              >
-                <span>🔄 Sync</span>
-                <span id="telemetry-pending-count" class="font-mono px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[11px]">0</span>
-              </button>
-
-              <!-- Selector Rápido de Perfil Demo (SUPER_ADMIN exclusivo para cuentas SUPER_ADMIN) -->
-              <select
-                id="telemetry-role-select"
-                aria-label="Selector rápido de perfil demo"
-                class="rounded-xl border border-[#D5CEC0] bg-white px-2.5 py-1.5 text-xs font-bold text-[#1B4332] focus:outline-none focus:border-[#2D6A4F] cursor-pointer"
-              >
-                <option value="PRODUCTOR">👨‍🌾 PRODUCTOR / VETERINARIO</option>
-                <option value="INSPECTOR">🛡️ INSPECTOR / COMPRADOR</option>
-                ${canAccessSuperAdmin ? '<option value="SUPER_ADMIN">⚙️ SUPER_ADMIN</option>' : ''}
-              </select>
-
-              <!-- Acceso Directo a Mi Perfil / Biometría (Escritorio y Móvil) -->
-              <button
-                type="button"
-                id="btn-header-perfil"
-                data-action="open-perfil"
-                title="Abrir Mi Perfil y Seguridad Biométrica"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E9F2EC] hover:bg-[#D8F3DC] border border-[#B7E4C7] text-[#1B4332] text-xs font-bold transition cursor-pointer"
-              >
-                <span>🛡️</span>
-                <span>Mi Perfil / Biometría</span>
-              </button>
-
-              <!-- Botón discreto Cerrar Sesión en móvil -->
-              <button
-                type="button"
-                data-action="logout"
-                data-logout-btn="mobile"
-                title="Cerrar Sesión"
-                class="lg:hidden inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#ECE7DC] border border-[#E2DDD2] text-xs font-semibold text-[#5C645E] cursor-pointer"
-              >
-                ⎋ Salir
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <!-- Contenido de la Vista Activa -->
-        <main id="agro-view-content" class="flex-1 px-4 sm:px-6 py-5 max-w-7xl w-full mx-auto"></main>
-
-        <!-- Footer Institucional Unificado -->
+        <!-- Footer Institucional Unificado (UPTPC, CyT, MinCyT, MPPEU) -->
         ${renderInstitutionalFooter('app')}
       </div>
 
-      <!-- Navegación Inferior Tipo App Móvil -->
-      <nav class="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-[#E2DDD2] grid ${canAccessSuperAdmin ? 'grid-cols-4' : 'grid-cols-3'} pb-safe shadow-md">
-        ${visibleNavItems
+      <!-- Barra de Navegación Inferior Flotante (Móvil) -->
+      <nav
+        aria-label="Navegación móvil"
+        class="md:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white/82 backdrop-blur-lg border border-white/65 shadow-[0_14px_34px_-10px_rgba(20,48,34,0.26)] p-1.5 pb-safe grid ${canAccessSuperAdmin ? 'grid-cols-5' : 'grid-cols-4'} gap-1"
+      >
+        ${visibleMobileNav
           .map(
             (item) => `
-              <button type="button" data-shell-tab="${item.id}" data-shell-nav="mobile" class="flex flex-col items-center justify-center min-h-[48px] py-2 px-1 text-[11px] font-bold">
-                <span class="text-lg leading-none mb-0.5">${item.icon}</span>
-                <span class="truncate max-w-full">${item.shortLabel}</span>
+              <button
+                type="button"
+                data-shell-tab="${item.id}"
+                data-shell-nav="mobile"
+                title="${item.title}"
+                class="flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98]"
+              >
+                <span class="flex items-center justify-center leading-none">${NAV_ICONS[item.id]}</span>
+                <span class="truncate max-w-full leading-tight">${item.label}</span>
               </button>
             `,
           )
@@ -623,23 +560,11 @@ export async function mountAgroPassApp(
     appState.simulatedOffline = !appState.simulatedOffline;
     pushToast(
       appState.simulatedOffline
-        ? 'Modo Avión simulado activado: 100 % offline en IndexedDB.'
-        : 'Simulación offline desactivada.',
+        ? 'Modo Respaldo Offline activado: operación 100 % local en IndexedDB.'
+        : 'Conexión en línea restablecida.',
       appState.simulatedOffline ? 'warning' : 'success',
     );
     notifyState();
-  });
-
-  // Sincronización manual
-  root.querySelector('#btn-manual-sync')?.addEventListener('click', () => {
-    void triggerManualSync();
-  });
-
-  // Selector de rol rápido
-  root.querySelector<HTMLSelectElement>('#telemetry-role-select')?.addEventListener('change', (e) => {
-    const val = (e.currentTarget as HTMLSelectElement).value as DemoRoleProfile;
-    switchDemoRole(val);
-    pushToast(`Perfil activo cambiado a ${val}.`, 'info');
   });
 
   // Listeners nativos de conectividad del navegador
