@@ -1,6 +1,6 @@
 # Arquitectura Técnica — AgroPass 360 (Criptografía Endurecida + Web NFC + Turso)
 
-Este documento define el diseño técnico para garantizar operatividad total sin conexión a internet, resistencia a clonación física de etiquetas y autenticidad criptográfica verificable en cualquier punto del país.
+Este documento define el diseño técnico para garantizar operatividad total sin conexión a internet, resistencia a clonación física de etiquetas y autenticidad criptográfica verificable en cualquier punto del país. El despliegue principal del MVP es una **PWA en Vercel**, empaquetable a `.apk` nativo para Android mediante **Capacitor / TWA** sin reescribir código.
 
 ---
 
@@ -54,11 +54,11 @@ La capa `nfcQrBridge.ts` detecta automáticamente las capacidades físicas del d
 
 ---
 
-## 4. Evidencia Fotográfica Offline + Cloudflare R2
+## 4. Evidencia Fotográfica Offline (`IndexedDB` + Vercel Blob Opcional)
 
 1. **Compresión en el cliente:** Al capturar una foto del animal, lote pecuario (`INDIVIDUAL` o `LOTE_ANIMAL`) o cultivo en modo avión, la PWA comprime la imagen automáticamente en navegador a **WebP (~60–80 KB)** y la almacena localmente en `IndexedDB`.
 2. **Integridad criptográfica (`foto_sha256`):** Se calcula el hash SHA-256 del binario WebP y se incrusta en el payload firmado **Ed25519** del QR/NFC, permitiendo validar offline que la fotografía mostrada corresponde exactamente al animal o lote auditado.
-3. **Subida diferida a Cloudflare R2:** Al recuperar conectividad, `syncEngine.ts` sube el archivo WebP a **Cloudflare R2** (compatible S3) y registra únicamente la URL pública (`url_r2`) y el `foto_sha256` en **Turso**, manteniendo la base de datos ligera.
+3. **Subida diferida opcional:** Para el MVP, el almacenamiento principal opera en `IndexedDB` local con soporte opcional de subida diferida a **Vercel Blob** (`BLOB_READ_WRITE_TOKEN`), dejando **Cloudflare R2** como alternativa de producción en `.env.example` y manteniendo la base de datos ligera (solo URL + `foto_sha256` en Turso).
 
 ---
 
@@ -73,4 +73,4 @@ La capa `nfcQrBridge.ts` detecta automáticamente las capacidades físicas del d
 
 ## 6. Desarrollo Local sin Credenciales Nube
 
-Todas las credenciales externas (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_URL`, `ROOT_PRIVATE_KEY` y `BCV_API_URL`) se documentan en `.env.example` y se configuran de forma diferida mediante `.env` antes del despliegue en **Vercel**. Durante el desarrollo local, la PWA opera al 100 % con SQLite local, `IndexedDB` y mocks/caché local sin requerir cuentas activas en la nube.
+Todas las credenciales externas (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `BLOB_READ_WRITE_TOKEN`, `ROOT_PRIVATE_KEY`, `SUPER_ADMIN_*` y `BCV_API_URL`, además de las variables opcionales de Cloudflare R2 como alternativa de producción) se documentan en `.env.example` y se configuran de forma diferida mediante `.env` antes del despliegue en **Vercel**. Durante el desarrollo local, la PWA opera al 100 % con SQLite local, `IndexedDB` y mocks/caché local sin requerir cuentas activas en la nube.

@@ -10,7 +10,7 @@
 * **Soporte Híbrido NFC + QR:** Lectura y escritura instantánea en etiquetas NFC (aretes ganaderos, precintos de cosecha, identificadores equinos o de lote) en dispositivos compatibles mediante **Web NFC**, con respaldo automático en **código QR** para cualquier teléfono.
 * **Criptografía Endurecida por Hardware:** Llaves privadas no extraíbles protegidas por el elemento seguro del dispositivo (**WebAuthn / Web Crypto**), cadena de confianza delegada (**Mini-PKI**), encadenamiento de eventos (**Hash-Chain**) y vinculación al UID físico de fábrica del chip NFC para impedir clonaciones.
 * **Unificación agropecuaria multiespecie:** Gestiona bajo una misma unidad de producción lotes agrícolas y módulos pecuarios para bovinos, búfalos, equinos, porcinos, ovinos, caprinos, aves, conejos y abejas, soportando registro `INDIVIDUAL` (arete/chip) o por `LOTE_ANIMAL` (camada/galpón) con atributos dinámicos (`metadatos_especie` en JSON), adaptable por ejes productivos (Llanos, Andes, Zulia, Centro y Oriente).
-* **Evidencia fotográfica offline verificable:** Captura y compresión automática en el cliente a **WebP (~60–80 KB)** en `IndexedDB`, con hash `foto_sha256` incrustado en el payload firmado Ed25519 del QR/NFC para validar offline la autenticidad visual y subida diferida a **Cloudflare R2**.
+* **Evidencia fotográfica offline verificable:** Captura y compresión automática en el cliente a **WebP (~60–80 KB)** almacenada en `IndexedDB`, con hash `foto_sha256` incrustado en el payload firmado Ed25519 del QR/NFC para validar offline la autenticidad visual y soporte opcional de subida diferida a **Vercel Blob** (con Cloudflare R2 como alternativa de producción).
 * **Control `SUPER_ADMIN` y Monetización SaaS configurable:** Rol `SUPER_ADMIN` con CRUD al 100 % sobre toda la plataforma e interruptor maestro de cobro (inicia desactivado/gratuito para el evento), con **1 Plan Semilla en `$0`** y hasta **3 planes mensuales configurables en USD** con conversión automática a Bolívares (`Bs.`) vía tasa oficial BCV.
 
 ---
@@ -19,11 +19,11 @@
 
 | Capa | Tecnología | Propósito |
 | :--- | :--- | :--- |
-| **Frontend (PWA)** | TypeScript + HTML5/CSS3 + Service Worker | Aplicación instalable, funcionamiento offline, Web NFC (`NDEFReader`) y escáner QR. |
-| **Base de Datos Local** | SQLite WASM (`wa-sqlite` / `SQLocal` sobre OPFS) + `IndexedDB` | Persistencia relacional local, caché de evidencias WebP offline y última tasa BCV. |
+| **Frontend (PWA / APK)** | TypeScript + Vite + Tailwind + `vite-plugin-pwa` | Despliegue principal como PWA en **Vercel**, empaquetable a `.apk` nativo para Android mediante **Capacitor / TWA** sin reescribir código, con funcionamiento offline, Web NFC (`NDEFReader`) y escáner QR. |
+| **Base de Datos Local** | SQLite WASM (`wa-sqlite` / `SQLocal` sobre OPFS) + `IndexedDB` | Persistencia relacional local, almacenamiento de evidencias WebP offline y última tasa BCV. |
 | **Criptografía Offline** | WebAuthn + Web Crypto (`ECDSA P-256` / `Ed25519`) + `CBOR` | Protección de llaves en hardware, certificados delegados, `foto_sha256` y empaquetado binario compacto. |
 | **Backend / Edge API** | **Vercel** (Serverless Functions en TypeScript) | Endpoints ligeros (`/api/sync`, `/api/pull`, `/api/cert`, `/api/tasa-bcv`) para sincronización diferencial, certificados y tasa oficial BCV. |
-| **Base de Datos y Media Nube** | **Turso** (`@libsql/client`) + **Cloudflare R2** (S3) | Consolidación nacional en `libSQL` y almacenamiento diferido de evidencias WebP (guardando solo URL + hash en Turso). |
+| **Base de Datos y Media Nube** | **Turso** (`@libsql/client`) + **Vercel Blob** (opcional) | Consolidación nacional en `libSQL` y almacenamiento diferido opcional de evidencias WebP en **Vercel Blob** (con Cloudflare R2 como alternativa de producción). |
 
 ---
 
@@ -75,12 +75,15 @@ Las credenciales en la nube se configurarán posteriormente mediante `.env` ante
 TURSO_DATABASE_URL="libsql://agropass360-nacional-usuario.turso.io"
 TURSO_AUTH_TOKEN="tu_token_de_turso"
 
-# Cloudflare R2 (Almacenamiento WebP compatible S3 - diferido)
-R2_ACCOUNT_ID="tu_account_id_cloudflare"
-R2_ACCESS_KEY_ID="tu_access_key_id_r2"
-R2_SECRET_ACCESS_KEY="tu_secret_access_key_r2"
+# Vercel Blob (Almacenamiento WebP opcional para MVP - diferido)
+BLOB_READ_WRITE_TOKEN=""
+
+# Cloudflare R2 (Alternativa de producción - diferido)
+R2_ACCOUNT_ID=""
+R2_ACCESS_KEY_ID=""
+R2_SECRET_ACCESS_KEY=""
 R2_BUCKET_NAME="agropass360-evidencias"
-R2_PUBLIC_URL="https://pub-ejemplo.r2.dev"
+R2_PUBLIC_URL=""
 
 # Criptografía Mini-PKI y Tasa BCV
 ROOT_PRIVATE_KEY="llave_privada_raiz_para_firmar_delegaciones"
