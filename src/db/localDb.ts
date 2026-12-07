@@ -149,6 +149,8 @@ export interface EvidenciaMultimediaRecord {
   peso_bytes: number;
   foto_sha256: string;
   url_r2: string | null;
+  /** Alias sincronizado con url_r2 devuelto por /api/upload-media */
+  url_nube?: string | null;
   estado_subida: EstadoSubidaMedia;
   created_at: string;
   /** Binario WebP almacenado localmente en IndexedDB para operación 100 % offline */
@@ -629,4 +631,49 @@ export async function getEvidenciasByEntity(
     entidadTipo,
     entidadId,
   ]);
+}
+
+export async function getPendingEvidenciasLocal(
+  includeErrored = true,
+): Promise<EvidenciaMultimediaRecord[]> {
+  const db = await getLocalDb();
+  const localPending = await db.getAllFromIndex(
+    'evidencias_multimedia',
+    'by-estado',
+    'LOCAL_INDEXEDDB',
+  );
+  if (!includeErrored) {
+    return localPending;
+  }
+  const errored = await db.getAllFromIndex('evidencias_multimedia', 'by-estado', 'ERROR');
+  return [...localPending, ...errored].sort((a, b) =>
+    a.created_at.localeCompare(b.created_at),
+  );
+}
+
+export async function markEvidenciaSynced(
+  id: string,
+  urlNube: string,
+): Promise<void> {
+  const db = await getLocalDb();
+  const tx = db.transaction('evidencias_multimedia', 'readwrite');
+  const existing = await tx.store.get(id);
+  if (existing) {
+    existing.url_r2 = urlNube;
+    existing.url_nube = urlNube;
+    existing.estado_subida = 'SYNCED_R2';
+    await tx.store.put(existing);
+  }
+  await tx.done;
+}
+
+export async function markEvidenciaError(id: string): Promise<void> {
+  const db = await getLocalDb();
+  const tx = db.transaction('evidencias_multimedia', 'readwrite');
+  const existing = await tx.store.get(id);
+  if (existing && existing.estado_subida !== 'SYNCED_R2') {
+    existing.estado_subida = 'ERROR';
+    await tx.store.put(existing);
+  }
+  await tx.done;
 }

@@ -3,16 +3,20 @@ import {
   enqueueSyncItem,
   getConfigValue,
   getLocalDb,
+  getPendingEvidenciasLocal,
   getPendingSyncItems,
+  markEvidenciaError,
+  markEvidenciaSynced,
   setConfigValue,
   updateSyncItemStatus,
   type ColaSincronizacionRecord,
+  type EvidenciaMultimediaRecord,
   type OperacionSync,
 } from '../db/localDb';
 import { serializeEnvelopePayload } from '../nfc/hybridReaderWriter';
 
 // ============================================================================
-// Tipos del Motor Delta Sync Idempotente
+// Tipos del Motor Delta Sync Idempotente + Subida Diferida R2
 // ============================================================================
 
 export type SyncExecutionMode =
@@ -36,6 +40,27 @@ export interface SyncApiResponse {
   message?: string;
 }
 
+export interface UploadMediaApiResponse {
+  ok: boolean;
+  mode: 'R2_CLOUD' | 'LOCAL_SIMULATION';
+  uploaded: boolean;
+  evidencia_id: string;
+  key?: string;
+  foto_sha256?: string;
+  url_nube: string | null;
+  url_r2: string | null;
+  error?: string;
+  message?: string;
+}
+
+export interface MediaSyncSummary {
+  reachable: boolean;
+  mode: 'OFFLINE' | 'LOCAL_AUTONOMOUS' | 'LOCAL_SIMULATION' | 'R2_CLOUD';
+  uploadedCount: number;
+  failedCount: number;
+  pendingRemaining: number;
+}
+
 export interface SyncRunResult {
   ok: boolean;
   mode: SyncExecutionMode;
@@ -43,6 +68,8 @@ export interface SyncRunResult {
   confirmedCount: number;
   rejectedCount: number;
   pendingRemaining: number;
+  mediaUploadedCount: number;
+  mediaPendingRemaining: number;
   rejected: SyncRejectedItem[];
   message: string;
   timestamp: string;
@@ -50,6 +77,7 @@ export interface SyncRunResult {
 
 export interface SyncEngineOptions {
   syncEndpoint?: string;
+  uploadMediaEndpoint?: string;
   batchSize?: number;
   maxRetries?: number;
   includeErroredRetries?: boolean;
@@ -64,6 +92,7 @@ export interface BcvRateResult {
 }
 
 const DEFAULT_SYNC_ENDPOINT = '/api/sync';
+const DEFAULT_UPLOAD_MEDIA_ENDPOINT = '/api/upload-media';
 const DEFAULT_BCV_ENDPOINT = '/api/tasa-bcv';
 const DEFAULT_BATCH_SIZE = 25;
 const DEFAULT_MAX_RETRIES = 5;
@@ -72,7 +101,7 @@ const DEFAULT_TIMEOUT_MS = 12_000;
 let activeSyncPromise: Promise<SyncRunResult> | null = null;
 
 // ============================================================================
-// Utilidades de Conectividad y Cola Local
+// Utilidades de Conectividad, Base64 y Cola Local
 // ============================================================================
 
 export function isNavigatorOnline(): boolean {
@@ -80,6 +109,17 @@ export function isNavigatorOnline(): boolean {
     return true;
   }
   return navigator.onLine;
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
 }
 
 export async function enqueueSignedEnvelope(params: {
@@ -141,7 +181,163 @@ async function collectSyncCandidates(
 }
 
 // ============================================================================
-// Ejecución Idempotente de Delta Sync (con Mutex Anti-Concurrencia)
+// Subida Diferida de Evidencias WebP a Cloudflare R2 (/api/upload-media)
+// ============================================================================
+
+async function uploadSingleEvidenceToR2(
+  endpoint: string,
+  evidencia: EvidenciaMultimediaRecord,
+  timeoutMs: number,
+): Promise<
+  | { reachable: true; data: UploadMediaApiResponse }
+  | { reachable: false; reason: string }
+> {
+  if (!evidencia.blob) {
+    return { reachable: false, reason: 'Evidencia sin Blob local.' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const dataBase64 = await blobToBase64(evidencia.blob);
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        evidencia_id: evidencia.id,
+        unidad_id: evidencia.unidad_id,
+        entidad_tipo: evidencia.entidad_tipo,
+        entidad_id: evidencia.entidad_id,
+        foto_sha256: evidencia.foto_sha256,
+        content_type: evidencia.formato,
+        data_base64: dataBase64,
+      }),
+      signal: controller.signal,
+    });
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      return {
+        reachable: false,
+        reason: `Endpoint ${endpoint} no disponible en entorno local (HTTP ${response.status}).`,
+      };
+    }
+
+    const data = (await response.json()) as UploadMediaApiResponse;
+    if (!response.ok) {
+      return {
+        reachable: true,
+        data: {
+          ok: false,
+          mode: data.mode ?? 'R2_CLOUD',
+          uploaded: false,
+          evidencia_id: evidencia.id,
+          url_nube: null,
+          url_r2: null,
+          error: data.error ?? `HTTP ${response.status}`,
+        },
+      };
+    }
+
+    return { reachable: true, data };
+  } catch (err) {
+    return {
+      reachable: false,
+      reason: `Sin enlace con ${endpoint}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function uploadPendingMediaToR2(
+  options: Pick<SyncEngineOptions, 'uploadMediaEndpoint' | 'requestTimeoutMs'> = {},
+): Promise<MediaSyncSummary> {
+  const pendingAll = await getPendingEvidenciasLocal(true);
+  const withBlob = pendingAll.filter((ev) => Boolean(ev.blob));
+
+  if (!isNavigatorOnline()) {
+    return {
+      reachable: false,
+      mode: 'OFFLINE',
+      uploadedCount: 0,
+      failedCount: 0,
+      pendingRemaining: withBlob.length,
+    };
+  }
+
+  if (withBlob.length === 0) {
+    return {
+      reachable: true,
+      mode: 'R2_CLOUD',
+      uploadedCount: 0,
+      failedCount: 0,
+      pendingRemaining: 0,
+    };
+  }
+
+  const endpoint = options.uploadMediaEndpoint ?? DEFAULT_UPLOAD_MEDIA_ENDPOINT;
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  let uploadedCount = 0;
+  let failedCount = 0;
+  let detectedMode: MediaSyncSummary['mode'] = 'LOCAL_AUTONOMOUS';
+
+  for (const evidencia of withBlob) {
+    const res = await uploadSingleEvidenceToR2(endpoint, evidencia, timeoutMs);
+
+    if (!res.reachable) {
+      // Modo autónomo local (ej. Vite dev sin API serverless): conserva Blobs intactos sin error fatal
+      const remaining = (await getPendingEvidenciasLocal(true)).length;
+      return {
+        reachable: false,
+        mode: 'LOCAL_AUTONOMOUS',
+        uploadedCount,
+        failedCount,
+        pendingRemaining: remaining,
+      };
+    }
+
+    if (res.data.mode === 'LOCAL_SIMULATION') {
+      detectedMode = 'LOCAL_SIMULATION';
+      const remaining = (await getPendingEvidenciasLocal(true)).length;
+      return {
+        reachable: true,
+        mode: 'LOCAL_SIMULATION',
+        uploadedCount,
+        failedCount,
+        pendingRemaining: remaining,
+      };
+    }
+
+    detectedMode = 'R2_CLOUD';
+    const cloudUrl = res.data.url_nube ?? res.data.url_r2;
+
+    if (res.data.ok && res.data.uploaded && cloudUrl) {
+      await markEvidenciaSynced(evidencia.id, cloudUrl);
+      uploadedCount += 1;
+    } else {
+      await markEvidenciaError(evidencia.id);
+      failedCount += 1;
+    }
+  }
+
+  const remaining = (await getPendingEvidenciasLocal(true)).length;
+  return {
+    reachable: true,
+    mode: detectedMode,
+    uploadedCount,
+    failedCount,
+    pendingRemaining: remaining,
+  };
+}
+
+// ============================================================================
+// Ejecución Idempotente de Delta Sync (Media R2 Primero -> Lote de Eventos)
 // ============================================================================
 
 async function executeSyncBatch(
@@ -213,6 +409,7 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
   const candidates = await collectSyncCandidates(includeErroredRetries, maxRetries);
 
   if (!isNavigatorOnline()) {
+    const pendingMedia = (await getPendingEvidenciasLocal(true)).length;
     return {
       ok: true,
       mode: 'OFFLINE',
@@ -220,26 +417,41 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
       confirmedCount: 0,
       rejectedCount: 0,
       pendingRemaining: candidates.length,
+      mediaUploadedCount: 0,
+      mediaPendingRemaining: pendingMedia,
       rejected: [],
-      message: 'Dispositivo sin conexión. Eventos resguardados localmente en IndexedDB.',
+      message: 'Dispositivo sin conexión. Eventos y fotos WebP resguardados en IndexedDB.',
       timestamp: nowIso,
     };
   }
 
+  // Paso 1: Subir primero los Blobs pendientes de evidencias_multimedia a Cloudflare R2
+  const mediaSummary = await uploadPendingMediaToR2({
+    uploadMediaEndpoint: options.uploadMediaEndpoint,
+    requestTimeoutMs: timeoutMs,
+  });
+
   if (candidates.length === 0) {
+    const msg =
+      mediaSummary.uploadedCount > 0
+        ? `Evidencias WebP subidas a R2 (${mediaSummary.uploadedCount}). Cola de eventos al día.`
+        : 'Cola de sincronización al día.';
     return {
       ok: true,
-      mode: 'LOCAL_AUTONOMOUS',
+      mode: mediaSummary.mode === 'R2_CLOUD' ? 'LOCAL_SIMULATION' : 'LOCAL_AUTONOMOUS',
       processedCount: 0,
       confirmedCount: 0,
       rejectedCount: 0,
       pendingRemaining: 0,
+      mediaUploadedCount: mediaSummary.uploadedCount,
+      mediaPendingRemaining: mediaSummary.pendingRemaining,
       rejected: [],
-      message: 'Cola de sincronización al día.',
-      timestamp: nowIso,
+      message: msg,
+      timestamp: new Date().toISOString(),
     };
   }
 
+  // Paso 2: Procesar lotes de cola_sincronizacion hacia /api/sync
   let confirmedCount = 0;
   let processedCount = 0;
   const allRejected: SyncRejectedItem[] = [];
@@ -250,7 +462,6 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
     const result = await executeSyncBatch(endpoint, batch, timeoutMs);
 
     if (!result.reachable) {
-      // Modo autónomo local sin errores fatales: preserva la cola intacta en PENDING
       const stats = await getSyncQueueStats();
       return {
         ok: true,
@@ -259,6 +470,8 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
         confirmedCount,
         rejectedCount: allRejected.length,
         pendingRemaining: stats.pending,
+        mediaUploadedCount: mediaSummary.uploadedCount,
+        mediaPendingRemaining: mediaSummary.pendingRemaining,
         rejected: allRejected,
         message: `Modo autónomo local activo (${result.reason}). Eventos conservados en cola local.`,
         timestamp: new Date().toISOString(),
@@ -288,10 +501,12 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
   }
 
   const finalStats = await getSyncQueueStats();
+  const mediaNote =
+    mediaSummary.uploadedCount > 0 ? ` · ${mediaSummary.uploadedCount} fotos WebP en R2` : '';
   const modeMessage =
     detectedMode === 'TURSO_CLOUD'
-      ? `Sincronización Turso completada (${confirmedCount} confirmados).`
-      : `Sincronización en modo simulación local completada (${confirmedCount} validados, sin Turso configurado).`;
+      ? `Sincronización Turso completada (${confirmedCount} eventos${mediaNote}).`
+      : `Validación local completada (${confirmedCount} eventos${mediaNote}; Turso pendiente).`;
 
   return {
     ok: allRejected.length === 0,
@@ -300,6 +515,8 @@ async function runDeltaSyncInternal(options: SyncEngineOptions = {}): Promise<Sy
     confirmedCount,
     rejectedCount: allRejected.length,
     pendingRemaining: finalStats.pending,
+    mediaUploadedCount: mediaSummary.uploadedCount,
+    mediaPendingRemaining: mediaSummary.pendingRemaining,
     rejected: allRejected,
     message: modeMessage,
     timestamp: new Date().toISOString(),

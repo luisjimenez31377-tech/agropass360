@@ -1,9 +1,12 @@
 import { startAutoSync } from '../sync/syncEngine';
+import { renderAgroPassEmblem } from './logo';
 import {
   appState,
   bootstrapLocalEnvironment,
+  clearActiveSession,
   escapeHtml,
   isEffectivelyOnline,
+  isSuperAdminSession,
   notifyState,
   pushToast,
   refreshTelemetry,
@@ -29,6 +32,9 @@ let lastRenderedTab: AppTab | null = null;
 let rootContainer: HTMLElement | null = null;
 
 async function renderActiveView(contentEl: HTMLElement): Promise<void> {
+  if (appState.activeTab === 'admin' && !isSuperAdminSession()) {
+    appState.activeTab = 'panel';
+  }
   if (lastRenderedTab === 'auditoria' && appState.activeTab !== 'auditoria') {
     await cleanupAuditoriaResources();
   }
@@ -40,8 +46,10 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
     await renderRegistroView(contentEl);
   } else if (appState.activeTab === 'auditoria') {
     await renderAuditoriaView(contentEl);
-  } else {
+  } else if (isSuperAdminSession()) {
     await renderAdminView(contentEl);
+  } else {
+    await renderDashboardView(contentEl);
   }
 }
 
@@ -129,13 +137,16 @@ function updateTelemetryAndChrome(): void {
   }
 }
 
-export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
+export async function mountAgroPassApp(
+  root: HTMLElement,
+  onLogout?: () => void,
+): Promise<void> {
   rootContainer = root;
   root.innerHTML = `
     <div class="min-h-screen flex items-center justify-center bg-[#F6F4EE] p-6">
       <div class="agro-card p-6 max-w-sm w-full text-center">
-        <div class="text-3xl">🌿</div>
-        <h1 class="mt-2 text-lg font-bold text-[#1B4332]">AgroPass 360</h1>
+        <div class="flex justify-center">${renderAgroPassEmblem({ sizeClass: 'w-16 h-16', roundedClass: 'rounded-2xl' })}</div>
+        <h1 class="mt-3 text-lg font-bold text-[#1B4332]">AgroPass 360</h1>
         <p class="mt-1 text-xs text-[#5C645E]">Inicializando IndexedDB y llaves criptográficas locales…</p>
       </div>
     </div>
@@ -143,34 +154,63 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
 
   await bootstrapLocalEnvironment();
 
+  const canAccessSuperAdmin = isSuperAdminSession();
+  if (!canAccessSuperAdmin && appState.activeTab === 'admin') {
+    appState.activeTab = 'panel';
+  }
+  const visibleNavItems = canAccessSuperAdmin
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.id !== 'admin');
+
+  const sessionName = appState.currentSession?.nombre ?? 'Productor Local';
+  const sessionEmail = appState.currentSession?.email ?? 'modo-local@agropass360.ve';
+
   root.innerHTML = `
     <div class="min-h-screen bg-[#F6F4EE] text-[#1F2421] flex">
       <!-- Barra Lateral Elegante (Escritorio) -->
       <aside class="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#1B4332] text-[#F6F4EE] border-r border-[#143325] z-30">
         <div class="px-5 py-5 border-b border-white/10">
-          <div class="flex items-center gap-2.5">
-            <div class="w-10 h-10 rounded-xl bg-[#2D6A4F] flex items-center justify-center text-xl shadow-sm">🌿</div>
-            <div>
-              <h1 class="text-base font-bold tracking-tight text-white">AgroPass 360</h1>
-              <p class="text-[11px] font-mono text-[#B7E4C7]">Offline-First · Mini-PKI</p>
+          <div class="flex items-center gap-3.5">
+            ${renderAgroPassEmblem({ sizeClass: 'w-14 h-14', roundedClass: 'rounded-2xl' })}
+            <div class="min-w-0">
+              <h1 class="text-lg font-bold tracking-tight text-white leading-tight truncate">AgroPass 360</h1>
+              <p class="mt-0.5 text-[11px] font-mono text-[#B7E4C7]">Offline-First · Mini-PKI</p>
             </div>
           </div>
         </div>
 
         <nav class="flex-1 px-3 py-4 space-y-1.5">
-          ${NAV_ITEMS.map(
-            (item) => `
-              <button type="button" data-shell-tab="${item.id}" data-shell-nav="desktop" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer">
-                <span class="text-base">${item.icon}</span>
-                <span>${item.label}</span>
-              </button>
-            `,
-          ).join('')}
+          ${visibleNavItems
+            .map(
+              (item) => `
+                <button type="button" data-shell-tab="${item.id}" data-shell-nav="desktop" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer">
+                  <span class="text-base">${item.icon}</span>
+                  <span>${item.label}</span>
+                </button>
+              `,
+            )
+            .join('')}
         </nav>
 
-        <div class="p-4 m-3 rounded-xl bg-white/8 border border-white/10 text-[11px] space-y-1">
+        <div class="p-3.5 m-3 rounded-xl bg-white/8 border border-white/10 text-[11px] space-y-1">
           <p class="font-bold text-[#FDE68A]">🔐 Seguridad Hardware</p>
           <p class="text-[#D8F3DC]/80">Llaves no extraíbles + Hash-Chain SHA-256 + Web NFC/QR.</p>
+        </div>
+
+        <!-- Sesión Activa y Botón Discreto de Cerrar Sesión -->
+        <div class="px-4 py-3.5 border-t border-white/10 space-y-2.5">
+          <div class="min-w-0">
+            <p class="text-xs font-semibold text-white truncate">${escapeHtml(sessionName)}</p>
+            <p class="text-[11px] font-mono text-[#B7E4C7]/80 truncate">${escapeHtml(sessionEmail)}</p>
+          </div>
+          <button
+            type="button"
+            data-logout-btn="desktop"
+            class="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-[#F6F4EE] text-xs font-semibold transition cursor-pointer"
+          >
+            <span>⎋</span>
+            <span>Cerrar Sesión</span>
+          </button>
         </div>
       </aside>
 
@@ -181,8 +221,9 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
           <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
             <!-- Marca en móvil + Píldora de Red -->
             <div class="flex items-center gap-2.5">
-              <span class="lg:hidden font-bold text-sm text-[#1B4332] flex items-center gap-1.5">
-                <span>🌿</span> AgroPass 360
+              <span class="lg:hidden font-bold text-sm text-[#1B4332] flex items-center gap-2">
+                ${renderAgroPassEmblem({ sizeClass: 'w-8 h-8', roundedClass: 'rounded-xl' })}
+                <span>AgroPass 360</span>
               </span>
               <button
                 type="button"
@@ -210,7 +251,7 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
                 <span id="telemetry-pending-count" class="font-mono px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[11px]">0</span>
               </button>
 
-              <!-- Selector Rápido de Perfil Demo -->
+              <!-- Selector Rápido de Perfil Demo (SUPER_ADMIN exclusivo para cuentas SUPER_ADMIN) -->
               <select
                 id="telemetry-role-select"
                 aria-label="Selector rápido de perfil demo"
@@ -218,8 +259,18 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
               >
                 <option value="PRODUCTOR">👨‍🌾 PRODUCTOR / VETERINARIO</option>
                 <option value="INSPECTOR">🛡️ INSPECTOR / COMPRADOR</option>
-                <option value="SUPER_ADMIN">⚙️ SUPER_ADMIN</option>
+                ${canAccessSuperAdmin ? '<option value="SUPER_ADMIN">⚙️ SUPER_ADMIN</option>' : ''}
               </select>
+
+              <!-- Botón discreto Cerrar Sesión en móvil -->
+              <button
+                type="button"
+                data-logout-btn="mobile"
+                title="Cerrar Sesión"
+                class="lg:hidden inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#ECE7DC] border border-[#E2DDD2] text-xs font-semibold text-[#5C645E] cursor-pointer"
+              >
+                ⎋ Salir
+              </button>
             </div>
           </div>
         </header>
@@ -229,15 +280,17 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
       </div>
 
       <!-- Navegación Inferior Tipo App Móvil -->
-      <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-[#E2DDD2] grid grid-cols-4 pb-safe shadow-sm">
-        ${NAV_ITEMS.map(
-          (item) => `
-            <button type="button" data-shell-tab="${item.id}" data-shell-nav="mobile" class="flex flex-col items-center justify-center py-2 px-1 text-[11px] font-bold">
-              <span class="text-lg leading-none mb-0.5">${item.icon}</span>
-              <span>${item.shortLabel}</span>
-            </button>
-          `,
-        ).join('')}
+      <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-[#E2DDD2] grid ${canAccessSuperAdmin ? 'grid-cols-4' : 'grid-cols-3'} pb-safe shadow-sm">
+        ${visibleNavItems
+          .map(
+            (item) => `
+              <button type="button" data-shell-tab="${item.id}" data-shell-nav="mobile" class="flex flex-col items-center justify-center py-2 px-1 text-[11px] font-bold">
+                <span class="text-lg leading-none mb-0.5">${item.icon}</span>
+                <span>${item.shortLabel}</span>
+              </button>
+            `,
+          )
+          .join('')}
       </nav>
 
       <div id="agro-toast-host"></div>
@@ -280,16 +333,18 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
   });
 
   // Listeners nativos de conectividad del navegador
-  window.addEventListener('online', () => {
+  const onOnline = (): void => {
     appState.online = true;
     notifyState();
-  });
-  window.addEventListener('offline', () => {
+  };
+  const onOffline = (): void => {
     appState.online = false;
     notifyState();
-  });
+  };
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
 
-  startAutoSync({
+  const autoSync = startAutoSync({
     syncOnStartIfOnline: false,
     onSyncComplete: (res) => {
       appState.lastSyncResult = res;
@@ -300,7 +355,7 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
   let currentRenderedTab: AppTab | null = null;
   let currentRenderedRole: DemoRoleProfile | null = null;
 
-  subscribeState(() => {
+  const unsubscribe = subscribeState(() => {
     updateTelemetryAndChrome();
     if (
       currentRenderedTab !== appState.activeTab ||
@@ -310,6 +365,21 @@ export async function mountAgroPassApp(root: HTMLElement): Promise<void> {
       currentRenderedRole = appState.role;
       void renderActiveView(contentEl);
     }
+  });
+
+  // Cierre de sesión limpio regresando a pantalla de login
+  root.querySelectorAll<HTMLButtonElement>('[data-logout-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void (async () => {
+        await cleanupAuditoriaResources();
+        autoSync.stop();
+        unsubscribe();
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+        clearActiveSession();
+        onLogout?.();
+      })();
+    });
   });
 
   updateTelemetryAndChrome();

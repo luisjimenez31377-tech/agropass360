@@ -24,6 +24,61 @@ import {
 export type AppTab = 'panel' | 'registro' | 'auditoria' | 'admin';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 
+export interface ActiveSession {
+  email: string;
+  nombre: string;
+  rol: DemoRoleProfile;
+  credentialId: string;
+  unidadId: string;
+  provider: 'LOCAL' | 'GOOGLE' | 'BIOMETRIC';
+  authenticatedAt: string;
+}
+
+const SESSION_STORAGE_KEY = 'agropass360_active_session_v1';
+
+export function getActiveSession(): ActiveSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveSession;
+    if (!parsed?.email || !parsed?.credentialId || !parsed?.rol) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveSession(session: ActiveSession): void {
+  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  applySessionToState(session);
+}
+
+export function clearActiveSession(): void {
+  localStorage.removeItem(SESSION_STORAGE_KEY);
+  appState.currentSession = null;
+  appState.activeTab = 'panel';
+  notifyState();
+}
+
+export function applySessionToState(session: ActiveSession): void {
+  appState.currentSession = session;
+  appState.role = session.rol;
+  appState.activeCredentialId = session.credentialId;
+  if (session.unidadId) {
+    appState.activeUnidadId = session.unidadId;
+  }
+  if (session.rol === 'SUPER_ADMIN') {
+    appState.activeTab = 'admin';
+  } else if (session.rol === 'INSPECTOR') {
+    appState.activeTab = 'auditoria';
+  } else {
+    appState.activeTab = 'panel';
+  }
+  notifyState();
+}
+
 export interface ToastItem {
   id: string;
   kind: 'success' | 'warning' | 'error' | 'info';
@@ -161,6 +216,7 @@ export const ESTADOS_VENEZUELA = [
 ];
 
 export interface AppState {
+  currentSession: ActiveSession | null;
   activeTab: AppTab;
   role: DemoRoleProfile;
   online: boolean;
@@ -180,6 +236,7 @@ export interface AppState {
 }
 
 export const appState: AppState = {
+  currentSession: null,
   activeTab: 'panel',
   role: 'PRODUCTOR',
   online: isNavigatorOnline(),
@@ -288,6 +345,8 @@ export async function triggerManualSync(): Promise<SyncRunResult> {
       confirmedCount: 0,
       rejectedCount: 0,
       pendingRemaining: appState.pendingSync,
+      mediaUploadedCount: 0,
+      mediaPendingRemaining: 0,
       rejected: [],
       message: 'Modo avión / offline activo.',
       timestamp: new Date().toISOString(),
@@ -398,6 +457,16 @@ export async function bootstrapLocalEnvironment(): Promise<void> {
   appState.hardwareMode = prodMode;
   appState.activeCredentialId = 'cred-productor-local-001';
 
+  const existingSession = getActiveSession();
+  if (existingSession) {
+    appState.currentSession = existingSession;
+    appState.role = existingSession.rol;
+    appState.activeCredentialId = existingSession.credentialId;
+    if (existingSession.unidadId) {
+      appState.activeUnidadId = existingSession.unidadId;
+    }
+  }
+
   // 3. Tasa BCV inicial si sigue en '0'
   const currentRate = Number.parseFloat((await getConfigValue('tasa_bcv_usd')) ?? '0');
   if (!Number.isFinite(currentRate) || currentRate <= 0) {
@@ -412,7 +481,14 @@ export async function bootstrapLocalEnvironment(): Promise<void> {
   void refreshBcvRate();
 }
 
+export function isSuperAdminSession(): boolean {
+  return appState.currentSession?.rol === 'SUPER_ADMIN';
+}
+
 export function switchDemoRole(role: DemoRoleProfile): void {
+  if (role === 'SUPER_ADMIN' && !isSuperAdminSession()) {
+    return;
+  }
   appState.role = role;
   if (role === 'PRODUCTOR') {
     appState.activeCredentialId = 'cred-productor-local-001';
