@@ -1,6 +1,9 @@
+import { createClient } from '@libsql/client';
+
 // ============================================================================
-// Endpoint Opcional Vercel: POST /api/auth/google
-// Verifica ID Token de Google Identity Services o responde en modo demo local
+// Endpoint Vercel: POST /api/auth/google
+// Verifica ID Token de Google Identity Services contra oauth2.googleapis.com
+// y sincroniza/registra el usuario en la tabla `usuarios` de Turso.
 // ============================================================================
 
 interface VercelRequestLike {
@@ -20,10 +23,19 @@ interface GoogleTokenInfoResponse {
   aud?: string;
   sub?: string;
   email?: string;
-  email_verified?: string;
+  email_verified?: string | boolean;
   name?: string;
   picture?: string;
   error_description?: string;
+}
+
+type AllowedUserRole = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
+
+function normalizeRole(raw: unknown): AllowedUserRole {
+  const val = String(raw ?? '').trim().toUpperCase();
+  if (val === 'SUPER_ADMIN') return 'SUPER_ADMIN';
+  if (val === 'INSPECTOR') return 'INSPECTOR';
+  return 'PRODUCTOR';
 }
 
 async function readJsonBody(req: VercelRequestLike): Promise<{ credential?: string }> {
@@ -65,12 +77,16 @@ export default async function handler(
     return;
   }
 
-  const clientId = process.env.VITE_GOOGLE_CLIENT_ID?.trim();
-  if (!clientId) {
-    res.status(200).json({
-      ok: true,
-      mode: 'LOCAL_DEMO',
-      message: 'VITE_GOOGLE_CLIENT_ID no configurada; usa el selector Google Demo Offline.',
+  const expectedClientId = (
+    process.env.GOOGLE_CLIENT_ID ||
+    process.env.VITE_GOOGLE_CLIENT_ID ||
+    ''
+  ).trim();
+
+  if (!expectedClientId) {
+    res.status(500).json({
+      ok: false,
+      error: 'GOOGLE_CLIENT_ID no está configurada en el servidor.',
     });
     return;
   }
@@ -85,10 +101,14 @@ export default async function handler(
 
   const credential = body.credential?.trim();
   if (!credential) {
-    res.status(400).json({ ok: false, error: 'Falta el campo `credential` (ID Token de Google).' });
+    res.status(400).json({
+      ok: false,
+      error: 'Falta el campo `credential` (ID Token JWT de Google).',
+    });
     return;
   }
 
+  let tokenData: GoogleTokenInfoResponse;
   try {
     const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`;
     const response = await fetch(verifyUrl, {
@@ -96,38 +116,142 @@ export default async function handler(
       signal: AbortSignal.timeout(8_000),
     });
 
-    const data = (await response.json()) as GoogleTokenInfoResponse;
-    if (!response.ok || !data.email || !data.sub) {
+    tokenData = (await response.json()) as GoogleTokenInfoResponse;
+    if (!response.ok || !tokenData.email || !tokenData.sub) {
       res.status(401).json({
         ok: false,
-        error: data.error_description || 'Token de Google inválido o expirado.',
+        error: tokenData.error_description || 'Token de Google inválido o expirado.',
       });
       return;
     }
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: `No se pudo verificar el token con Google: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return;
+  }
 
-    if (data.aud !== clientId) {
-      res.status(401).json({
-        ok: false,
-        error: 'Audiencia (aud) del token de Google no coincide con VITE_GOOGLE_CLIENT_ID.',
+  if (tokenData.aud !== expectedClientId) {
+    res.status(401).json({
+      ok: false,
+      error: 'Audiencia (aud) del token de Google no coincide con GOOGLE_CLIENT_ID.',
+    });
+    return;
+  }
+
+  const isEmailVerified =
+    tokenData.email_verified === 'true' || tokenData.email_verified === true;
+  if (!isEmailVerified) {
+    res.status(401).json({
+      ok: false,
+      error: 'La cuenta de Google no tiene el correo electrónico verificado.',
+    });
+    return;
+  }
+
+  const email = tokenData.email.trim().toLowerCase();
+  const googleSub = tokenData.sub.trim();
+  const displayName = (tokenData.name || email.split('@')[0]).trim();
+  const picture = tokenData.picture?.trim() || null;
+  const nowIso = new Date().toISOString();
+
+  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+
+  if (!tursoUrl) {
+    res.status(200).json({
+      ok: true,
+      mode: 'GOOGLE_OAUTH',
+      persistedInTurso: false,
+      user: {
+        id: `google-${googleSub}`,
+        sub: googleSub,
+        email,
+        name: displayName,
+        rol: 'PRODUCTOR' as AllowedUserRole,
+        picture,
+        email_verified: true,
+        isNewUser: false,
+      },
+    });
+    return;
+  }
+
+  const client = createClient({
+    url: tursoUrl,
+    authToken: tursoToken || undefined,
+  });
+
+  try {
+    await client.execute({
+      sql: `CREATE TABLE IF NOT EXISTS usuarios (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        nombre TEXT NOT NULL,
+        rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
+        google_sub TEXT,
+        picture_url TEXT,
+        provider TEXT NOT NULL DEFAULT 'GOOGLE',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      args: [],
+    });
+
+    const existing = await client.execute({
+      sql: `SELECT id, email, nombre, rol FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+      args: [email],
+    });
+
+    let userId = `google-${googleSub}`;
+    let userNombre = displayName;
+    let userRol: AllowedUserRole = 'PRODUCTOR';
+    let isNewUser = false;
+
+    if (existing.rows.length > 0) {
+      const row = existing.rows[0];
+      userId = String(row.id ?? userId);
+      userNombre = String(row.nombre ?? displayName);
+      userRol = normalizeRole(row.rol);
+
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET google_sub = ?, picture_url = ?, updated_at = ?
+              WHERE id = ?`,
+        args: [googleSub, picture, nowIso, userId],
       });
-      return;
+    } else {
+      isNewUser = true;
+      await client.execute({
+        sql: `INSERT INTO usuarios (
+          id, email, nombre, rol, google_sub, picture_url, provider, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'GOOGLE', ?, ?)`,
+        args: [userId, email, userNombre, userRol, googleSub, picture, nowIso, nowIso],
+      });
     }
 
     res.status(200).json({
       ok: true,
       mode: 'GOOGLE_OAUTH',
+      persistedInTurso: true,
       user: {
-        sub: data.sub,
-        email: data.email,
-        name: data.name || data.email.split('@')[0],
-        picture: data.picture || null,
-        email_verified: data.email_verified === 'true',
+        id: userId,
+        sub: googleSub,
+        email,
+        name: userNombre,
+        rol: userRol,
+        picture,
+        email_verified: true,
+        isNewUser,
       },
     });
   } catch (err) {
-    res.status(503).json({
+    res.status(500).json({
       ok: false,
-      error: `Error verificando token de Google: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Error sincronizando usuario Google en Turso: ${err instanceof Error ? err.message : String(err)}`,
     });
+  } finally {
+    client.close();
   }
 }

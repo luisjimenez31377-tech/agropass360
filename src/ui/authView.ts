@@ -45,13 +45,36 @@ interface GoogleCredentialResponse {
   credential?: string;
 }
 
+interface GooglePromptMomentNotification {
+  isNotDisplayed?: () => boolean;
+  isSkippedMoment?: () => boolean;
+  isDismissedMoment?: () => boolean;
+  getNotDisplayedReason?: () => string;
+  getSkippedReason?: () => string;
+}
+
 interface GoogleAccountsIdApi {
   initialize(config: {
     client_id: string;
     callback: (response: GoogleCredentialResponse) => void;
     auto_select?: boolean;
+    ux_mode?: 'popup' | 'redirect';
+    cancel_on_tap_outside?: boolean;
   }): void;
-  prompt(): void;
+  prompt(momentListener?: (notification: GooglePromptMomentNotification) => void): void;
+  renderButton(
+    parent: HTMLElement,
+    options: {
+      type?: 'standard' | 'icon';
+      theme?: 'outline' | 'filled_blue' | 'filled_black';
+      size?: 'large' | 'medium' | 'small';
+      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+      shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+      logo_alignment?: 'left' | 'center';
+      width?: number | string;
+      locale?: string;
+    },
+  ): void;
 }
 
 declare global {
@@ -65,6 +88,8 @@ declare global {
 }
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
+const DEFAULT_GOOGLE_CLIENT_ID =
+  '127186423540-kiogdg3q33dkbepmrdv6vlbp9k10vnid.apps.googleusercontent.com';
 const ONLINE_REQUIRED_MSG =
   'Se requiere conexión a internet para crear una cuenta por primera vez y emitir su certificado digital';
 
@@ -177,6 +202,32 @@ function loadGoogleGsiScript(): Promise<void> {
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src*="accounts.google.com/gsi/client"]',
+    );
+    if (existing) {
+      let attempts = 0;
+      const timer = window.setInterval(() => {
+        attempts += 1;
+        if (window.google?.accounts?.id) {
+          window.clearInterval(timer);
+          resolve();
+        } else if (attempts >= 50) {
+          window.clearInterval(timer);
+          reject(new Error('Google Identity Services tardó demasiado en cargar.'));
+        }
+      }, 100);
+      existing.addEventListener(
+        'error',
+        () => {
+          window.clearInterval(timer);
+          reject(new Error('No se pudo cargar Google Identity Services.'));
+        },
+        { once: true },
+      );
+      return;
+    }
+
     const script = document.createElement('script');
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
@@ -201,13 +252,15 @@ export async function mountAuthView(
   await ensureDefaultDemoAccounts();
 
   let activeTab: AuthModeTab = 'login';
-  let showGoogleAccountPicker = false;
+  let showGoogleOfficialButton = false;
   let feedbackMsg = '';
   let feedbackKind: 'error' | 'info' | 'success' = 'info';
   let busy = false;
   let loginEmailDraft = '';
 
-  const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
+  const googleClientId =
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
+    DEFAULT_GOOGLE_CLIENT_ID;
 
   const onNetworkChange = (): void => {
     render();
@@ -510,35 +563,11 @@ export async function mountAuthView(
               </button>
 
               ${
-                showGoogleAccountPicker
+                showGoogleOfficialButton
                   ? `
-                <div class="p-3.5 rounded-2xl bg-white/80 border border-stone-200/80 space-y-2.5 view-enter">
-                  <div class="flex items-center justify-between">
-                    <p class="text-xs font-bold text-[#143022]">Selecciona tu cuenta de Google</p>
-                    <button type="button" id="btn-close-google-picker" class="text-xs text-[#556159] hover:text-[#1F2421] cursor-pointer">✕</button>
-                  </div>
-                  <div class="space-y-2">
-                    ${GOOGLE_DEMO_ACCOUNTS.map(
-                      (acc) => `
-                        <button
-                          type="button"
-                          data-google-account="${escapeHtml(acc.email)}"
-                          class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white hover:bg-[#F5F7F2] border border-stone-200/80 hover:border-emerald-700 text-left transition-all duration-200 active:scale-[0.98] cursor-pointer"
-                        >
-                          <span class="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${acc.avatarBg}">
-                            ${escapeHtml(acc.nombre.slice(0, 2).toUpperCase())}
-                          </span>
-                          <div class="min-w-0 flex-1">
-                            <p class="text-xs font-bold text-[#1F2421] truncate">${escapeHtml(acc.nombre)}</p>
-                            <p class="text-[11px] font-mono text-[#556159] truncate">${escapeHtml(acc.email)}</p>
-                          </div>
-                          <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32] shrink-0">
-                            ${escapeHtml(acc.rol)}
-                          </span>
-                        </button>
-                      `,
-                    ).join('')}
-                  </div>
+                <div class="p-3 rounded-2xl bg-white/90 border border-stone-200/80 space-y-2 text-center view-enter">
+                  <p class="text-[11px] font-semibold text-[#3C4B42]">Selecciona tu cuenta con el botón oficial de Google:</p>
+                  <div id="google-gsi-btn-slot" class="flex justify-center min-h-[44px]"></div>
                 </div>
               `
                   : ''
@@ -575,7 +604,7 @@ export async function mountAuthView(
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.authTab as AuthModeTab;
         feedbackMsg = '';
-        showGoogleAccountPicker = false;
+        showGoogleOfficialButton = false;
         render();
       });
     });
@@ -815,19 +844,146 @@ export async function mountAuthView(
       }
     });
 
-    // Botón Continuar con Google (OBLIGATORIAMENTE ONLINE)
+    // Procesar ID Token JWT real de Google Identity Services -> /api/auth/google -> Turso + IndexedDB + State
+    const handleGoogleCredential = (response: GoogleCredentialResponse): void => {
+      void (async () => {
+        busy = true;
+        feedbackKind = 'info';
+        feedbackMsg = 'Verificando credencial de Google y sincronizando con Turso…';
+        render();
+
+        try {
+          if (!response.credential) {
+            throw new Error('Google no devolvió una credencial válida.');
+          }
+
+          const verifyRes = await fetch('/api/auth/google', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ credential: response.credential }),
+          });
+
+          const payload = (await verifyRes.json()) as {
+            ok?: boolean;
+            user?: {
+              id?: string;
+              sub?: string;
+              email: string;
+              name: string;
+              rol?: DemoRoleProfile;
+              picture?: string | null;
+            };
+            error?: string;
+          };
+
+          if (!verifyRes.ok || !payload.ok || !payload.user?.email) {
+            throw new Error(payload.error || 'No se pudo verificar la cuenta de Google.');
+          }
+
+          const verifiedEmail = payload.user.email.trim().toLowerCase();
+          const verifiedName = (payload.user.name || verifiedEmail.split('@')[0]).trim();
+          const verifiedRol: DemoRoleProfile =
+            payload.user.rol === 'SUPER_ADMIN' || payload.user.rol === 'INSPECTOR'
+              ? payload.user.rol
+              : 'PRODUCTOR';
+          const nowIso = new Date().toISOString();
+
+          const accounts = loadLocalAccounts();
+          const existingLocal = accounts.find(
+            (a) => a.email.toLowerCase() === verifiedEmail,
+          );
+          const deterministicCredId =
+            existingLocal?.credentialId ||
+            payload.user.id ||
+            `google-${payload.user.sub || verifiedEmail}`;
+          const targetUnidadId = existingLocal?.unidadId || appState.activeUnidadId;
+
+          const db = await getLocalDb();
+          const existingKey = await db.get('keystore_local', deterministicCredId);
+          if (!existingKey) {
+            await registerWebAuthnDeviceCredential({
+              credentialId: deterministicCredId,
+              titularNombre: verifiedName,
+              preferSimulation: true,
+            });
+          }
+
+          const existingCred = await db.get('credenciales_dispositivo', deterministicCredId);
+          if (!existingCred || !existingCred.delegation_cert) {
+            await issueLocalDelegationCertificate({
+              credentialId: deterministicCredId,
+              unidadId: verifiedRol === 'SUPER_ADMIN' ? null : targetUnidadId,
+              rol: mapDemoRoleToDbRole(verifiedRol),
+              titularNombre: verifiedName,
+              codigoEstado: existingLocal?.codigoEstado || 'VE-G',
+            });
+          }
+
+          if (existingLocal) {
+            existingLocal.nombre = verifiedName;
+            existingLocal.rol = verifiedRol;
+            existingLocal.credentialId = deterministicCredId;
+            existingLocal.unidadId = targetUnidadId;
+          } else {
+            accounts.push({
+              email: verifiedEmail,
+              passwordHash: await sha256Hex(`google-oauth::${deterministicCredId}`),
+              nombre: verifiedName,
+              rol: verifiedRol,
+              credentialId: deterministicCredId,
+              unidadId: targetUnidadId,
+              codigoEstado: 'VE-G',
+              provider: 'GOOGLE',
+              createdAt: nowIso,
+            });
+          }
+          saveLocalAccounts(accounts);
+
+          completeSignIn({
+            email: verifiedEmail,
+            nombre: verifiedName,
+            rol: verifiedRol,
+            credentialId: deterministicCredId,
+            unidadId: targetUnidadId,
+            provider: 'GOOGLE',
+            authenticatedAt: nowIso,
+          });
+        } catch (innerErr) {
+          busy = false;
+          feedbackKind = 'error';
+          feedbackMsg =
+            innerErr instanceof Error
+              ? innerErr.message
+              : 'Error autenticando con Google. Intenta nuevamente.';
+          render();
+        }
+      })();
+    };
+
+    const renderOfficialGoogleButtonIfVisible = (): void => {
+      if (!showGoogleOfficialButton) return;
+      const slot = root.querySelector<HTMLElement>('#google-gsi-btn-slot');
+      const gsi = window.google?.accounts?.id;
+      if (!slot || !gsi) return;
+      slot.innerHTML = '';
+      gsi.renderButton(slot, {
+        type: 'standard',
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+        width: 280,
+        locale: 'es',
+      });
+    };
+
+    // Botón Continuar con Google (Google Identity Services real — OBLIGATORIAMENTE ONLINE)
     root.querySelector('#btn-google-auth')?.addEventListener('click', async () => {
       if (!isNavigatorOnline()) {
         feedbackKind = 'error';
-        feedbackMsg = ONLINE_REQUIRED_MSG;
-        showGoogleAccountPicker = false;
-        render();
-        return;
-      }
-
-      if (!googleClientId) {
-        showGoogleAccountPicker = !showGoogleAccountPicker;
-        feedbackMsg = '';
+        feedbackMsg = 'Sin conexión a internet. Conéctate para iniciar sesión con Google.';
+        showGoogleOfficialButton = false;
         render();
         return;
       }
@@ -841,136 +997,46 @@ export async function mountAuthView(
         await loadGoogleGsiScript();
         const gsi = window.google?.accounts?.id;
         if (!gsi) {
-          throw new Error('Google Identity Services no disponible.');
+          throw new Error('No se pudo inicializar Google Identity Services.');
         }
 
         gsi.initialize({
           client_id: googleClientId,
-          callback: (response) => {
-            void (async () => {
-              try {
-                if (!response.credential) {
-                  throw new Error('Google no devolvió credencial.');
-                }
-                const verifyRes = await fetch('/api/auth/google', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ credential: response.credential }),
-                });
-                const payload = (await verifyRes.json()) as {
-                  ok?: boolean;
-                  user?: { email: string; name: string };
-                  error?: string;
-                };
-                if (!verifyRes.ok || !payload.ok || !payload.user) {
-                  throw new Error(payload.error || 'No se pudo verificar la cuenta de Google.');
-                }
-
-                const reg = await registerWebAuthnDeviceCredential({
-                  titularNombre: payload.user.name,
-                  preferSimulation: true,
-                });
-                await issueLocalDelegationCertificate({
-                  credentialId: reg.credentialId,
-                  unidadId: appState.activeUnidadId,
-                  rol: 'PRODUCTOR',
-                  titularNombre: payload.user.name,
-                  codigoEstado: 'VE-G',
-                });
-
-                completeSignIn({
-                  email: payload.user.email,
-                  nombre: payload.user.name,
-                  rol: 'PRODUCTOR',
-                  credentialId: reg.credentialId,
-                  unidadId: appState.activeUnidadId,
-                  provider: 'GOOGLE',
-                  authenticatedAt: new Date().toISOString(),
-                });
-              } catch (innerErr) {
-                busy = false;
-                showGoogleAccountPicker = true;
-                feedbackKind = 'info';
-                feedbackMsg =
-                  innerErr instanceof Error ? innerErr.message : String(innerErr);
-                render();
-              }
-            })();
-          },
+          callback: handleGoogleCredential,
+          ux_mode: 'popup',
+          auto_select: false,
+          cancel_on_tap_outside: true,
         });
+
         busy = false;
         feedbackMsg = '';
         render();
-        gsi.prompt();
-      } catch {
+
+        gsi.prompt((notification) => {
+          const suppressed =
+            Boolean(notification.isNotDisplayed?.()) ||
+            Boolean(notification.isSkippedMoment?.());
+          if (suppressed) {
+            showGoogleOfficialButton = true;
+            feedbackKind = 'info';
+            feedbackMsg = 'Pulsa el botón oficial de Google abajo para elegir tu cuenta.';
+            render();
+            renderOfficialGoogleButtonIfVisible();
+          }
+        });
+      } catch (err) {
         busy = false;
-        showGoogleAccountPicker = true;
-        feedbackKind = 'info';
-        feedbackMsg = 'Selecciona tu cuenta de Google para emitir tu certificado digital.';
+        showGoogleOfficialButton = false;
+        feedbackKind = 'error';
+        feedbackMsg =
+          err instanceof Error
+            ? `Error con Google: ${err.message}`
+            : 'No se pudo conectar con Google. Usa tu correo o biometría.';
         render();
       }
     });
 
-    root.querySelector('#btn-close-google-picker')?.addEventListener('click', () => {
-      showGoogleAccountPicker = false;
-      render();
-    });
-
-    root.querySelectorAll<HTMLButtonElement>('[data-google-account]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!isNavigatorOnline()) {
-          feedbackKind = 'error';
-          feedbackMsg = ONLINE_REQUIRED_MSG;
-          showGoogleAccountPicker = false;
-          render();
-          return;
-        }
-
-        const email = btn.dataset.googleAccount;
-        const chosen = GOOGLE_DEMO_ACCOUNTS.find((a) => a.email === email);
-        if (!chosen) return;
-
-        busy = true;
-        render();
-
-        try {
-          const db = await getLocalDb();
-          const existingKey = await db.get('keystore_local', chosen.credentialId);
-          if (!existingKey) {
-            await registerWebAuthnDeviceCredential({
-              credentialId: chosen.credentialId,
-              titularNombre: chosen.nombre,
-              preferSimulation: true,
-            });
-          }
-          const existingCred = await db.get('credenciales_dispositivo', chosen.credentialId);
-          if (!existingCred || !existingCred.delegation_cert) {
-            await issueLocalDelegationCertificate({
-              credentialId: chosen.credentialId,
-              unidadId: chosen.rol === 'SUPER_ADMIN' ? null : appState.activeUnidadId,
-              rol: mapDemoRoleToDbRole(chosen.rol),
-              titularNombre: chosen.nombre,
-              codigoEstado: 'VE-G',
-            });
-          }
-
-          completeSignIn({
-            email: chosen.email,
-            nombre: chosen.nombre,
-            rol: chosen.rol,
-            credentialId: chosen.credentialId,
-            unidadId: appState.activeUnidadId,
-            provider: 'GOOGLE',
-            authenticatedAt: new Date().toISOString(),
-          });
-        } catch (err) {
-          busy = false;
-          feedbackKind = 'error';
-          feedbackMsg = err instanceof Error ? err.message : String(err);
-          render();
-        }
-      });
-    });
+    renderOfficialGoogleButtonIfVisible();
   };
 
   render();
