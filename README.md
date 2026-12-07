@@ -1,15 +1,17 @@
 # AgroPass 360 — Infraestructura Nacional de Trazabilidad y Sanidad Agropecuaria
 
-**AgroPass 360** es una plataforma digital unificada bajo arquitectura **Offline-First** (primero sin conexión), diseñada para operar como un **pasaporte sanitario, productivo y comercial** para cosechas agrícolas, ganado bovino y equinos en toda Venezuela.
+**AgroPass 360** es una plataforma digital unificada bajo arquitectura **Offline-First** (primero sin conexión), diseñada para operar como un **pasaporte sanitario, productivo y comercial** para cosechas agrícolas y producción pecuaria multiespecie (bovina, bufalina, equina, porcina, ovina, caprina, avícola, cunícola y apícola) en toda Venezuela.
 
 ---
 
 ## 1. Propuesta de Valor
 
 * **Cero dependencia de internet en campo:** Funciona al 100 % en modo avión mediante almacenamiento local (`SQLite` en navegador) y validación criptográfica offline.
-* **Soporte Híbrido NFC + QR:** Lectura y escritura instantánea en etiquetas NFC (aretes ganaderos, precintos de cosecha, identificadores equinos) en dispositivos compatibles mediante **Web NFC**, con respaldo automático en **código QR** para cualquier teléfono.
+* **Soporte Híbrido NFC + QR:** Lectura y escritura instantánea en etiquetas NFC (aretes ganaderos, precintos de cosecha, identificadores equinos o de lote) en dispositivos compatibles mediante **Web NFC**, con respaldo automático en **código QR** para cualquier teléfono.
 * **Criptografía Endurecida por Hardware:** Llaves privadas no extraíbles protegidas por el elemento seguro del dispositivo (**WebAuthn / Web Crypto**), cadena de confianza delegada (**Mini-PKI**), encadenamiento de eventos (**Hash-Chain**) y vinculación al UID físico de fábrica del chip NFC para impedir clonaciones.
-* **Unificación agropecuaria nacional:** Gestiona bajo una misma unidad de producción tanto lotes agrícolas como fichas individuales de bovinos y equinos, adaptable por ejes productivos (Llanos, Andes, Zulia, Centro y Oriente).
+* **Unificación agropecuaria multiespecie:** Gestiona bajo una misma unidad de producción lotes agrícolas y módulos pecuarios para bovinos, búfalos, equinos, porcinos, ovinos, caprinos, aves, conejos y abejas, soportando registro `INDIVIDUAL` (arete/chip) o por `LOTE_ANIMAL` (camada/galpón) con atributos dinámicos (`metadatos_especie` en JSON), adaptable por ejes productivos (Llanos, Andes, Zulia, Centro y Oriente).
+* **Evidencia fotográfica offline verificable:** Captura y compresión automática en el cliente a **WebP (~60–80 KB)** en `IndexedDB`, con hash `foto_sha256` incrustado en el payload firmado Ed25519 del QR/NFC para validar offline la autenticidad visual y subida diferida a **Cloudflare R2**.
+* **Control `SUPER_ADMIN` y Monetización SaaS configurable:** Rol `SUPER_ADMIN` con CRUD al 100 % sobre toda la plataforma e interruptor maestro de cobro (inicia desactivado/gratuito para el evento), con **1 Plan Semilla en `$0`** y hasta **3 planes mensuales configurables en USD** con conversión automática a Bolívares (`Bs.`) vía tasa oficial BCV.
 
 ---
 
@@ -18,10 +20,10 @@
 | Capa | Tecnología | Propósito |
 | :--- | :--- | :--- |
 | **Frontend (PWA)** | TypeScript + HTML5/CSS3 + Service Worker | Aplicación instalable, funcionamiento offline, Web NFC (`NDEFReader`) y escáner QR. |
-| **Base de Datos Local** | SQLite WASM (`wa-sqlite` / `SQLocal` sobre OPFS) | Persistencia relacional local en el dispositivo móvil con simetría SQL. |
-| **Criptografía Offline** | WebAuthn + Web Crypto (`ECDSA P-256` / `Ed25519`) + `CBOR` | Protección de llaves en hardware, certificados delegados y empaquetado binario compacto. |
-| **Backend / Edge API** | **Vercel** (Serverless Functions en TypeScript) | Endpoints ligeros (`/api/sync`, `/api/pull`, `/api/cert`) para sincronización diferencial y emisión de certificados. |
-| **Base de Datos Nube** | **Turso** (`@libsql/client`) | Consolidación nacional en `libSQL` compartiendo el mismo esquema SQLite del cliente. |
+| **Base de Datos Local** | SQLite WASM (`wa-sqlite` / `SQLocal` sobre OPFS) + `IndexedDB` | Persistencia relacional local, caché de evidencias WebP offline y última tasa BCV. |
+| **Criptografía Offline** | WebAuthn + Web Crypto (`ECDSA P-256` / `Ed25519`) + `CBOR` | Protección de llaves en hardware, certificados delegados, `foto_sha256` y empaquetado binario compacto. |
+| **Backend / Edge API** | **Vercel** (Serverless Functions en TypeScript) | Endpoints ligeros (`/api/sync`, `/api/pull`, `/api/cert`, `/api/tasa-bcv`) para sincronización diferencial, certificados y tasa oficial BCV. |
+| **Base de Datos y Media Nube** | **Turso** (`@libsql/client`) + **Cloudflare R2** (S3) | Consolidación nacional en `libSQL` y almacenamiento diferido de evidencias WebP (guardando solo URL + hash en Turso). |
 
 ---
 
@@ -37,6 +39,7 @@ agropass-360/
 │   ├── sync.ts                     # Recepción de eventos offline, verificación de cadena y escritura en Turso
 │   ├── pull.ts                     # Descarga incremental de cambios por finca/región
 │   ├── cert.ts                     # Emisión/renovación de Certificados de Delegación (Mini-PKI)
+│   ├── tasa-bcv.ts                 # Consulta y caché de tasa oficial USD/Bs. (BCV)
 │   └── health.ts                   # Verificación de estado del servicio
 ├── src/
 │   ├── db/
@@ -45,12 +48,12 @@ agropass-360/
 │   │   └── tursoClient.ts          # Conexión segura a Turso desde Vercel
 │   ├── crypto/
 │   │   ├── hardwareSigner.ts       # WebAuthn / Web Crypto no extraíble + Hash-Chain
-│   │   └── pkiVerifier.ts          # Validación offline de Mini-PKI, payload CBOR y UID NFC
+│   │   └── pkiVerifier.ts          # Validación offline de Mini-PKI, payload CBOR, foto_sha256 y UID NFC
 │   ├── hardware/
 │   │   └── nfcQrBridge.ts          # Abstracción híbrida Web NFC (NDEFReader) + Fallback QR
 │   ├── sync/
-│   │   └── syncEngine.ts           # Cola de eventos pendientes y Delta Sync idempotente
-│   └── ui/                         # Vistas: Cultivos, Bovinos, Equinos, Lector NFC/QR
+│   │   └── syncEngine.ts           # Cola de eventos pendientes, subida diferida a R2 y Delta Sync
+│   └── ui/                         # Vistas: Cultivos, Multiespecie, Captura WebP, Lector NFC/QR, Super Admin
 ├── public/
 │   ├── manifest.json               # Manifiesto PWA instalable
 │   └── sw.js                       # Service Worker para caché estático
@@ -63,12 +66,26 @@ agropass-360/
 
 ## 4. Configuración Rápida
 
-### Variables de Entorno (`.env`)
+### Variables de Entorno (`.env.example` / Configuración Diferida)
+
+Las credenciales en la nube se configurarán posteriormente mediante `.env` antes del despliegue en Vercel; **el desarrollo local es 100 % operativo sin cuentas activas en la nube** (usando SQLite local + `IndexedDB` + caché local).
+
 ```env
+# Turso (libSQL en la nube - diferido)
 TURSO_DATABASE_URL="libsql://agropass360-nacional-usuario.turso.io"
 TURSO_AUTH_TOKEN="tu_token_de_turso"
-ROOT_PKI_PRIVATE_KEY="llave_privada_raiz_para_firmar_delegaciones"
+
+# Cloudflare R2 (Almacenamiento WebP compatible S3 - diferido)
+R2_ACCOUNT_ID="tu_account_id_cloudflare"
+R2_ACCESS_KEY_ID="tu_access_key_id_r2"
+R2_SECRET_ACCESS_KEY="tu_secret_access_key_r2"
+R2_BUCKET_NAME="agropass360-evidencias"
+R2_PUBLIC_URL="https://pub-ejemplo.r2.dev"
+
+# Criptografía Mini-PKI y Tasa BCV
+ROOT_PRIVATE_KEY="llave_privada_raiz_para_firmar_delegaciones"
 ROOT_PKI_PUBLIC_KEY="llave_publica_raiz_embebida_en_pwa"
+BCV_API_URL="https://ve.dolarapi.com/v1/dolares/oficial"
 ```
 
 ### Comandos Principales
