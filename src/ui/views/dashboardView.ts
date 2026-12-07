@@ -54,11 +54,11 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
               }
             </p>
           </div>
-          <div class="flex flex-wrap items-center gap-2.5">
-            <button type="button" data-nav-tab="registro" class="agro-btn-primary">
+          <div class="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+            <button type="button" data-nav-tab="registro" class="agro-btn-primary w-full sm:w-auto">
               <span>+ Nuevo Registro / Pasaporte</span>
             </button>
-            <button type="button" data-nav-tab="auditoria" class="agro-btn-leather">
+            <button type="button" data-nav-tab="auditoria" class="agro-btn-leather w-full sm:w-auto">
               <span>🔍 Auditar NFC / QR</span>
             </button>
           </div>
@@ -87,7 +87,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       </section>
 
       <!-- KPIs -->
-      <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="agro-card p-4">
           <p class="text-xs font-semibold uppercase tracking-wide text-[#5C645E]">Lotes Agrícolas</p>
           <p class="mt-2 text-3xl font-bold text-[#1B4332] font-mono">${lotes.length}</p>
@@ -212,8 +212,8 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
             ? `<p class="text-sm text-[#5C645E] py-6 text-center bg-[#F6F4EE] rounded-xl border border-dashed border-[#D5CEC0]">
                 Sin eventos firmados todavía.
               </p>`
-            : `<div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
+            : `<div class="overflow-x-auto -mx-2 px-2">
+                <table class="w-full text-left text-xs whitespace-nowrap">
                   <thead>
                     <tr class="border-b border-[#E2DDD2] text-[#5C645E] uppercase">
                       <th class="py-2 pr-3">Seq / Tipo</th>

@@ -1,17 +1,21 @@
 import {
-  authenticateBiometricDevice,
   issueLocalDelegationCertificate,
   registerWebAuthnDeviceCredential,
   sha256Hex,
+  verifyEnrolledFingerprint,
 } from '../crypto/offlineSecurity';
 import {
   generateUUIDv7,
+  getAllBiometriasEnroladas,
   getLocalDb,
   SEED_SUPER_ADMIN_ID,
+  type BiometriaEnroladaRecord,
   type RolDispositivo,
   type UnidadProduccionRecord,
 } from '../db/localDb';
 import { isNavigatorOnline } from '../sync/syncEngine';
+import { verifyFaceIdOfflineOrOnline } from './biometricModal';
+import { renderInstitutionalFooter } from './institutionalFooter';
 import { renderAgroPassLogo } from './logo';
 import {
   appState,
@@ -61,6 +65,8 @@ declare global {
 }
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
+const ONLINE_REQUIRED_MSG =
+  'Se requiere conexión a internet para crear una cuenta por primera vez y emitir su certificado digital';
 
 interface GoogleDemoAccount {
   email: string;
@@ -188,24 +194,35 @@ export async function mountAuthView(
   await ensureDefaultDemoAccounts();
 
   let activeTab: AuthModeTab = 'login';
-  let showGoogleDemoPicker = false;
+  let showGoogleAccountPicker = false;
   let feedbackMsg = '';
   let feedbackKind: 'error' | 'info' | 'success' = 'info';
   let busy = false;
+  let enrolledBiometrics: BiometriaEnroladaRecord[] = await getAllBiometriasEnroladas();
 
   const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
 
+  const onNetworkChange = (): void => {
+    render();
+  };
+  window.addEventListener('online', onNetworkChange);
+  window.addEventListener('offline', onNetworkChange);
+
   const completeSignIn = (session: ActiveSession): void => {
+    window.removeEventListener('online', onNetworkChange);
+    window.removeEventListener('offline', onNetworkChange);
     saveActiveSession(session);
     onAuthenticated(session);
   };
 
   const render = (): void => {
     const online = isNavigatorOnline();
-    const gsiReady = Boolean(googleClientId) && online;
+    const enrolledFingerprint = enrolledBiometrics.find((b) => b.modality === 'FINGERPRINT') ?? null;
+    const enrolledFaceId = enrolledBiometrics.find((b) => b.modality === 'FACE_ID') ?? null;
+    const hasEnrolledBiometrics = Boolean(enrolledFingerprint || enrolledFaceId);
 
     root.innerHTML = `
-      <div class="min-h-screen bg-[#F6F4EE] text-[#1F2421] flex flex-col items-center justify-center p-4 sm:p-6">
+      <div class="min-h-screen w-full overflow-x-hidden bg-[#F6F4EE] text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
         <div class="w-full max-w-md space-y-5">
           <!-- Cabecera con Logo Oficial (Maíz + Ganado) -->
           <div class="text-center space-y-2.5">
@@ -226,7 +243,7 @@ export async function mountAuthView(
                 : 'bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]'
             }">
               <span class="w-2 h-2 rounded-full ${online ? 'bg-[#1B4332]' : 'bg-[#D97706]'}"></span>
-              <span>${online ? 'EN LÍNEA · MINI-PKI LISTA' : 'MODO OFFLINE / AVIÓN · ACCESO LOCAL ACTIVO'}</span>
+              <span>${online ? 'EN LÍNEA · MINI-PKI LISTA' : 'MODO OFFLINE / AVIÓN · ACCESO CON CUENTA VINCULADA'}</span>
             </div>
           </div>
 
@@ -237,7 +254,7 @@ export async function mountAuthView(
               <button
                 type="button"
                 data-auth-tab="login"
-                class="py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                class="py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                   activeTab === 'login'
                     ? 'bg-[#1B4332] text-white shadow-sm'
                     : 'text-[#5C645E] hover:text-[#1B4332]'
@@ -248,7 +265,7 @@ export async function mountAuthView(
               <button
                 type="button"
                 data-auth-tab="register"
-                class="py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                class="py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                   activeTab === 'register'
                     ? 'bg-[#1B4332] text-white shadow-sm'
                     : 'text-[#5C645E] hover:text-[#1B4332]'
@@ -297,23 +314,61 @@ export async function mountAuthView(
                   />
                 </div>
 
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full py-2.5">
+                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full">
                   <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
                 </button>
               </form>
 
-              <!-- Acceso Rápido Biométrico Offline -->
-              <button
-                type="button"
-                id="btn-biometric-login"
-                ${busy ? 'disabled' : ''}
-                class="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-[#F5ECE3] hover:bg-[#EDE0D1] border border-[#D9C6B2] text-[#7F4F24] text-xs font-bold transition cursor-pointer"
-              >
-                <span class="text-base">🔐</span>
-                <span>Acceso Rápido Offline (Credencial Biométrica / Dispositivo)</span>
-              </button>
+              ${
+                hasEnrolledBiometrics
+                  ? `
+                <div class="pt-1 space-y-2">
+                  <p class="text-[11px] font-semibold uppercase tracking-wider text-center text-[#7F4F24]">
+                    Desbloqueo Biométrico Enrolado (Online / Modo Avión)
+                  </p>
+                  <div class="grid grid-cols-1 ${enrolledFingerprint && enrolledFaceId ? 'sm:grid-cols-2' : ''} gap-2.5">
+                    ${
+                      enrolledFingerprint
+                        ? `
+                      <button
+                        type="button"
+                        id="btn-unlock-fingerprint"
+                        ${busy ? 'disabled' : ''}
+                        class="agro-btn-leather w-full text-xs"
+                      >
+                        <span>👆 Desbloquear con Huella Dactilar</span>
+                      </button>
+                    `
+                        : ''
+                    }
+                    ${
+                      enrolledFaceId
+                        ? `
+                      <button
+                        type="button"
+                        id="btn-unlock-faceid"
+                        ${busy ? 'disabled' : ''}
+                        class="agro-btn-amber w-full text-xs"
+                      >
+                        <span>🙂 Desbloquear con Face ID</span>
+                      </button>
+                    `
+                        : ''
+                    }
+                  </div>
+                </div>
+              `
+                  : ''
+              }
             `
                 : `
+              ${
+                !online
+                  ? `<div class="rounded-xl p-3.5 bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] text-xs font-semibold">
+                      📡 ${escapeHtml(ONLINE_REQUIRED_MSG)}
+                    </div>`
+                  : ''
+              }
               <form id="auth-register-form" class="space-y-3">
                 <div>
                   <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre completo *</label>
@@ -350,10 +405,10 @@ export async function mountAuthView(
                 </div>
 
                 <p class="text-[11px] text-[#5C645E] bg-[#F6F4EE] p-2.5 rounded-xl border border-[#E2DDD2]">
-                  🛡️ Al registrarte se creará automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
+                  🛡️ Enrolamiento inicial online: genera automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
                 </p>
 
-                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full py-2.5">
+                <button type="submit" ${busy ? 'disabled' : ''} class="agro-btn-primary w-full">
                   <span>${busy ? 'Generando Certificado Mini-PKI…' : 'Crear Cuenta y Emitir Certificado'}</span>
                 </button>
               </form>
@@ -367,12 +422,12 @@ export async function mountAuthView(
               <div class="flex-grow border-t border-[#E2DDD2]"></div>
             </div>
 
-            <!-- Botón Continuar con Google (Híbrido OAuth Real + Demo Offline) -->
+            <!-- Botón Continuar con Google (Requiere conexión para enrolamiento inicial) -->
             <button
               type="button"
               id="btn-google-auth"
               ${busy ? 'disabled' : ''}
-              class="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl bg-white hover:bg-[#FCFBF8] border border-[#D5CEC0] text-[#1F2421] text-sm font-semibold shadow-xs transition cursor-pointer"
+              class="w-full min-h-[44px] flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-white hover:bg-[#FCFBF8] border border-[#D5CEC0] text-[#1F2421] text-sm font-semibold shadow-xs transition cursor-pointer"
             >
               <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"/>
@@ -381,25 +436,22 @@ export async function mountAuthView(
                 <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.11c.95-2.84 3.6-4.96 6.72-4.96Z"/>
               </svg>
               <span>Continuar con Google</span>
-              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#F6F4EE] text-[#5C645E]">
-                ${gsiReady ? 'OAuth' : 'Demo Offline'}
-              </span>
             </button>
 
             ${
-              showGoogleDemoPicker
+              showGoogleAccountPicker
                 ? `
               <div class="p-3.5 rounded-2xl bg-[#F6F4EE] border border-[#D5CEC0] space-y-2.5">
                 <div class="flex items-center justify-between">
-                  <p class="text-xs font-bold text-[#1B4332]">Elige una cuenta Google (Modo Demo Offline)</p>
-                  <button type="button" id="btn-close-google-demo" class="text-xs text-[#5C645E] hover:text-[#1F2421] cursor-pointer">✕</button>
+                  <p class="text-xs font-bold text-[#1B4332]">Selecciona tu cuenta de Google</p>
+                  <button type="button" id="btn-close-google-picker" class="text-xs text-[#5C645E] hover:text-[#1F2421] cursor-pointer">✕</button>
                 </div>
                 <div class="space-y-2">
                   ${GOOGLE_DEMO_ACCOUNTS.map(
                     (acc) => `
                       <button
                         type="button"
-                        data-google-demo="${escapeHtml(acc.email)}"
+                        data-google-account="${escapeHtml(acc.email)}"
                         class="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white hover:bg-[#FCFBF8] border border-[#E2DDD2] hover:border-[#2D6A4F] text-left transition cursor-pointer"
                       >
                         <span class="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${acc.avatarBg}">
@@ -426,6 +478,8 @@ export async function mountAuthView(
             PWA Instalable · Criptografía Ed25519 / ECDSA P-256 · Web NFC + QR
           </p>
         </div>
+
+        ${renderInstitutionalFooter('auth')}
       </div>
     `;
 
@@ -434,12 +488,12 @@ export async function mountAuthView(
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.authTab as AuthModeTab;
         feedbackMsg = '';
-        showGoogleDemoPicker = false;
+        showGoogleAccountPicker = false;
         render();
       });
     });
 
-    // Submit Iniciar Sesión
+    // Submit Iniciar Sesión (opera online y offline para cuentas previamente registradas)
     root.querySelector<HTMLFormElement>('#auth-login-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.currentTarget as HTMLFormElement);
@@ -454,7 +508,7 @@ export async function mountAuthView(
         const accounts = loadLocalAccounts();
         const found = accounts.find((a) => a.email.toLowerCase() === email);
         if (!found) {
-          throw new Error('Cuenta no encontrada localmente. Regístrate o usa Continuar con Google.');
+          throw new Error('Cuenta no encontrada en este dispositivo. Regístrate con conexión a internet.');
         }
         const hashed = await sha256Hex(password);
         if (found.passwordHash !== hashed) {
@@ -478,35 +532,26 @@ export async function mountAuthView(
       }
     });
 
-    // Acceso Rápido Biométrico Offline (offlineSecurity.ts)
-    root.querySelector('#btn-biometric-login')?.addEventListener('click', async () => {
+    // Desbloquear con Huella Dactilar Enrolada (Online y Modo Avión)
+    root.querySelector('#btn-unlock-fingerprint')?.addEventListener('click', async () => {
+      if (!enrolledFingerprint) return;
       busy = true;
       feedbackKind = 'info';
-      feedbackMsg = 'Validando credencial hardware vinculada al dispositivo…';
+      feedbackMsg = 'Verificando Huella Dactilar vinculada…';
       render();
 
       try {
-        const credId = appState.activeCredentialId || 'cred-productor-local-001';
-        const assertion = await authenticateBiometricDevice(credId);
-        if (!assertion.verified) {
-          throw new Error('Verificación biométrica rechazada.');
+        const check = await verifyEnrolledFingerprint(enrolledFingerprint);
+        if (!check.verified) {
+          throw new Error('No se pudo validar la huella dactilar en este dispositivo.');
         }
 
-        const db = await getLocalDb();
-        const credRecord = await db.get('credenciales_dispositivo', credId);
-        const rol: DemoRoleProfile =
-          credRecord?.rol === 'SUPER_ADMIN'
-            ? 'SUPER_ADMIN'
-            : credRecord?.rol === 'INSPECTOR'
-              ? 'INSPECTOR'
-              : 'PRODUCTOR';
-
         completeSignIn({
-          email: `${credId}@dispositivo.local`,
-          nombre: credRecord?.titular_nombre ?? 'Usuario Dispositivo Vinculado',
-          rol,
-          credentialId: credId,
-          unidadId: credRecord?.unidad_id ?? appState.activeUnidadId,
+          email: enrolledFingerprint.email,
+          nombre: enrolledFingerprint.nombre,
+          rol: enrolledFingerprint.rol,
+          credentialId: enrolledFingerprint.credential_id,
+          unidadId: enrolledFingerprint.unidad_id || appState.activeUnidadId,
           provider: 'BIOMETRIC',
           authenticatedAt: new Date().toISOString(),
         });
@@ -518,9 +563,50 @@ export async function mountAuthView(
       }
     });
 
-    // Submit Registro (Crea Unidad + Llave Hardware + Certificado Mini-PKI en IndexedDB)
+    // Desbloquear con Face ID Multi-Ángulo Enrolado (Online y Modo Avión)
+    root.querySelector('#btn-unlock-faceid')?.addEventListener('click', async () => {
+      if (!enrolledFaceId) return;
+      busy = true;
+      feedbackMsg = '';
+      render();
+
+      const res = await verifyFaceIdOfflineOrOnline();
+      if (res.cancelled) {
+        busy = false;
+        render();
+        return;
+      }
+
+      if (!res.verified || !res.matchedRecord) {
+        busy = false;
+        feedbackKind = 'error';
+        feedbackMsg = res.error ?? 'Verificación Face ID rechazada.';
+        render();
+        return;
+      }
+
+      completeSignIn({
+        email: res.matchedRecord.email,
+        nombre: res.matchedRecord.nombre,
+        rol: res.matchedRecord.rol,
+        credentialId: res.matchedRecord.credential_id,
+        unidadId: res.matchedRecord.unidad_id || appState.activeUnidadId,
+        provider: 'BIOMETRIC',
+        authenticatedAt: new Date().toISOString(),
+      });
+    });
+
+    // Submit Registro (OBLIGATORIAMENTE ONLINE)
     root.querySelector<HTMLFormElement>('#auth-register-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+
+      if (!isNavigatorOnline()) {
+        feedbackKind = 'error';
+        feedbackMsg = ONLINE_REQUIRED_MSG;
+        render();
+        return;
+      }
+
       const fd = new FormData(e.currentTarget as HTMLFormElement);
       const nombre = String(fd.get('nombre') || '').trim();
       const email = String(fd.get('email') || '').trim().toLowerCase();
@@ -536,7 +622,7 @@ export async function mountAuthView(
       try {
         const accounts = loadLocalAccounts();
         if (accounts.some((a) => a.email.toLowerCase() === email)) {
-          throw new Error('Ese correo ya está registrado localmente. Inicia sesión.');
+          throw new Error('Ese correo ya está registrado. Inicia sesión con tu contraseña.');
         }
 
         const db = await getLocalDb();
@@ -556,7 +642,6 @@ export async function mountAuthView(
         };
         await db.put('unidades_produccion', nuevaUnidad);
 
-        // Registrar llave no extraíble + Certificado Mini-PKI local
         const reg = await registerWebAuthnDeviceCredential({
           titularNombre: nombre,
           preferSimulation: true,
@@ -600,10 +685,18 @@ export async function mountAuthView(
       }
     });
 
-    // Botón Continuar con Google (Híbrido OAuth Real + Demo Offline)
+    // Botón Continuar con Google (OBLIGATORIAMENTE ONLINE)
     root.querySelector('#btn-google-auth')?.addEventListener('click', async () => {
-      if (!googleClientId || !isNavigatorOnline()) {
-        showGoogleDemoPicker = !showGoogleDemoPicker;
+      if (!isNavigatorOnline()) {
+        feedbackKind = 'error';
+        feedbackMsg = ONLINE_REQUIRED_MSG;
+        showGoogleAccountPicker = false;
+        render();
+        return;
+      }
+
+      if (!googleClientId) {
+        showGoogleAccountPicker = !showGoogleAccountPicker;
         feedbackMsg = '';
         render();
         return;
@@ -666,9 +759,10 @@ export async function mountAuthView(
                 });
               } catch (innerErr) {
                 busy = false;
-                showGoogleDemoPicker = true;
+                showGoogleAccountPicker = true;
                 feedbackKind = 'info';
-                feedbackMsg = `${innerErr instanceof Error ? innerErr.message : String(innerErr)} — Puedes usar el selector Google Demo Offline.`;
+                feedbackMsg =
+                  innerErr instanceof Error ? innerErr.message : String(innerErr);
                 render();
               }
             })();
@@ -680,21 +774,29 @@ export async function mountAuthView(
         gsi.prompt();
       } catch {
         busy = false;
-        showGoogleDemoPicker = true;
+        showGoogleAccountPicker = true;
         feedbackKind = 'info';
-        feedbackMsg = 'Sin enlace OAuth activo: selecciona una cuenta Google de demostración offline.';
+        feedbackMsg = 'Selecciona tu cuenta de Google para emitir tu certificado digital.';
         render();
       }
     });
 
-    root.querySelector('#btn-close-google-demo')?.addEventListener('click', () => {
-      showGoogleDemoPicker = false;
+    root.querySelector('#btn-close-google-picker')?.addEventListener('click', () => {
+      showGoogleAccountPicker = false;
       render();
     });
 
-    root.querySelectorAll<HTMLButtonElement>('[data-google-demo]').forEach((btn) => {
+    root.querySelectorAll<HTMLButtonElement>('[data-google-account]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const email = btn.dataset.googleDemo;
+        if (!isNavigatorOnline()) {
+          feedbackKind = 'error';
+          feedbackMsg = ONLINE_REQUIRED_MSG;
+          showGoogleAccountPicker = false;
+          render();
+          return;
+        }
+
+        const email = btn.dataset.googleAccount;
         const chosen = GOOGLE_DEMO_ACCOUNTS.find((a) => a.email === email);
         if (!chosen) return;
 
@@ -738,6 +840,14 @@ export async function mountAuthView(
           render();
         }
       });
+    });
+
+    // Refresca biometría enrolada si se vuelve a renderizar tras cambios
+    void getAllBiometriasEnroladas().then((fresh) => {
+      if (fresh.length !== enrolledBiometrics.length) {
+        enrolledBiometrics = fresh;
+        render();
+      }
     });
   };
 

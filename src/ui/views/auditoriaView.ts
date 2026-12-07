@@ -103,9 +103,9 @@ function renderResultCard(): string {
   }
 
   const checkRow = (label: string, ok: boolean, detail: string): string => `
-    <div class="flex items-center justify-between gap-2 py-2 border-b border-[#EFECE4] last:border-b-0 text-xs">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 py-2 border-b border-[#EFECE4] last:border-b-0 text-xs min-w-0">
       <span class="text-[#5C645E]">${escapeHtml(label)}</span>
-      <span class="font-mono font-semibold ${ok ? 'text-[#1B4332]' : 'text-red-700'}">
+      <span class="font-mono font-semibold break-all ${ok ? 'text-[#1B4332]' : 'text-red-700'}">
         ${ok ? '✔' : '✖'} ${escapeHtml(detail)}
       </span>
     </div>
@@ -296,14 +296,14 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
             placeholder="Pega aquí un payload firmado AP360.1... emitido desde el módulo de Registro..."
           >${escapeHtml(initialPayload)}</textarea>
 
-          <div class="mt-3 flex flex-wrap items-center gap-2.5">
-            <button type="button" id="btn-verify-payload" class="agro-btn-primary">
+          <div class="mt-3 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+            <button type="button" id="btn-verify-payload" class="agro-btn-primary w-full sm:w-auto">
               <span>🛡️ Verificar Offline</span>
             </button>
-            <button type="button" id="btn-simulate-clone" class="agro-btn-amber">
+            <button type="button" id="btn-simulate-clone" class="agro-btn-amber w-full sm:w-auto">
               <span>🚨 Simular Clonación NFC (UID alterado)</span>
             </button>
-            <button type="button" id="btn-simulate-tamper" class="agro-btn-secondary">
+            <button type="button" id="btn-simulate-tamper" class="agro-btn-secondary w-full sm:w-auto">
               <span>⚠️ Simular Payload Adulterado</span>
             </button>
           </div>

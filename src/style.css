@@ -17,10 +17,12 @@
 }
 
 @layer base {
-  html {
+  html,
+  body {
     background-color: #F6F4EE;
     color: #1F2421;
     font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    overflow-x: hidden;
   }
 
   code, pre, .font-mono {
@@ -33,6 +35,7 @@
   border: 1px solid #E2DDD2;
   border-radius: 1rem;
   box-shadow: 0 1px 2px rgba(27, 67, 50, 0.04), 0 4px 12px rgba(127, 79, 36, 0.03);
+  min-width: 0;
 }
 
 .agro-input {
@@ -40,10 +43,17 @@
   border-radius: 0.75rem;
   border: 1px solid #D5CEC0;
   background-color: #FCFBF8;
-  padding: 0.625rem 0.875rem;
-  font-size: 0.875rem;
+  padding: 0.65rem 0.875rem;
+  font-size: 1rem;
+  line-height: 1.4;
   color: #1F2421;
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+@media (min-width: 640px) {
+  .agro-input {
+    font-size: 0.875rem;
+  }
 }
 
 .agro-input:focus {
@@ -58,12 +68,13 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  min-height: 44px;
   border-radius: 0.75rem;
   background-color: #1B4332;
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.65rem 1.1rem;
+  padding: 0.75rem 1rem;
   transition: background-color 150ms ease, transform 100ms ease;
   cursor: pointer;
 }
@@ -81,12 +92,13 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  min-height: 44px;
   border-radius: 0.75rem;
   background-color: #7F4F24;
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.65rem 1.1rem;
+  padding: 0.75rem 1rem;
   transition: background-color 150ms ease, transform 100ms ease;
   cursor: pointer;
 }
@@ -100,12 +112,13 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  min-height: 44px;
   border-radius: 0.75rem;
   background-color: #D97706;
   color: #FFFFFF;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.65rem 1.1rem;
+  padding: 0.75rem 1rem;
   transition: background-color 150ms ease, transform 100ms ease;
   cursor: pointer;
 }
@@ -119,13 +132,14 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  min-height: 44px;
   border-radius: 0.75rem;
   background-color: #F6F4EE;
   border: 1px solid #D5CEC0;
   color: #1B4332;
   font-weight: 600;
   font-size: 0.875rem;
-  padding: 0.6rem 1rem;
+  padding: 0.7rem 1rem;
   transition: background-color 150ms ease, border-color 150ms ease;
   cursor: pointer;
 }

@@ -191,10 +191,28 @@ export interface SuscripcionUnidadRecord {
   updated_at: string;
 }
 
+export type BiometricModality = 'FINGERPRINT' | 'FACE_ID';
+
+export interface BiometriaEnroladaRecord {
+  id: string; // `${email.toLowerCase()}::${modality}`
+  email: string;
+  credential_id: string;
+  nombre: string;
+  rol: 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
+  unidad_id: string;
+  modality: BiometricModality;
+  encrypted_payload_b64: string;
+  iv_b64: string;
+  template_sha256: string;
+  webauthn_credential_id: string | null;
+  enrolled_online_at: string;
+  synced_to_server: 0 | 1;
+}
+
 export interface KeystoreEntryRecord {
   id: string;
-  kind: 'DEVICE' | 'LOCAL_ROOT';
-  algorithm: SigningAlgorithm;
+  kind: 'DEVICE' | 'LOCAL_ROOT' | 'BIOMETRIC_VAULT';
+  algorithm: SigningAlgorithm | 'AES-GCM-256';
   privateKey: CryptoKey; // extractable: false (clonado estructurado en IndexedDB)
   publicKey: CryptoKey;
   publicKeySpki: string;
@@ -288,6 +306,14 @@ export interface AgroPassDBSchema extends DBSchema {
     key: string;
     value: KeystoreEntryRecord;
   };
+  biometria_enrolada: {
+    key: string;
+    value: BiometriaEnroladaRecord;
+    indexes: {
+      'by-email': string;
+      'by-modality': BiometricModality;
+    };
+  };
 }
 
 // ============================================================================
@@ -347,7 +373,7 @@ export function generateUUIDv7(nowMs: number = Date.now()): string {
 // ============================================================================
 
 export const DB_NAME = 'agropass360_local_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 export const SEED_SUPER_ADMIN_ID = 'super-admin-local-001';
 export const SEED_PLAN_SEMILLA_ID = 'plan-semilla';
@@ -358,6 +384,10 @@ let seeded = false;
 export async function getLocalDb(): Promise<IDBPDatabase<AgroPassDBSchema>> {
   if (!dbPromise) {
     dbPromise = openDB<AgroPassDBSchema>(DB_NAME, DB_VERSION, {
+      blocking(_currentVersion, _blockedVersion, event) {
+        (event.target as IDBDatabase | null)?.close();
+        dbPromise = null;
+      },
       upgrade(db) {
         if (!db.objectStoreNames.contains('unidades_produccion')) {
           const store = db.createObjectStore('unidades_produccion', { keyPath: 'id' });
@@ -425,6 +455,12 @@ export async function getLocalDb(): Promise<IDBPDatabase<AgroPassDBSchema>> {
 
         if (!db.objectStoreNames.contains('keystore_local')) {
           db.createObjectStore('keystore_local', { keyPath: 'id' });
+        }
+
+        if (!db.objectStoreNames.contains('biometria_enrolada')) {
+          const store = db.createObjectStore('biometria_enrolada', { keyPath: 'id' });
+          store.createIndex('by-email', 'email');
+          store.createIndex('by-modality', 'modality');
         }
       },
     });
@@ -676,4 +712,46 @@ export async function markEvidenciaError(id: string): Promise<void> {
     await tx.store.put(existing);
   }
   await tx.done;
+}
+
+export async function saveBiometriaEnrolada(
+  record: BiometriaEnroladaRecord,
+): Promise<BiometriaEnroladaRecord> {
+  const db = await getLocalDb();
+  await db.put('biometria_enrolada', record);
+  return record;
+}
+
+export async function getAllBiometriasEnroladas(): Promise<BiometriaEnroladaRecord[]> {
+  try {
+    const db = await getLocalDb();
+    if (!db.objectStoreNames.contains('biometria_enrolada')) return [];
+    return await db.getAll('biometria_enrolada');
+  } catch {
+    return [];
+  }
+}
+
+export async function getBiometriasByEmail(
+  email: string,
+): Promise<BiometriaEnroladaRecord[]> {
+  try {
+    const db = await getLocalDb();
+    if (!db.objectStoreNames.contains('biometria_enrolada')) return [];
+    return await db.getAllFromIndex('biometria_enrolada', 'by-email', email.toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
+export async function getBiometriasByModality(
+  modality: BiometricModality,
+): Promise<BiometriaEnroladaRecord[]> {
+  const db = await getLocalDb();
+  return db.getAllFromIndex('biometria_enrolada', 'by-modality', modality);
+}
+
+export async function deleteBiometriaEnrolada(id: string): Promise<void> {
+  const db = await getLocalDb();
+  await db.delete('biometria_enrolada', id);
 }

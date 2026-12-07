@@ -129,34 +129,34 @@ function renderPassportCard(): string {
         </div>
 
         <!-- Metadatos Criptográficos y Acciones NFC -->
-        <div class="md:col-span-2 space-y-3">
+        <div class="md:col-span-2 space-y-3 min-w-0">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
-            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">Event ID (UUIDv7)</span>
-              <span class="font-semibold text-[#1B4332]">${escapeHtml(shortHash(envelope.event.event_id, 10))}</span>
+              <span class="font-semibold text-[#1B4332] break-all">${escapeHtml(shortHash(envelope.event.event_id, 10))}</span>
             </div>
-            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">Event Hash (SHA-256)</span>
-              <span class="font-semibold text-[#1B4332]">${escapeHtml(shortHash(envelope.event_hash, 10))}</span>
+              <span class="font-semibold text-[#1B4332] break-all">${escapeHtml(shortHash(envelope.event_hash, 10))}</span>
             </div>
-            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">UID Físico NFC</span>
-              <span class="font-semibold text-[#7F4F24]">${escapeHtml(issuedPassport.nfcWrittenUid ?? envelope.event.nfc_uid ?? 'Modo QR (sin chip)')}</span>
+              <span class="font-semibold text-[#7F4F24] break-all">${escapeHtml(issuedPassport.nfcWrittenUid ?? envelope.event.nfc_uid ?? 'Modo QR (sin chip)')}</span>
             </div>
-            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2]">
+            <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">foto_sha256</span>
-              <span class="font-semibold text-[#7F4F24]">${escapeHtml(shortHash(envelope.event.foto_sha256, 8))}</span>
+              <span class="font-semibold text-[#7F4F24] break-all">${escapeHtml(shortHash(envelope.event.foto_sha256, 8))}</span>
             </div>
           </div>
 
-          <div class="flex flex-wrap gap-2.5 pt-2">
-            <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'}">
+          <div class="flex flex-col sm:flex-row flex-wrap gap-2.5 pt-2">
+            <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:w-auto">
               <span>📡 Grabar en Tag NFC${nfcSupported ? '' : ' (Android Web NFC)'}</span>
             </button>
-            <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary">
+            <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary w-full sm:w-auto">
               <span>📋 Copiar Payload</span>
             </button>
-            <button type="button" id="btn-send-to-audit" class="agro-btn-amber">
+            <button type="button" id="btn-send-to-audit" class="agro-btn-amber w-full sm:w-auto">
               <span>🔍 Probar en Auditoría Offline</span>
             </button>
           </div>
@@ -196,16 +196,16 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             <h2 class="mt-2 text-2xl font-bold text-[#1B4332]">Registro Unificado Agropecuario</h2>
           </div>
           <!-- Sub-tabs -->
-          <div class="inline-flex rounded-xl bg-[#F6F4EE] p-1 border border-[#E2DDD2]">
-            <button type="button" data-subtab="pecuario" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+          <div class="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-xl bg-[#F6F4EE] p-1 border border-[#E2DDD2] gap-1">
+            <button type="button" data-subtab="pecuario" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeSubTab === 'pecuario' ? 'bg-[#7F4F24] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
-            }">🐄 Pecuario (9)</button>
-            <button type="button" data-subtab="cultivos" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            }">🐄 Pecuario</button>
+            <button type="button" data-subtab="cultivos" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeSubTab === 'cultivos' ? 'bg-[#1B4332] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
             }">🌾 Cultivos</button>
-            <button type="button" data-subtab="evento" class="px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            <button type="button" data-subtab="evento" class="px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#5C645E] hover:text-[#1B4332]'
-            }">💉 Evento Sanitario</button>
+            }">💉 Evento</button>
           </div>
         </div>
 
@@ -218,7 +218,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 <label class="block text-xs font-bold uppercase tracking-wide text-[#7F4F24] mb-2.5">
                   1. Selecciona la Especie Pecuaria (9 Especies Soportadas)
                 </label>
-                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2.5">
                   ${SPECIES_CATALOG.map(
                     (sp) => `
                       <button

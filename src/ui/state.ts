@@ -57,7 +57,13 @@ export function saveActiveSession(session: ActiveSession): void {
 
 export function clearActiveSession(): void {
   localStorage.removeItem(SESSION_STORAGE_KEY);
+  try {
+    sessionStorage.clear();
+  } catch {
+    // ignore storage errors
+  }
   appState.currentSession = null;
+  appState.role = 'PRODUCTOR';
   appState.activeTab = 'panel';
   notifyState();
 }

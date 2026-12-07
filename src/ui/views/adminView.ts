@@ -168,7 +168,7 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
             </span>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             ${sortedPlanes
               .map(
                 (plan: PlanSuscripcionRecord) => `
@@ -349,8 +349,8 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
             <button type="submit" class="agro-btn-leather text-xs">+ Crear Animal</button>
           </form>
 
-          <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
+          <div class="overflow-x-auto -mx-2 px-2">
+            <table class="w-full text-left text-xs whitespace-nowrap">
               <thead>
                 <tr class="border-b border-[#E2DDD2] text-[#5C645E] uppercase">
                   <th class="py-2 pr-3">ID Visual / Nombre</th>
@@ -413,8 +413,8 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
             <button type="submit" class="agro-btn-primary text-xs">+ Crear Lote</button>
           </form>
 
-          <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
+          <div class="overflow-x-auto -mx-2 px-2">
+            <table class="w-full text-left text-xs whitespace-nowrap">
               <thead>
                 <tr class="border-b border-[#E2DDD2] text-[#5C645E] uppercase">
                   <th class="py-2 pr-3">Código</th>
@@ -484,7 +484,7 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                         <span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#E9F2EC] text-[#1B4332]">${escapeHtml(c.rol)}</span>
                         ${c.revoked === 1 ? '<span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-red-100 text-red-700">REVOCADO</span>' : ''}
                       </div>
-                      <p class="mt-1 font-mono text-[11px] text-[#5C645E]">
+                      <p class="mt-1 font-mono text-[11px] text-[#5C645E] break-all">
                         ID: ${escapeHtml(c.credential_id)} · Expira: ${escapeHtml(c.expires_at.slice(0, 10))}
                       </p>
                     </div>
