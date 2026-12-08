@@ -69,6 +69,18 @@ interface VitrinaLoteItem {
   seller_slug?: string | null;
 }
 
+function hasPublicShowcasePrice(item: {
+  price_usd?: number | null;
+  show_price_public?: number;
+}): boolean {
+  return (
+    Number(item.show_price_public) === 1 &&
+    typeof item.price_usd === 'number' &&
+    Number.isFinite(item.price_usd) &&
+    item.price_usd > 0
+  );
+}
+
 function renderPublicPriceTagHtml(item: {
   price_usd?: number | null;
   price_unit?: string | null;
@@ -288,8 +300,8 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
       }
 
       const emp = payload.empresa;
-      const animales = payload.animales ?? [];
-      const lotes = payload.lotes ?? [];
+      const animales = (payload.animales ?? []).filter(hasPublicShowcasePrice);
+      const lotes = (payload.lotes ?? []).filter(hasPublicShowcasePrice);
       const hasCoords =
         Number(emp.ubicacion_publica ?? 0) === 1 &&
         typeof emp.latitud === 'number' &&
@@ -655,8 +667,8 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
     }
 
     const allEmpresas = payload.empresas ?? [];
-    const allAnimales = payload.animales ?? [];
-    const allLotes = payload.lotes ?? [];
+    const allAnimales = (payload.animales ?? []).filter(hasPublicShowcasePrice);
+    const allLotes = (payload.lotes ?? []).filter(hasPublicShowcasePrice);
 
     const qRubro = marketSearchRubro.trim().toLowerCase();
     const qUbi = marketSearchUbicacion.trim().toLowerCase();

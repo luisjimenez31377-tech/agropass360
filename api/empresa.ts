@@ -1104,6 +1104,8 @@ export default async function handler(
                 FROM animales a
                 LEFT JOIN usuarios u ON u.id = a.owner_id
                 WHERE COALESCE(a.publico_vitrina, 1) = 1
+                  AND COALESCE(a.show_price_public, 0) = 1
+                  AND COALESCE(a.price_usd, 0) > 0
                 ORDER BY a.updated_at DESC
                 LIMIT 24`,
           args: [],
@@ -1147,6 +1149,8 @@ export default async function handler(
                 FROM lotes_cultivo l
                 LEFT JOIN usuarios u ON u.id = l.owner_id
                 WHERE COALESCE(l.publico_vitrina, 1) = 1
+                  AND COALESCE(l.show_price_public, 0) = 1
+                  AND COALESCE(l.price_usd, 0) > 0
                 ORDER BY l.updated_at DESC
                 LIMIT 24`,
           args: [],
@@ -1295,7 +1299,10 @@ export default async function handler(
                           WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                   FROM animales a
-                  WHERE a.unidad_id = ? AND COALESCE(a.publico_vitrina, 1) = 1
+                  WHERE a.unidad_id = ?
+                    AND COALESCE(a.publico_vitrina, 1) = 1
+                    AND COALESCE(a.show_price_public, 0) = 1
+                    AND COALESCE(a.price_usd, 0) > 0
                   ORDER BY a.updated_at DESC
                   LIMIT 40`,
             args: [unidadId],
@@ -1309,6 +1316,8 @@ export default async function handler(
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                   FROM animales a
                   WHERE COALESCE(a.publico_vitrina, 1) = 1
+                    AND COALESCE(a.show_price_public, 0) = 1
+                    AND COALESCE(a.price_usd, 0) > 0
                   ORDER BY a.updated_at DESC
                   LIMIT 24`,
             args: [],
@@ -1350,7 +1359,10 @@ export default async function handler(
                           WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                   FROM lotes_cultivo l
-                  WHERE l.unidad_id = ? AND COALESCE(l.publico_vitrina, 1) = 1
+                  WHERE l.unidad_id = ?
+                    AND COALESCE(l.publico_vitrina, 1) = 1
+                    AND COALESCE(l.show_price_public, 0) = 1
+                    AND COALESCE(l.price_usd, 0) > 0
                   ORDER BY l.updated_at DESC
                   LIMIT 40`,
             args: [unidadId],
@@ -1364,6 +1376,8 @@ export default async function handler(
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                   FROM lotes_cultivo l
                   WHERE COALESCE(l.publico_vitrina, 1) = 1
+                    AND COALESCE(l.show_price_public, 0) = 1
+                    AND COALESCE(l.price_usd, 0) > 0
                   ORDER BY l.updated_at DESC
                   LIMIT 24`,
             args: [],
