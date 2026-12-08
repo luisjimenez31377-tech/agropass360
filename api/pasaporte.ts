@@ -39,6 +39,14 @@ interface EventRow {
 
 interface PasaportePostBody {
   tipo?: 'ANIMAL' | 'LOTE' | 'EVENTO';
+  usuario?: {
+    id?: string;
+    email?: string;
+    nombre?: string;
+    rol?: string;
+    finca?: string;
+    ubicacion?: string;
+  };
   unidad?: {
     id: string;
     nombre: string;
@@ -122,6 +130,27 @@ async function safeExecute(client: Client, sql: string): Promise<void> {
 
 async function ensurePasaporteSchema(client: Client): Promise<void> {
   const createStatements = [
+    `CREATE TABLE IF NOT EXISTS usuarios (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      nombre TEXT NOT NULL,
+      rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
+      google_sub TEXT,
+      picture_url TEXT,
+      provider TEXT NOT NULL DEFAULT 'GOOGLE',
+      finca TEXT,
+      ubicacion TEXT,
+      telefono TEXT,
+      correo_contacto TEXT,
+      sitio_web TEXT,
+      descripcion_empresa TEXT,
+      empresa_slug TEXT,
+      logo_empresa_url TEXT,
+      rol_unidad TEXT,
+      unidad_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS unidades_produccion (
       id TEXT PRIMARY KEY,
       nombre TEXT NOT NULL,
@@ -131,6 +160,18 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
       propietario_nombre TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS credenciales_dispositivo (
+      credential_id TEXT PRIMARY KEY,
+      unidad_id TEXT,
+      rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
+      titular_nombre TEXT NOT NULL DEFAULT 'Productor AgroPass 360',
+      registro_colegio TEXT,
+      public_key_spki TEXT NOT NULL DEFAULT '',
+      delegation_cert TEXT NOT NULL DEFAULT '',
+      expires_at TEXT NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS animales (
       id TEXT PRIMARY KEY,
@@ -351,27 +392,136 @@ export default async function handler(
       }
 
       const nowIso = new Date().toISOString();
+      const expiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-      // Upsert opcional de unidad productiva para garantizar integridad referencial
-      if (body.unidad?.id && body.unidad.nombre) {
+      // 1. Resolver / garantizar fila padre en `usuarios`
+      const reqEmail = (body.usuario?.email ?? '').trim().toLowerCase();
+      const reqUserId = (body.usuario?.id ?? body.evento?.credential_id ?? '').trim();
+      const reqUserName =
+        (body.usuario?.nombre ?? body.unidad?.propietario_nombre ?? 'Productor AgroPass 360').trim();
+      const reqUserRol = (body.usuario?.rol ?? 'PRODUCTOR').trim().toUpperCase();
+      const dbRol =
+        reqUserRol === 'SUPER_ADMIN' || reqUserRol === 'INSPECTOR' || reqUserRol === 'VETERINARIO'
+          ? reqUserRol
+          : 'PRODUCTOR';
+
+      let resolvedUserId = reqUserId || `user-${Date.now().toString(36)}`;
+      let userStoredUnidadId: string | null = null;
+
+      if (reqEmail || reqUserId) {
+        const userLookup = await client.execute({
+          sql: `SELECT id, unidad_id FROM usuarios WHERE id = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
+          args: [resolvedUserId, reqEmail, reqEmail],
+        });
+
+        if (userLookup.rows.length > 0) {
+          resolvedUserId = String(userLookup.rows[0].id);
+          userStoredUnidadId = userLookup.rows[0].unidad_id
+            ? String(userLookup.rows[0].unidad_id)
+            : null;
+        } else if (reqEmail) {
+          await client.execute({
+            sql: `INSERT OR IGNORE INTO usuarios (
+              id, email, nombre, rol, provider, finca, ubicacion, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'GOOGLE', ?, ?, ?, ?)`,
+            args: [
+              resolvedUserId,
+              reqEmail,
+              reqUserName,
+              dbRol,
+              body.usuario?.finca ?? body.unidad?.nombre ?? null,
+              body.usuario?.ubicacion ?? body.unidad?.municipio ?? null,
+              nowIso,
+              nowIso,
+            ],
+          });
+          const refetch = await client.execute({
+            sql: `SELECT id, unidad_id FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+            args: [reqEmail],
+          });
+          if (refetch.rows.length > 0) {
+            resolvedUserId = String(refetch.rows[0].id);
+            userStoredUnidadId = refetch.rows[0].unidad_id
+              ? String(refetch.rows[0].unidad_id)
+              : null;
+          }
+        }
+      }
+
+      // 2. Resolver / garantizar fila padre en `unidades_produccion`
+      const requestedUnidadId = (
+        body.animal?.unidad_id ??
+        body.lote?.unidad_id ??
+        body.evento?.unidad_id ??
+        body.unidad?.id ??
+        userStoredUnidadId ??
+        ''
+      ).trim();
+
+      let resolvedUnidadId = requestedUnidadId || `unidad-${resolvedUserId}`;
+      const unitCheck = await client.execute({
+        sql: `SELECT id FROM unidades_produccion WHERE id = ? LIMIT 1`,
+        args: [resolvedUnidadId],
+      });
+
+      if (unitCheck.rows.length === 0) {
+        const unitName =
+          (body.unidad?.nombre ?? body.usuario?.finca ?? `Unidad ${reqUserName}`).trim() ||
+          'Unidad Productiva AgroPass 360';
+        const unitEstado = (body.unidad?.codigo_estado ?? 'VE-G').trim() || 'VE-G';
+        const unitMunicipio =
+          (body.unidad?.municipio ?? body.usuario?.ubicacion ?? 'Venezuela').trim() || 'Venezuela';
+        const unitVocacion = (body.unidad?.vocacion ?? 'MIXTA').trim() || 'MIXTA';
+        const unitOwner =
+          (body.unidad?.propietario_nombre ?? reqUserName).trim() || 'Productor AgroPass 360';
+
         await client.execute({
-          sql: `INSERT INTO unidades_produccion (
+          sql: `INSERT OR IGNORE INTO unidades_produccion (
             id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            nombre = excluded.nombre,
-            municipio = excluded.municipio,
-            propietario_nombre = excluded.propietario_nombre,
-            updated_at = excluded.updated_at`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
-            body.unidad.id,
-            body.unidad.nombre,
-            body.unidad.codigo_estado || 'VE-G',
-            body.unidad.municipio || '',
-            body.unidad.vocacion || 'MIXTA',
-            body.unidad.propietario_nombre || '',
-            body.unidad.created_at || nowIso,
-            body.unidad.updated_at || nowIso,
+            resolvedUnidadId,
+            unitName,
+            unitEstado,
+            unitMunicipio,
+            unitVocacion,
+            unitOwner,
+            body.unidad?.created_at || nowIso,
+            body.unidad?.updated_at || nowIso,
+          ],
+        });
+      }
+
+      // Asociar `unidad_id` al usuario si aún no la tenía
+      if (reqEmail && !userStoredUnidadId) {
+        try {
+          await client.execute({
+            sql: `UPDATE usuarios SET unidad_id = COALESCE(unidad_id, ?), updated_at = ? WHERE id = ?`,
+            args: [resolvedUnidadId, nowIso, resolvedUserId],
+          });
+        } catch {
+          // ignore optional update
+        }
+      }
+
+      // 3. Garantizar fila padre en `credenciales_dispositivo` (FK de eventos_trazabilidad)
+      const resolvedCredentialId = (
+        body.evento?.credential_id ??
+        resolvedUserId
+      ).trim();
+      if (resolvedCredentialId) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO credenciales_dispositivo (
+            credential_id, unidad_id, rol, titular_nombre, public_key_spki,
+            delegation_cert, expires_at, revoked, created_at
+          ) VALUES (?, ?, ?, ?, '', '', ?, 0, ?)`,
+          args: [
+            resolvedCredentialId,
+            dbRol === 'SUPER_ADMIN' ? null : resolvedUnidadId,
+            dbRol,
+            reqUserName,
+            expiresIso,
+            nowIso,
           ],
         });
       }
@@ -408,7 +558,7 @@ export default async function handler(
             updated_at = excluded.updated_at`,
           args: [
             a.id,
-            a.unidad_id,
+            resolvedUnidadId,
             a.especie,
             a.modalidad_registro || 'INDIVIDUAL',
             a.identificador_visual,
@@ -441,10 +591,10 @@ export default async function handler(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               ev.event_id,
-              ev.unidad_id,
-              ev.credential_id,
+              resolvedUnidadId,
+              resolvedCredentialId,
               ev.entidad_tipo,
-              ev.entidad_id,
+              a.id,
               ev.seq,
               ev.prev_hash,
               ev.event_hash,
@@ -464,6 +614,7 @@ export default async function handler(
           ok: true,
           persistedInTurso: true,
           id: a.id,
+          unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
         });
@@ -496,7 +647,7 @@ export default async function handler(
             updated_at = excluded.updated_at`,
           args: [
             l.id,
-            l.unidad_id,
+            resolvedUnidadId,
             l.codigo_lote,
             l.nfc_uid ?? null,
             l.rubro,
@@ -524,10 +675,10 @@ export default async function handler(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               ev.event_id,
-              ev.unidad_id,
-              ev.credential_id,
+              resolvedUnidadId,
+              resolvedCredentialId,
               ev.entidad_tipo,
-              ev.entidad_id,
+              l.id,
               ev.seq,
               ev.prev_hash,
               ev.event_hash,
@@ -547,6 +698,7 @@ export default async function handler(
           ok: true,
           persistedInTurso: true,
           id: l.id,
+          unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
         });
@@ -563,8 +715,8 @@ export default async function handler(
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             ev.event_id,
-            ev.unidad_id,
-            ev.credential_id,
+            resolvedUnidadId,
+            resolvedCredentialId,
             ev.entidad_tipo,
             ev.entidad_id,
             ev.seq,

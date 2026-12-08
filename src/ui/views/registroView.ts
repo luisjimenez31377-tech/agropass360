@@ -225,6 +225,7 @@ async function uploadEvidenceToR2Now(params: {
 
 async function persistPasaporteInTurso(payload: Record<string, unknown>): Promise<{
   id: string;
+  unidad_id: string;
   token_publico: string;
 }> {
   const res = await fetch('/api/pasaporte', {
@@ -235,6 +236,7 @@ async function persistPasaporteInTurso(payload: Record<string, unknown>): Promis
   const data = (await res.json()) as {
     ok?: boolean;
     id?: string;
+    unidad_id?: string;
     token_publico?: string;
     error?: string;
   };
@@ -245,6 +247,7 @@ async function persistPasaporteInTurso(payload: Record<string, unknown>): Promis
   }
   return {
     id: data.id,
+    unidad_id: data.unidad_id || appState.activeUnidadId,
     token_publico: data.token_publico || data.id,
   };
 }
@@ -957,6 +960,16 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       // Persistencia obligatoria 100% en Turso antes de emitir el QR público
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'ANIMAL',
+        usuario: session
+          ? {
+              id: session.credentialId,
+              email: session.email,
+              nombre: session.nombre,
+              rol: session.rol,
+              finca: session.finca,
+              ubicacion: session.ubicacion,
+            }
+          : undefined,
         unidad: unidadActual,
         animal: { ...animalRecord, publico_vitrina: 1 },
         evento: eventRecord,
@@ -965,7 +978,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       if (compressedPhoto) {
         await uploadEvidenceToR2Now({
           evidenciaId: generateUUIDv7(),
-          unidadId,
+          unidadId: tursoConfirmed.unidad_id,
           entidadTipo: 'ANIMAL',
           entidadId: tursoConfirmed.id,
           fotoSha256: compressedPhoto.foto_sha256,
@@ -1068,6 +1081,16 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       // Persistencia obligatoria 100% en Turso antes de emitir el QR público
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'LOTE',
+        usuario: session
+          ? {
+              id: session.credentialId,
+              email: session.email,
+              nombre: session.nombre,
+              rol: session.rol,
+              finca: session.finca,
+              ubicacion: session.ubicacion,
+            }
+          : undefined,
         unidad: unidadActual,
         lote: { ...loteRecord, publico_vitrina: 1 },
         evento: eventRecord,
@@ -1076,7 +1099,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       if (compressedPhoto) {
         await uploadEvidenceToR2Now({
           evidenciaId: generateUUIDv7(),
-          unidadId,
+          unidadId: tursoConfirmed.unidad_id,
           entidadTipo: 'LOTE',
           entidadId: tursoConfirmed.id,
           fotoSha256: compressedPhoto.foto_sha256,
@@ -1178,6 +1201,16 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       // Persistencia obligatoria 100% en Turso antes de emitir el QR
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'EVENTO',
+        usuario: session
+          ? {
+              id: session.credentialId,
+              email: session.email,
+              nombre: session.nombre,
+              rol: session.rol,
+              finca: session.finca,
+              ubicacion: session.ubicacion,
+            }
+          : undefined,
         evento: eventRecord,
         estado_sanitario_update: estadoUpdate,
         fecha_fin_retiro_update: retiroUpdate,
@@ -1186,7 +1219,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       if (compressedPhoto) {
         await uploadEvidenceToR2Now({
           evidenciaId: generateUUIDv7(),
-          unidadId,
+          unidadId: tursoConfirmed.unidad_id,
           entidadTipo,
           entidadId: tursoConfirmed.id,
           fotoSha256: compressedPhoto.foto_sha256,

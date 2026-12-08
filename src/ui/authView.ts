@@ -782,33 +782,22 @@ export async function mountAuthView(
     const handleStrictBiometricLogin = async (modality: BiometricModality): Promise<void> => {
       const identifier = (emailInputEl?.value ?? loginEmailDraft).trim().toLowerCase();
       loginEmailDraft = identifier;
+      const incognitoOrUnlinkedMsg =
+        'Inicia sesión primero con Google para vincular tu huella o Face ID en este dispositivo/ventana.';
 
       if (!identifier) {
-        feedbackKind = 'error';
-        feedbackMsg =
-          'Ingresa primero tu correo electrónico registrado para validar tu biometría.';
+        feedbackKind = 'info';
+        feedbackMsg = incognitoOrUnlinkedMsg;
         render();
         return;
       }
 
-      const accounts = loadLocalAccounts();
-      const userAccount = accounts.find((a) => a.email.toLowerCase() === identifier);
       const userBiometrics = await getBiometriasByEmail(identifier);
-
-      if (!userAccount && userBiometrics.length === 0) {
-        feedbackKind = 'error';
-        feedbackMsg =
-          'Usuario no registrado. Crea tu cuenta en línea primero antes de usar acceso biométrico.';
-        render();
-        return;
-      }
-
       const enrolledRecord = userBiometrics.find((b) => b.modality === modality);
-      const modalityLabel = modality === 'FINGERPRINT' ? 'Huella Dactilar' : 'Face ID';
 
       if (!enrolledRecord) {
-        feedbackKind = 'error';
-        feedbackMsg = `Este usuario aún no tiene configurada la verificación por ${modalityLabel}. Inicia sesión con contraseña y actívala en 'Configurar Biometría'.`;
+        feedbackKind = 'info';
+        feedbackMsg = incognitoOrUnlinkedMsg;
         render();
         return;
       }
