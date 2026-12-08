@@ -36,6 +36,7 @@ export type DeliveryMethod = 'RETIRO_EN_FINCA' | 'ENVIO_COORDINADO';
 export type TrackingStep =
   | 'SOLICITADA'
   | 'ACORDADA'
+  | 'PAGO_REPORTADO'
   | 'EN_CAMINO'
   | 'ENTREGADA'
   | 'CANCELADA';
@@ -50,7 +51,14 @@ interface OrderItemInput {
 }
 
 interface OrderPostBody {
-  action?: 'create_order' | 'update_order' | 'send_message' | 'send_passport_guide' | 'mark_guide_opened';
+  action?:
+    | 'create_order'
+    | 'update_order'
+    | 'send_message'
+    | 'send_passport_guide'
+    | 'mark_guide_opened'
+    | 'buyer_mark_paid'
+    | 'seller_release_passports';
   email?: string;
   actor_email?: string;
   usuario_id?: string;
@@ -190,9 +198,17 @@ async function ensureOrdersSchema(client: Client): Promise<void> {
     `ALTER TABLE animales ADD COLUMN price_usd REAL`,
     `ALTER TABLE animales ADD COLUMN price_unit TEXT`,
     `ALTER TABLE animales ADD COLUMN show_price_public INTEGER DEFAULT 0`,
+    `ALTER TABLE animales ADD COLUMN custody_status TEXT`,
+    `ALTER TABLE animales ADD COLUMN custody_order_id TEXT`,
+    `ALTER TABLE animales ADD COLUMN original_owner_id TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN price_usd REAL`,
     `ALTER TABLE lotes_cultivo ADD COLUMN price_unit TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN show_price_public INTEGER DEFAULT 0`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN custody_status TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN custody_order_id TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN original_owner_id TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_animales_custody ON animales(owner_id, custody_status)`,
+    `CREATE INDEX IF NOT EXISTS idx_lotes_custody ON lotes_cultivo(owner_id, custody_status)`,
     `ALTER TABLE commercial_orders ADD COLUMN buyer_email TEXT`,
     `ALTER TABLE commercial_orders ADD COLUMN seller_finca TEXT`,
     `ALTER TABLE commercial_orders ADD COLUMN seller_phone TEXT`,
@@ -329,6 +345,7 @@ function parseTrackingStep(raw: unknown): TrackingStep | null {
   if (
     val === 'SOLICITADA' ||
     val === 'ACORDADA' ||
+    val === 'PAGO_REPORTADO' ||
     val === 'EN_CAMINO' ||
     val === 'ENTREGADA' ||
     val === 'CANCELADA'
@@ -341,6 +358,7 @@ function parseTrackingStep(raw: unknown): TrackingStep | null {
 const STEP_LABELS: Record<TrackingStep, string> = {
   SOLICITADA: 'Solicitud Enviada',
   ACORDADA: 'Monto y Envío Acordados',
+  PAGO_REPORTADO: 'Pago Reportado por Comprador',
   EN_CAMINO: 'En Tránsito / Listo para Retiro',
   ENTREGADA: 'Entregada',
   CANCELADA: 'Cancelada',
@@ -398,6 +416,48 @@ export default async function handler(
     if (req.method === 'GET') {
       if (!actor.authenticated) {
         res.status(401).json({ ok: false, error: 'Inicia sesión para consultar tus órdenes.' });
+        return;
+      }
+
+      if (getQueryParam(req, 'custody') === '1') {
+        const [aCustRes, lCustRes] = await Promise.all([
+          client.execute({
+            sql: `SELECT a.id, a.unidad_id, a.especie, a.modalidad_registro, a.identificador_visual,
+                         a.nombre, a.raza, a.sexo, a.proposito, a.peso_actual_kg, a.estado_sanitario,
+                         a.ultimo_hash, a.seq_actual, a.token_publico, a.custody_status,
+                         a.custody_order_id, a.original_owner_id, a.updated_at,
+                         (SELECT e.url_r2 FROM evidencias_multimedia e
+                          WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
+                          ORDER BY e.created_at DESC LIMIT 1) AS foto_url
+                  FROM animales a
+                  WHERE a.owner_id = ? AND a.custody_status = 'ADQUIRIDO_CUSTODIA'
+                  ORDER BY a.updated_at DESC
+                  LIMIT 100`,
+            args: [actor.userId],
+          }),
+          client.execute({
+            sql: `SELECT l.id, l.unidad_id, l.codigo_lote, l.rubro, l.variedad, l.superficie_ha,
+                         l.fecha_siembra, l.fecha_cosecha_estimada, l.estado_lote,
+                         l.ultimo_hash, l.seq_actual, l.token_publico, l.custody_status,
+                         l.custody_order_id, l.original_owner_id, l.updated_at,
+                         (SELECT e.url_r2 FROM evidencias_multimedia e
+                          WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
+                          ORDER BY e.created_at DESC LIMIT 1) AS foto_url
+                  FROM lotes_cultivo l
+                  WHERE l.owner_id = ? AND l.custody_status = 'ADQUIRIDO_CUSTODIA'
+                  ORDER BY l.updated_at DESC
+                  LIMIT 100`,
+            args: [actor.userId],
+          }),
+        ]);
+
+        res.status(200).json({
+          ok: true,
+          custody: true,
+          read_only: true,
+          animales: aCustRes.rows,
+          lotes: lCustRes.rows,
+        });
         return;
       }
 
@@ -1080,6 +1140,224 @@ export default async function handler(
         args: [guideId, postActor.userId, postActor.email],
       });
       res.status(200).json({ ok: true, guide_id: guideId, status: 'OPENED' });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. BUYER_MARK_PAID — Comprador reporta pago directo P2P (`PAGO_REPORTADO`)
+    // ------------------------------------------------------------------------
+    if (action === 'buyer_mark_paid') {
+      const orderId = sanitizeText(body.order_id, 128);
+      if (!orderId) {
+        res.status(400).json({ ok: false, error: 'Falta `order_id`.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, order_code, buyer_id, buyer_name, seller_owner_id, seller_finca, tracking_step
+              FROM commercial_orders WHERE id = ? LIMIT 1`,
+        args: [orderId],
+      });
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+        return;
+      }
+      const ord = lookup.rows[0];
+      const isBuyer = String(ord.buyer_id) === postActor.userId;
+      if (!isBuyer && !postActor.isSuperAdmin) {
+        res.status(403).json({
+          ok: false,
+          code: 'BUYER_ONLY',
+          error: 'Solo el comprador titular de la orden puede reportar el pago.',
+        });
+        return;
+      }
+      const currentStep = String(ord.tracking_step ?? 'SOLICITADA');
+      if (currentStep === 'ENTREGADA' || currentStep === 'CANCELADA') {
+        res.status(409).json({
+          ok: false,
+          error: `La orden ${String(ord.order_code)} ya se encuentra en estado ${currentStep}.`,
+        });
+        return;
+      }
+
+      const extraNote = sanitizeOptionalText(body.message, 300);
+      const sysMsg = extraNote
+        ? `💳 ${postActor.nombre} reportó el pago directo (${extraNote}). Esperando confirmación y liberación de custodia por ${String(ord.seller_finca || 'la finca')}.`
+        : `💳 ${postActor.nombre} reportó el pago directo por esta orden. Esperando confirmación y liberación de custodia por ${String(ord.seller_finca || 'la finca')}.`;
+
+      const tx = await client.transaction('write');
+      try {
+        await tx.execute({
+          sql: `UPDATE commercial_orders
+                SET tracking_step = 'PAGO_REPORTADO', updated_at = ?
+                WHERE id = ?`,
+          args: [nowIso, orderId],
+        });
+        const msgId = `omsg-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
+        await tx.execute({
+          sql: `INSERT INTO order_messages (
+            id, order_id, sender_id, sender_name, sender_role, message, created_at
+          ) VALUES (?, ?, ?, ?, 'COMPRADOR', ?, ?)`,
+          args: [msgId, orderId, postActor.userId, postActor.nombre, sysMsg, nowIso],
+        });
+        await tx.commit();
+      } catch (txErr) {
+        await tx.rollback();
+        throw txErr;
+      }
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/ordenes',
+        method: 'POST',
+        actor_email: postActor.email,
+        status_code: 200,
+        latency_ms: Math.round(performance.now() - tStart),
+        event_type: 'ORDER_BUYER_MARK_PAID',
+        severity: 'INFO',
+        detail: `Orden ${String(ord.order_code)} marcada PAGO_REPORTADO por ${postActor.email}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        order_id: orderId,
+        tracking_step: 'PAGO_REPORTADO',
+      });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. SELLER_RELEASE_PASSPORTS — Productor confirma pago y transfiere custodia
+    // ------------------------------------------------------------------------
+    if (action === 'seller_release_passports') {
+      const orderId = sanitizeText(body.order_id, 128);
+      if (!orderId) {
+        res.status(400).json({ ok: false, error: 'Falta `order_id`.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, order_code, buyer_id, buyer_name, seller_owner_id, seller_finca,
+                     items_json, tracking_step
+              FROM commercial_orders WHERE id = ? LIMIT 1`,
+        args: [orderId],
+      });
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+        return;
+      }
+      const ord = lookup.rows[0];
+      const isSeller = String(ord.seller_owner_id) === postActor.farmOwnerId;
+      if (!isSeller && !postActor.isSuperAdmin) {
+        res.status(403).json({
+          ok: false,
+          code: 'SELLER_ONLY',
+          error: 'Solo la finca o empresa vendedora puede liberar la titularidad de los pasaportes.',
+        });
+        return;
+      }
+
+      const currentStep = String(ord.tracking_step ?? 'SOLICITADA');
+      if (currentStep === 'CANCELADA') {
+        res.status(409).json({ ok: false, error: 'No se puede liberar una orden cancelada.' });
+        return;
+      }
+      if (currentStep === 'ENTREGADA') {
+        res.status(409).json({ ok: false, error: 'La titularidad de esta orden ya fue liberada.' });
+        return;
+      }
+
+      let orderItems: Array<{ tipo?: string; id?: string; title?: string }> = [];
+      try {
+        const parsed = JSON.parse(String(ord.items_json ?? '[]'));
+        if (Array.isArray(parsed)) orderItems = parsed;
+      } catch {
+        orderItems = [];
+      }
+
+      const buyerId = String(ord.buyer_id);
+      const sellerOwnerId = String(ord.seller_owner_id);
+      const transferredIds: string[] = [];
+
+      const tx = await client.transaction('write');
+      try {
+        for (const it of orderItems) {
+          const passportId = sanitizeText(it.id, 140);
+          if (!passportId) continue;
+          const tipo = String(it.tipo ?? 'ANIMAL').trim().toUpperCase();
+          if (tipo === 'LOTE') {
+            const upd = await tx.execute({
+              sql: `UPDATE lotes_cultivo
+                    SET original_owner_id = COALESCE(original_owner_id, owner_id),
+                        owner_id = ?,
+                        show_price_public = 0,
+                        publico_vitrina = 0,
+                        custody_status = 'ADQUIRIDO_CUSTODIA',
+                        custody_order_id = ?,
+                        updated_at = ?
+                    WHERE (id = ? OR token_publico = ?)
+                      AND (owner_id = ? OR owner_id IS NULL)`,
+              args: [buyerId, orderId, nowIso, passportId, passportId, sellerOwnerId],
+            });
+            if (upd.rowsAffected > 0) transferredIds.push(passportId);
+          } else {
+            const upd = await tx.execute({
+              sql: `UPDATE animales
+                    SET original_owner_id = COALESCE(original_owner_id, owner_id),
+                        owner_id = ?,
+                        show_price_public = 0,
+                        publico_vitrina = 0,
+                        custody_status = 'ADQUIRIDO_CUSTODIA',
+                        custody_order_id = ?,
+                        updated_at = ?
+                    WHERE (id = ? OR token_publico = ?)
+                      AND (owner_id = ? OR owner_id IS NULL)`,
+              args: [buyerId, orderId, nowIso, passportId, passportId, sellerOwnerId],
+            });
+            if (upd.rowsAffected > 0) transferredIds.push(passportId);
+          }
+        }
+
+        await tx.execute({
+          sql: `UPDATE commercial_orders
+                SET tracking_step = 'ENTREGADA', updated_at = ?
+                WHERE id = ?`,
+          args: [nowIso, orderId],
+        });
+
+        const releaseMsg = `🔓 ${postActor.nombre} confirmó el pago y liberó la custodia de ${transferredIds.length} pasaporte(s) a ${String(ord.buyer_name)}. Retirados automáticamente de la vitrina pública.`;
+        const msgId = `omsg-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
+        await tx.execute({
+          sql: `INSERT INTO order_messages (
+            id, order_id, sender_id, sender_name, sender_role, message, created_at
+          ) VALUES (?, ?, ?, ?, 'VENDEDOR', ?, ?)`,
+          args: [msgId, orderId, postActor.userId, postActor.nombre, releaseMsg, nowIso],
+        });
+
+        await tx.commit();
+      } catch (txErr) {
+        await tx.rollback();
+        throw txErr;
+      }
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/ordenes',
+        method: 'POST',
+        actor_email: postActor.email,
+        status_code: 200,
+        latency_ms: Math.round(performance.now() - tStart),
+        event_type: 'ORDER_SELLER_RELEASE_PASSPORTS',
+        severity: 'SUCCESS',
+        detail: `Orden ${String(ord.order_code)} liberada por ${postActor.email}: ${transferredIds.length} pasaporte(s) transferidos a ${buyerId}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        order_id: orderId,
+        tracking_step: 'ENTREGADA',
+        transferred_count: transferredIds.length,
+        transferred_ids: transferredIds,
+      });
       return;
     }
 
