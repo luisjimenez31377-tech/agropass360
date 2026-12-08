@@ -1,5 +1,5 @@
 import { createClient, type Client } from '@libsql/client';
-import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { logApiAuditEvent } from '../lib/pqc.js';
 import {
@@ -41,6 +41,8 @@ interface PasswordActionBody {
   action?:
     | 'register'
     | 'login'
+    | 'verify_email'
+    | 'resend_verification'
     | 'set_password'
     | 'request_otp'
     | 'verify_otp'
@@ -62,13 +64,32 @@ interface PasswordActionBody {
   password?: string;
   new_password?: string;
   confirm_password?: string;
+  code?: string;
+  token?: string;
   otp?: string;
   otp_code?: string;
   reset_token?: string;
 }
 
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutos exactos
+const VERIFY_TTL_MS = 20 * 60 * 1000; // 20 minutos exactos
 const MIN_PASSWORD_LEN = 8;
+
+function hashSha256(plain: string): string {
+  return createHash('sha256').update(plain, 'utf8').digest('hex');
+}
+
+function verifySha256(plain: string, expectedHex: string | null | undefined): boolean {
+  if (!expectedHex || typeof expectedHex !== 'string') return false;
+  try {
+    const actualBuf = Buffer.from(hashSha256(plain), 'hex');
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (actualBuf.length !== expectedBuf.length) return false;
+    return timingSafeEqual(actualBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
 
 function cleanEnv(raw: string | undefined): string {
   return (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
@@ -164,6 +185,9 @@ async function ensurePasswordSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
     `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
     `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN email_verified INTEGER DEFAULT 0`,
+    `ALTER TABLE usuarios ADD COLUMN verify_code_hash TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN verify_expires_at INTEGER`,
   ];
   for (const sql of alterStmts) {
     await safeAlter(client, sql);
@@ -239,18 +263,44 @@ function buildOtpEmailHtml(nombre: string, otpCode: string): string {
   `;
 }
 
-async function sendOtpEmail(params: {
+function buildVerifyEmailHtml(nombre: string, verifyCode: string): string {
+  return `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; background: #f7f8f5; padding: 24px; border-radius: 16px;">
+      <div style="background: #1b4332; color: #ffffff; padding: 20px 24px; border-radius: 12px 12px 0 0; text-align: center;">
+        <h1 style="margin: 0; font-size: 20px; letter-spacing: 0.3px;">AgroPass 360</h1>
+        <p style="margin: 4px 0 0; font-size: 12px; color: #d8f3dc;">Confirmación de Cuenta</p>
+      </div>
+      <div style="background: #ffffff; padding: 24px; border-radius: 0 0 12px 12px; border: 1px solid #e2e8e2;">
+        <p style="margin: 0 0 12px; font-size: 14px; color: #1f2421;">Hola <strong>${nombre}</strong>,</p>
+        <p style="margin: 0 0 16px; font-size: 13px; color: #4b5850; line-height: 1.5;">
+          Gracias por registrarte en <strong>AgroPass 360</strong>. Ingresa el siguiente código de 6 dígitos para confirmar tu correo electrónico y activar tu acceso:
+        </p>
+        <div style="text-align: center; margin: 20px 0;">
+          <span style="display: inline-block; font-family: monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #1b4332; background: #e9f2ec; padding: 14px 24px; border-radius: 12px; border: 2px solid #d4af37;">
+            ${verifyCode}
+          </span>
+        </div>
+        <p style="margin: 0 0 8px; font-size: 12px; color: #9c4f32; font-weight: 600; text-align: center;">
+          ⏱️ Este código vence en 20 minutos.
+        </p>
+        <p style="margin: 16px 0 0; font-size: 11px; color: #6b7280; text-align: center;">
+          Si no creaste esta cuenta en AgroPass 360, puedes ignorar este correo de forma segura.
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+async function sendAgroPassEmail(params: {
   toEmail: string;
-  nombre: string;
-  otpCode: string;
+  subject: string;
+  html: string;
 }): Promise<{ delivered: boolean; provider: 'RESEND' | 'SMTP' | 'UNCONFIGURED'; warning?: string }> {
   const resendKey = cleanEnv(process.env.RESEND_API_KEY);
   const smtpHost = cleanEnv(process.env.SMTP_HOST) || 'smtp.gmail.com';
   const smtpPort = Number.parseInt(cleanEnv(process.env.SMTP_PORT) || '465', 10) || 465;
   const smtpUser = cleanEnv(process.env.SMTP_USER);
   const smtpPass = cleanEnv(process.env.SMTP_PASS).replace(/\s+/g, '');
-  const html = buildOtpEmailHtml(params.nombre, params.otpCode);
-  const subject = `Tu código de recuperación AgroPass 360: ${params.otpCode}`;
 
   if (resendKey) {
     const fromAddr = smtpUser ? `AgroPass 360 <${smtpUser}>` : 'AgroPass 360 <onboarding@resend.dev>';
@@ -263,8 +313,8 @@ async function sendOtpEmail(params: {
       body: JSON.stringify({
         from: fromAddr,
         to: [params.toEmail],
-        subject,
-        html,
+        subject: params.subject,
+        html: params.html,
       }),
     });
     if (!res.ok) {
@@ -287,8 +337,8 @@ async function sendOtpEmail(params: {
     await transporter.sendMail({
       from: `"AgroPass 360" <${smtpUser}>`,
       to: params.toEmail,
-      subject,
-      html,
+      subject: params.subject,
+      html: params.html,
     });
     return { delivered: true, provider: 'SMTP' };
   }
@@ -298,6 +348,18 @@ async function sendOtpEmail(params: {
     provider: 'UNCONFIGURED',
     warning: 'Faltan variables SMTP_USER o SMTP_PASS en el servidor para enviar el correo.',
   };
+}
+
+async function sendOtpEmail(params: {
+  toEmail: string;
+  nombre: string;
+  otpCode: string;
+}): Promise<{ delivered: boolean; provider: 'RESEND' | 'SMTP' | 'UNCONFIGURED'; warning?: string }> {
+  return sendAgroPassEmail({
+    toEmail: params.toEmail,
+    subject: `Tu código de recuperación AgroPass 360: ${params.otpCode}`,
+    html: buildOtpEmailHtml(params.nombre, params.otpCode),
+  });
 }
 
 export default async function handler(
@@ -445,14 +507,24 @@ export default async function handler(
           ? 'Director / Comprador B2B'
           : 'Productor / Propietario';
       const finalDbRol = isComprador ? 'INSPECTOR' : dbRol;
+      const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+      const isSuperAdminReg =
+        String(body.rol ?? '').trim().toUpperCase() === 'SUPER_ADMIN' ||
+        email === 'luisjimenez31377@gmail.com' ||
+        (Boolean(envAdmin) && email === envAdmin);
+      const verifyCode = String(randomInt(100000, 1000000));
+      const verifyCodeHash = isSuperAdminReg ? null : hashSha256(verifyCode);
+      const verifyExpiresAt = isSuperAdminReg ? null : Date.now() + VERIFY_TTL_MS;
+      const emailVerifiedVal = isSuperAdminReg ? 1 : 0;
 
       await client.execute({
         sql: `INSERT INTO usuarios (
           id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
           empresa_slug, rol_unidad, unidad_id, password_hash,
           entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+          email_verified, verify_code_hash, verify_expires_at,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           newUserId,
           email,
@@ -471,6 +543,9 @@ export default async function handler(
           isComprador ? null : codigoSanitario,
           isComprador ? null : rif,
           isComprador ? null : sectorIndustrial,
+          emailVerifiedVal,
+          verifyCodeHash,
+          verifyExpiresAt,
           nowIso,
           nowIso,
         ],
@@ -493,6 +568,31 @@ export default async function handler(
         severity: 'SUCCESS',
         detail: `Alta ${parsedEntity} (${planTier}) registrada en Turso para ${email}.`,
       });
+
+      if (!isSuperAdminReg) {
+        let mailWarning: string | undefined;
+        try {
+          const mailRes = await sendAgroPassEmail({
+            toEmail: email,
+            subject: 'Confirma tu cuenta en AgroPass 360',
+            html: buildVerifyEmailHtml(nombre, verifyCode),
+          });
+          if (!mailRes.delivered) {
+            mailWarning = mailRes.warning;
+          }
+        } catch (mailErr) {
+          mailWarning = mailErr instanceof Error ? mailErr.message : String(mailErr);
+          console.warn(`[AgroPass360 VerifyEmail] Error enviando correo a ${email}: ${mailWarning}`);
+        }
+
+        res.status(201).json({
+          ok: true,
+          requiresVerification: true,
+          email,
+          warning: mailWarning,
+        });
+        return;
+      }
 
       res.status(201).json({
         ok: true,
@@ -519,6 +619,152 @@ export default async function handler(
     }
 
     // ========================================================================
+    // 0.5 VERIFY_EMAIL & RESEND_VERIFICATION
+    // ========================================================================
+    if (action === 'verify_email') {
+      const submittedCode = String(
+        body.code || body.otp || body.otp_code || body.token || '',
+      )
+        .replace(/\D/g, '')
+        .slice(0, 6);
+
+      if (!email || submittedCode.length !== 6) {
+        res.status(400).json({
+          ok: false,
+          error: 'Ingresa tu correo y el código de confirmación de 6 dígitos.',
+        });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
+                     sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
+                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+                     farm_owner_id, team_role, email_verified, verify_code_hash, verify_expires_at
+              FROM usuarios
+              WHERE LOWER(email) = LOWER(?)
+              LIMIT 1`,
+        args: [email],
+      });
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Cuenta no encontrada en AgroPass 360.' });
+        return;
+      }
+
+      const row = lookup.rows[0] as Record<string, unknown>;
+      if (Number(row.email_verified ?? 0) === 1) {
+        res.status(200).json({
+          ok: true,
+          alreadyVerified: true,
+          user: mapUserRowToPayload(row),
+        });
+        return;
+      }
+
+      const storedHash = row.verify_code_hash ? String(row.verify_code_hash) : '';
+      const expiresAt = Number(row.verify_expires_at ?? 0);
+      if (!storedHash || !expiresAt || Date.now() > expiresAt) {
+        res.status(400).json({
+          ok: false,
+          error: 'El código de confirmación expiró. Solicita un reenvío de código.',
+        });
+        return;
+      }
+
+      if (!verifySha256(submittedCode, storedHash)) {
+        res.status(401).json({
+          ok: false,
+          error: 'Código de confirmación incorrecto.',
+        });
+        return;
+      }
+
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET email_verified = 1, verify_code_hash = NULL, verify_expires_at = NULL, updated_at = ?
+              WHERE id = ?`,
+        args: [new Date().toISOString(), String(row.id)],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'EMAIL_VERIFIED',
+        severity: 'SUCCESS',
+        detail: `Correo electrónico verificado correctamente (${email}).`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        verified: true,
+        user: mapUserRowToPayload({ ...row, email_verified: 1 }),
+      });
+      return;
+    }
+
+    if (action === 'resend_verification') {
+      if (!email) {
+        res.status(400).json({ ok: false, error: 'Ingresa tu correo electrónico.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre, email_verified FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+        args: [email],
+      });
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'No existe una cuenta registrada con ese correo.' });
+        return;
+      }
+
+      const row = lookup.rows[0] as Record<string, unknown>;
+      if (Number(row.email_verified ?? 0) === 1) {
+        res.status(200).json({
+          ok: true,
+          alreadyVerified: true,
+          message: 'Tu correo ya se encuentra confirmado. Puedes iniciar sesión.',
+        });
+        return;
+      }
+
+      const newCode = String(randomInt(100000, 1000000));
+      const newHash = hashSha256(newCode);
+      const newExpires = Date.now() + VERIFY_TTL_MS;
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET verify_code_hash = ?, verify_expires_at = ?, updated_at = ?
+              WHERE id = ?`,
+        args: [newHash, newExpires, new Date().toISOString(), String(row.id)],
+      });
+
+      const mailRes = await sendAgroPassEmail({
+        toEmail: email,
+        subject: 'Confirma tu cuenta en AgroPass 360',
+        html: buildVerifyEmailHtml(String(row.nombre ?? email.split('@')[0]), newCode),
+      });
+
+      if (!mailRes.delivered) {
+        res.status(503).json({
+          ok: false,
+          error: mailRes.warning || 'No se pudo enviar el correo de confirmación.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        sent: true,
+        email,
+        message: `Código de confirmación reenviado a ${email} (válido por 20 minutos).`,
+      });
+      return;
+    }
+
+    // ========================================================================
     // 1. LOGIN CLÁSICO CON CORREO Y CONTRASEÑA (contra password_hash en Turso)
     // ========================================================================
     if (action === 'login') {
@@ -533,7 +779,7 @@ export default async function handler(
                      sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
                      rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
                      entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
-                     farm_owner_id, team_role, password_hash
+                     farm_owner_id, team_role, password_hash, email_verified
               FROM usuarios
               WHERE LOWER(email) = LOWER(?)
               LIMIT 1`,
@@ -599,6 +845,17 @@ export default async function handler(
       }
 
       const userPayload = mapUserRowToPayload(row);
+      const isSuperAdminUser = String(userPayload.rol ?? '') === 'SUPER_ADMIN';
+      if (!isSuperAdminUser && Number(row.email_verified ?? 0) === 0) {
+        res.status(403).json({
+          ok: false,
+          error: 'EMAIL_NOT_VERIFIED',
+          message: 'Debes confirmar tu correo electrónico antes de ingresar.',
+          email,
+        });
+        return;
+      }
+
       await recordAccessLog(client, req, {
         userId: String(row.id ?? ''),
         email,

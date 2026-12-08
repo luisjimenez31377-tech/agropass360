@@ -304,6 +304,8 @@ export async function mountAuthView(
   let recoveryEmail = '';
   let recoveryResetToken = '';
   let otpVerifying = false;
+  let verifyEmailPending = '';
+  let verifyEmailBusy = false;
   let showGoogleOfficialButton = false;
   let pendingOnboarding: PendingGoogleOnboarding | null = null;
   let feedbackMsg = '';
@@ -326,6 +328,63 @@ export async function mountAuthView(
     window.removeEventListener('offline', onNetworkChange);
     saveActiveSession(session);
     onAuthenticated(session);
+  };
+
+  const completeVerifiedApiUser = (u: {
+    id: string;
+    email: string;
+    name: string;
+    rol: DemoRoleProfile;
+    finca?: string | null;
+    ubicacion?: string | null;
+    telefono?: string | null;
+    correo_contacto?: string | null;
+    sitio_web?: string | null;
+    descripcion_empresa?: string | null;
+    empresa_slug?: string | null;
+    logo_empresa_url?: string | null;
+    rol_unidad?: string | null;
+    unidad_id?: string | null;
+    farm_owner_id?: string | null;
+    team_role?: 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL' | null;
+    entity_type?: EntityType | null;
+    plan_tier?: PlanTier | null;
+    codigo_sanitario?: string | null;
+    rif?: string | null;
+    sector_industrial?: string | null;
+    latitud?: number | null;
+    longitud?: number | null;
+    ubicacion_publica?: number;
+  }): void => {
+    const resolvedEntity: EntityType = normalizeClientEntityType(u.entity_type);
+    completeSignIn({
+      email: u.email,
+      nombre: u.name,
+      rol: u.rol,
+      credentialId: u.id,
+      unidadId: u.unidad_id || appState.activeUnidadId,
+      farmOwnerId: u.farm_owner_id ?? null,
+      teamRole: u.team_role ?? null,
+      entityType: resolvedEntity,
+      planTier: u.plan_tier || getDefaultPlanForEntity(resolvedEntity),
+      codigoSanitario: u.codigo_sanitario || undefined,
+      rif: u.rif || undefined,
+      sectorIndustrial: u.sector_industrial || undefined,
+      finca: u.finca || undefined,
+      ubicacion: u.ubicacion || undefined,
+      telefono: u.telefono || undefined,
+      correoContacto: u.correo_contacto || undefined,
+      sitioWeb: u.sitio_web || undefined,
+      descripcionEmpresa: u.descripcion_empresa || undefined,
+      empresaSlug: u.empresa_slug || undefined,
+      logoEmpresaUrl: u.logo_empresa_url || undefined,
+      rolUnidad: u.rol_unidad || undefined,
+      latitud: u.latitud ?? null,
+      longitud: u.longitud ?? null,
+      ubicacionPublica: Number(u.ubicacion_publica ?? 0) === 1,
+      provider: 'LOCAL',
+      authenticatedAt: new Date().toISOString(),
+    });
   };
 
   const renderEntitySelectorCardsHtml = (params: {
@@ -891,7 +950,65 @@ export async function mountAuthView(
               }
 
               ${
-                recoveryStep > 0
+                verifyEmailPending
+                  ? `
+                <!-- Verificación Obligatoria de Correo Electrónico -->
+                <div class="space-y-4 view-enter">
+                  <div class="rounded-2xl p-4 bg-[#E9F2EC] border border-[#B7E4C7] text-center space-y-1">
+                    <p class="text-sm font-bold text-[#143022]">✉️ Confirma tu Correo Electrónico</p>
+                    <p class="text-xs text-[#3C4B42]">
+                      Ingresa el código de 6 dígitos enviado a <strong>${escapeHtml(verifyEmailPending)}</strong>.
+                    </p>
+                  </div>
+
+                  <form id="form-verify-email" class="space-y-3.5">
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5 text-center">
+                        Código de confirmación (6 dígitos)
+                      </label>
+                      <input
+                        id="verify-email-code-input"
+                        name="verify_code"
+                        type="text"
+                        inputmode="numeric"
+                        maxlength="6"
+                        required
+                        autocomplete="one-time-code"
+                        ${verifyEmailBusy ? 'disabled' : ''}
+                        class="w-full h-14 rounded-2xl border-2 border-[#1B4332]/35 bg-white/95 px-4 text-center font-mono text-2xl font-bold tracking-[0.45em] text-[#143022] focus:outline-none focus:border-[#d4af37] focus:ring-2 focus:ring-[#1B4332]/25 transition"
+                        placeholder="000000"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      ${verifyEmailBusy ? 'disabled' : ''}
+                      class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold shadow-md transition-all active:scale-[0.98] cursor-pointer"
+                    >
+                      <span>${verifyEmailBusy ? 'Confirmando cuenta…' : '✅ Confirmar Cuenta'}</span>
+                    </button>
+                  </form>
+
+                  <div class="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      id="btn-resend-verify-email"
+                      ${verifyEmailBusy ? 'disabled' : ''}
+                      class="text-xs font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                    >
+                      📧 Reenviar código al correo
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-cancel-verify-email"
+                      class="text-xs font-medium text-[#556159] hover:text-[#143022] underline cursor-pointer"
+                    >
+                      ← Volver a Iniciar Sesión
+                    </button>
+                  </div>
+                </div>
+              `
+                  : recoveryStep > 0
                   ? `
                 <!-- Flujo de Recuperación de Contraseña en Pantallas Independientes -->
                 <div class="space-y-4 view-enter">
@@ -1568,6 +1685,96 @@ export async function mountAuthView(
       });
     });
 
+    root.querySelector('#btn-cancel-verify-email')?.addEventListener('click', () => {
+      verifyEmailPending = '';
+      verifyEmailBusy = false;
+      activeTab = 'login';
+      feedbackMsg = '';
+      render();
+    });
+
+    root.querySelector('#btn-resend-verify-email')?.addEventListener('click', async () => {
+      if (!verifyEmailPending || verifyEmailBusy) return;
+      verifyEmailBusy = true;
+      feedbackMsg = '';
+      render();
+      try {
+        const res = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'resend_verification',
+            email: verifyEmailPending,
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'No se pudo reenviar el código.');
+        }
+        feedbackKind = 'success';
+        feedbackMsg = data.message || `Nuevo código enviado a ${verifyEmailPending}.`;
+      } catch (err) {
+        feedbackKind = 'error';
+        feedbackMsg = err instanceof Error ? err.message : 'Error reenviando el código.';
+      } finally {
+        verifyEmailBusy = false;
+        render();
+      }
+    });
+
+    root.querySelector<HTMLFormElement>('#form-verify-email')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!verifyEmailPending || verifyEmailBusy) return;
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      const code = String(fd.get('verify_code') || '').replace(/\D/g, '').slice(0, 6);
+      if (code.length !== 6) {
+        feedbackKind = 'error';
+        feedbackMsg = 'Ingresa los 6 dígitos del código recibido en tu correo.';
+        render();
+        return;
+      }
+
+      verifyEmailBusy = true;
+      feedbackMsg = '';
+      render();
+      try {
+        const res = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify_email',
+            email: verifyEmailPending,
+            code,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          user?: Parameters<typeof completeVerifiedApiUser>[0];
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Código incorrecto o expirado.');
+        }
+        if (data.user) {
+          verifyEmailPending = '';
+          verifyEmailBusy = false;
+          completeVerifiedApiUser(data.user);
+          return;
+        }
+        loginEmailDraft = verifyEmailPending;
+        verifyEmailPending = '';
+        activeTab = 'login';
+        feedbackKind = 'success';
+        feedbackMsg = '✅ Cuenta confirmada correctamente. Ya puedes iniciar sesión.';
+      } catch (err) {
+        feedbackKind = 'error';
+        feedbackMsg = err instanceof Error ? err.message : 'Error verificando la cuenta.';
+      } finally {
+        verifyEmailBusy = false;
+        render();
+      }
+    });
+
     // Abrir flujo "¿Has olvidado tu contraseña?"
     root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
       recoveryStep = 1;
@@ -1816,64 +2023,22 @@ export async function mountAuthView(
           const apiData = (await apiRes.json()) as {
             ok?: boolean;
             error?: string;
-            user?: {
-              id: string;
-              email: string;
-              name: string;
-              rol: DemoRoleProfile;
-              finca?: string | null;
-              ubicacion?: string | null;
-              telefono?: string | null;
-              correo_contacto?: string | null;
-              sitio_web?: string | null;
-              descripcion_empresa?: string | null;
-              empresa_slug?: string | null;
-              logo_empresa_url?: string | null;
-              rol_unidad?: string | null;
-              unidad_id?: string | null;
-              farm_owner_id?: string | null;
-              team_role?: 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL' | null;
-              entity_type?: EntityType | null;
-              plan_tier?: PlanTier | null;
-              codigo_sanitario?: string | null;
-              rif?: string | null;
-              sector_industrial?: string | null;
-              latitud?: number | null;
-              longitud?: number | null;
-              ubicacion_publica?: number;
-            };
+            message?: string;
+            email?: string;
+            user?: Parameters<typeof completeVerifiedApiUser>[0];
           };
+          if (apiRes.status === 403 && apiData.error === 'EMAIL_NOT_VERIFIED') {
+            busy = false;
+            verifyEmailPending = apiData.email || email;
+            loginEmailDraft = verifyEmailPending;
+            feedbackKind = 'info';
+            feedbackMsg =
+              apiData.message || 'Debes confirmar tu correo electrónico antes de ingresar.';
+            render();
+            return;
+          }
           if (apiRes.ok && apiData.ok && apiData.user) {
-            const u = apiData.user;
-            const resolvedEntity: EntityType = normalizeClientEntityType(u.entity_type);
-            completeSignIn({
-              email: u.email,
-              nombre: u.name,
-              rol: u.rol,
-              credentialId: u.id,
-              unidadId: u.unidad_id || appState.activeUnidadId,
-              farmOwnerId: u.farm_owner_id ?? null,
-              teamRole: u.team_role ?? null,
-              entityType: resolvedEntity,
-              planTier: u.plan_tier || getDefaultPlanForEntity(resolvedEntity),
-              codigoSanitario: u.codigo_sanitario || undefined,
-              rif: u.rif || undefined,
-              sectorIndustrial: u.sector_industrial || undefined,
-              finca: u.finca || undefined,
-              ubicacion: u.ubicacion || undefined,
-              telefono: u.telefono || undefined,
-              correoContacto: u.correo_contacto || undefined,
-              sitioWeb: u.sitio_web || undefined,
-              descripcionEmpresa: u.descripcion_empresa || undefined,
-              empresaSlug: u.empresa_slug || undefined,
-              logoEmpresaUrl: u.logo_empresa_url || undefined,
-              rolUnidad: u.rol_unidad || undefined,
-              latitud: u.latitud ?? null,
-              longitud: u.longitud ?? null,
-              ubicacionPublica: Number(u.ubicacion_publica ?? 0) === 1,
-              provider: 'LOCAL',
-              authenticatedAt: new Date().toISOString(),
-            });
+            completeVerifiedApiUser(apiData.user);
             return;
           }
           // Si Turso respondió error explícito y no existe en cuentas locales, mostrar ese error
@@ -2089,6 +2254,9 @@ export async function mountAuthView(
         });
         const regPayload = (await regRes.json()) as {
           ok?: boolean;
+          requiresVerification?: boolean;
+          email?: string;
+          warning?: string;
           error?: string;
           user?: {
             id: string;
@@ -2108,6 +2276,18 @@ export async function mountAuthView(
             sector_industrial?: string | null;
           };
         };
+
+        if (regRes.ok && regPayload.ok && regPayload.requiresVerification) {
+          busy = false;
+          verifyEmailPending = regPayload.email || email;
+          loginEmailDraft = verifyEmailPending;
+          feedbackKind = regPayload.warning ? 'info' : 'success';
+          feedbackMsg = regPayload.warning
+            ? `Cuenta creada, pero hubo un aviso al enviar el correo: ${regPayload.warning}`
+            : `Te enviamos un código de 6 dígitos a ${verifyEmailPending}.`;
+          render();
+          return;
+        }
 
         if (!regRes.ok || !regPayload.ok || !regPayload.user) {
           throw new Error(regPayload.error || 'No se pudo completar el registro en Turso.');
@@ -2737,4 +2917,63 @@ export async function mountAuthView(
   };
 
   render();
+
+  try {
+    const searchParams = new URLSearchParams(window.location.search);
+    const verifyTokenParam = (searchParams.get('verify_token') || '').trim();
+    const verifyEmailParam = (searchParams.get('email') || searchParams.get('verify_email') || '')
+      .trim()
+      .toLowerCase();
+    if (verifyTokenParam) {
+      if (verifyEmailParam) {
+        verifyEmailPending = verifyEmailParam;
+        verifyEmailBusy = true;
+        feedbackKind = 'info';
+        feedbackMsg = 'Validando enlace de confirmación...';
+        render();
+        void fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify_email',
+            email: verifyEmailParam,
+            token: verifyTokenParam,
+            code: verifyTokenParam,
+          }),
+        })
+          .then((r) => r.json())
+          .then((data: { ok?: boolean; error?: string; user?: Parameters<typeof completeVerifiedApiUser>[0] }) => {
+            window.history.replaceState({}, '', window.location.pathname);
+            verifyEmailBusy = false;
+            if (data?.ok) {
+              verifyEmailPending = '';
+              loginEmailDraft = verifyEmailParam;
+              activeTab = 'login';
+              feedbackKind = 'success';
+              feedbackMsg = '✅ Cuenta confirmada correctamente. Lista para ingresar.';
+              if (data.user) {
+                completeVerifiedApiUser(data.user);
+                return;
+              }
+            } else {
+              feedbackKind = 'error';
+              feedbackMsg = data?.error || 'El enlace de confirmación es inválido o expiró.';
+            }
+            render();
+          })
+          .catch(() => {
+            verifyEmailBusy = false;
+            feedbackKind = 'error';
+            feedbackMsg = 'No se pudo validar el enlace de confirmación.';
+            render();
+          });
+      } else {
+        feedbackKind = 'info';
+        feedbackMsg = `Ingresa tu correo en Iniciar Sesión para completar la confirmación con el código ${verifyTokenParam}.`;
+        render();
+      }
+    }
+  } catch {
+    // ignore URL param errors
+  }
 }
