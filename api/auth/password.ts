@@ -8,6 +8,7 @@ import {
   normalizeEntityType,
   normalizePlanTierForEntity,
   parseEntityTypeStrict,
+  recordAccessLog,
   sanitizeEmail,
   sanitizeOptionalText,
   sanitizeText,
@@ -372,14 +373,18 @@ export default async function handler(
       if (!parsedEntity) {
         res.status(400).json({
           ok: false,
-          error: 'Debes seleccionar un perfil de entidad válido (`FINCA` o `AGROINDUSTRIA`).',
+          error:
+            'Debes seleccionar un perfil de entidad válido (`FINCA`, `AGROINDUSTRIA` o `COMPRADOR`).',
         });
         return;
       }
-      if (!email || !nombre || !finca) {
+      const isComprador = parsedEntity === 'COMPRADOR';
+      if (!email || !nombre || (!isComprador && !finca)) {
         res.status(400).json({
           ok: false,
-          error: 'Completa nombre, correo y nombre de la finca o razón social.',
+          error: isComprador
+            ? 'Completa tu nombre y correo electrónico.'
+            : 'Completa nombre, correo y nombre de la finca o razón social.',
         });
         return;
       }
@@ -403,6 +408,12 @@ export default async function handler(
         args: [email],
       });
       if (existing.rows.length > 0) {
+        await recordAccessLog(client, req, {
+          userId: String(existing.rows[0].id ?? ''),
+          email,
+          entityType: parsedEntity,
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(409).json({
           ok: false,
           error: 'Este correo ya está registrado. Inicia sesión o recupera tu contraseña.',
@@ -413,19 +424,23 @@ export default async function handler(
       const planTier = normalizePlanTierForEntity(body.plan_tier, parsedEntity);
       const nowIso = new Date().toISOString();
       const newUserId = usuarioId || `user-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
-      const baseSlug = finca
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 42) || 'agropass';
-      const empresaSlug = `${baseSlug}-${randomBytes(2).toString('hex')}`;
+      const baseSlug = !isComprador
+        ? finca
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 42) || 'agropass'
+        : null;
+      const empresaSlug = baseSlug ? `${baseSlug}-${randomBytes(2).toString('hex')}` : null;
       const passwordHash = hashSecret(password);
-      const rolUnidad =
-        parsedEntity === 'AGROINDUSTRIA'
+      const rolUnidad = isComprador
+        ? 'Comprador / Visitante'
+        : parsedEntity === 'AGROINDUSTRIA'
           ? 'Director / Comprador B2B'
           : 'Productor / Propietario';
+      const finalDbRol = isComprador ? 'INSPECTOR' : dbRol;
 
       await client.execute({
         sql: `INSERT INTO usuarios (
@@ -438,23 +453,30 @@ export default async function handler(
           newUserId,
           email,
           nombre,
-          dbRol,
-          finca,
-          ubicacion || 'Venezuela',
+          finalDbRol,
+          isComprador ? null : finca,
+          isComprador ? null : ubicacion || 'Venezuela',
           telefono,
           email,
           empresaSlug,
           rolUnidad,
-          unidadId,
+          isComprador ? null : unidadId,
           passwordHash,
           parsedEntity,
           planTier,
-          codigoSanitario,
-          rif,
-          sectorIndustrial,
+          isComprador ? null : codigoSanitario,
+          isComprador ? null : rif,
+          isComprador ? null : sectorIndustrial,
           nowIso,
           nowIso,
         ],
+      });
+
+      await recordAccessLog(client, req, {
+        userId: newUserId,
+        email,
+        entityType: parsedEntity,
+        eventType: 'REGISTER',
       });
 
       await logApiAuditEvent(client, {
@@ -474,19 +496,19 @@ export default async function handler(
           id: newUserId,
           email,
           nombre,
-          rol: dbRol,
-          finca,
-          ubicacion: ubicacion || 'Venezuela',
+          rol: finalDbRol,
+          finca: isComprador ? null : finca,
+          ubicacion: isComprador ? null : ubicacion || 'Venezuela',
           telefono,
           correo_contacto: email,
           empresa_slug: empresaSlug,
           rol_unidad: rolUnidad,
-          unidad_id: unidadId,
+          unidad_id: isComprador ? null : unidadId,
           entity_type: parsedEntity,
           plan_tier: planTier,
-          codigo_sanitario: codigoSanitario,
-          rif,
-          sector_industrial: sectorIndustrial,
+          codigo_sanitario: isComprador ? null : codigoSanitario,
+          rif: isComprador ? null : rif,
+          sector_industrial: isComprador ? null : sectorIndustrial,
         }),
       });
       return;
@@ -514,6 +536,12 @@ export default async function handler(
       });
 
       if (lookup.rows.length === 0) {
+        await recordAccessLog(client, req, {
+          userId: null,
+          email,
+          entityType: null,
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(401).json({ ok: false, error: 'Correo o contraseña incorrectos.' });
         return;
       }
@@ -521,6 +549,12 @@ export default async function handler(
       const row = lookup.rows[0] as Record<string, unknown>;
       const storedHash = row.password_hash ? String(row.password_hash) : '';
       if (!storedHash) {
+        await recordAccessLog(client, req, {
+          userId: String(row.id ?? ''),
+          email,
+          entityType: normalizeEntityType(row.entity_type),
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(401).json({
           ok: false,
           error:
@@ -530,11 +564,23 @@ export default async function handler(
       }
 
       if (!verifySecret(password, storedHash)) {
+        await recordAccessLog(client, req, {
+          userId: String(row.id ?? ''),
+          email,
+          entityType: normalizeEntityType(row.entity_type),
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(401).json({ ok: false, error: 'Correo o contraseña incorrectos.' });
         return;
       }
 
       const userPayload = mapUserRowToPayload(row);
+      await recordAccessLog(client, req, {
+        userId: String(row.id ?? ''),
+        email,
+        entityType: normalizeEntityType(row.entity_type),
+        eventType: 'LOGIN_SUCCESS',
+      });
       await logApiAuditEvent(client, {
         endpoint: '/api/auth/password',
         method: 'POST',
@@ -637,11 +683,17 @@ export default async function handler(
       }
 
       const lookup = await client.execute({
-        sql: `SELECT id, email, nombre FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+        sql: `SELECT id, email, nombre, entity_type FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
         args: [email],
       });
 
       if (lookup.rows.length === 0) {
+        await recordAccessLog(client, req, {
+          userId: null,
+          email,
+          entityType: null,
+          eventType: 'OTP_REQUEST',
+        });
         res.status(200).json({
           ok: true,
           expiresInMinutes: 5,
@@ -655,6 +707,7 @@ export default async function handler(
       const userId = String(row.id);
       const userEmail = sanitizeEmail(row.email);
       const userName = sanitizeText(row.nombre, 120) || userEmail.split('@')[0];
+      const userEntityType = normalizeEntityType(row.entity_type);
 
       const otpCode = String(randomInt(100000, 1000000));
       const otpHash = hashSecret(otpCode);
@@ -673,12 +726,25 @@ export default async function handler(
       } catch (mailErr) {
         const mailMsg = mailErr instanceof Error ? mailErr.message : String(mailErr);
         console.warn(`[AgroPass360 OTP] Error enviando correo a ${userEmail}: ${mailMsg}`);
+        await recordAccessLog(client, req, {
+          userId,
+          email: userEmail,
+          entityType: userEntityType,
+          eventType: 'OTP_REQUEST',
+        });
         res.status(503).json({
           ok: false,
           error: `No se pudo enviar el correo de verificación SMTP: ${mailMsg}`,
         });
         return;
       }
+
+      await recordAccessLog(client, req, {
+        userId,
+        email: userEmail,
+        entityType: userEntityType,
+        eventType: 'OTP_REQUEST',
+      });
 
       await logApiAuditEvent(client, {
         endpoint: '/api/auth/password',
@@ -740,6 +806,12 @@ export default async function handler(
       }
 
       if (!verifySecret(otpCode, storedOtpHash)) {
+        await recordAccessLog(client, req, {
+          userId: String(row.id ?? ''),
+          email,
+          entityType: null,
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(400).json({
           ok: false,
           error: 'Código de verificación incorrecto. Revisa tu correo e inténtalo de nuevo.',
@@ -849,6 +921,12 @@ export default async function handler(
         args: [newHash, new Date().toISOString(), String(row.id)],
       });
 
+      await recordAccessLog(client, req, {
+        userId: String(row.id ?? ''),
+        email,
+        entityType: normalizeEntityType(row.entity_type),
+        eventType: 'LOGIN_SUCCESS',
+      });
       await logApiAuditEvent(client, {
         endpoint: '/api/auth/password',
         method: 'POST',
@@ -925,6 +1003,12 @@ export default async function handler(
       }
 
       if (!verifySecret(otpCode, storedOtpHash)) {
+        await recordAccessLog(client, req, {
+          userId: String(row.id ?? ''),
+          email,
+          entityType: normalizeEntityType(row.entity_type),
+          eventType: 'LOGIN_FAILED',
+        });
         res.status(400).json({ ok: false, error: 'Código de verificación incorrecto.' });
         return;
       }
@@ -935,6 +1019,13 @@ export default async function handler(
               SET password_hash = ?, otp_code_hash = NULL, otp_expires_at = NULL, updated_at = ?
               WHERE id = ?`,
         args: [newHash, new Date().toISOString(), String(row.id)],
+      });
+
+      await recordAccessLog(client, req, {
+        userId: String(row.id ?? ''),
+        email,
+        entityType: normalizeEntityType(row.entity_type),
+        eventType: 'LOGIN_SUCCESS',
       });
 
       await logApiAuditEvent(client, {

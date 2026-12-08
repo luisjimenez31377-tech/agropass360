@@ -42,6 +42,7 @@ import {
   buildPublicUrl,
   escapeHtml,
   hydrateSessionProfileFromTurso,
+  isCompradorSession,
   isEffectivelyOnline,
   pushToast,
   shortHash,
@@ -91,6 +92,179 @@ export async function renderPerfilView(
     if (hydrated) {
       session = hydrated;
     }
+  }
+
+  // Vista exclusiva y limpia para perfil COMPRADOR (oculta finca, tarjeta comercial QR/NFC y planes)
+  if (isCompradorSession()) {
+    const telActual = session.telefono ?? '';
+    container.innerHTML = `
+      <div class="space-y-6 max-w-2xl mx-auto">
+        <section class="agro-card p-5 sm:p-6 bg-gradient-to-br from-white via-[#FCFBF8] to-[#F4EFE6] space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-[#1b4332] text-white border border-[#d4af37]">
+                <span>🛒</span>
+                <span>Comprador / Visitante</span>
+              </span>
+              <span class="inline-flex items-center gap-1 text-xs font-mono font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-900 border border-emerald-500/30">
+                ✔ Acceso 100 % Gratuito
+              </span>
+            </div>
+            <button type="button" data-action="open-vitrina" class="agro-btn-primary text-xs">
+              <span>🏪 Ir a la Vitrina Pública</span>
+            </button>
+          </div>
+          <div>
+            <h2 class="text-2xl font-bold text-[#1B4332]">${escapeHtml(session.nombre)}</h2>
+            <p class="text-xs font-mono text-[#5C645E]">${escapeHtml(session.email)}</p>
+          </div>
+        </section>
+
+        <section class="agro-card p-5 sm:p-6 space-y-4">
+          <div>
+            <h3 class="text-lg font-bold text-[#1B4332]">Mi Perfil de Comprador</h3>
+            <p class="text-xs text-[#5C645E]">Edita tu nombre y teléfono de contacto para coordinar compras directas con productores verificados.</p>
+          </div>
+
+          ${
+            lastProfileFeedback
+              ? `<div class="rounded-xl px-4 py-3 text-xs font-semibold bg-[#E9F2EC] text-[#1B4332] border border-[#B7E4C7]">✔ ${escapeHtml(lastProfileFeedback)}</div>`
+              : ''
+          }
+
+          <form id="form-perfil-comprador" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Correo electrónico (solo lectura)</label>
+              <input type="text" value="${escapeHtml(session.email)}" readonly class="agro-input font-mono bg-[#ECE7DC]/70 text-[#5C645E] cursor-not-allowed" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre completo *</label>
+                <input name="nombre" type="text" required value="${escapeHtml(session.nombre)}" class="agro-input" placeholder="Tu nombre" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Teléfono / WhatsApp</label>
+                <input name="telefono" type="tel" value="${escapeHtml(telActual)}" class="agro-input font-mono" placeholder="+58 412-555-0192" />
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button type="submit" class="agro-btn-primary w-full sm:w-auto text-xs">
+                <span>💾 Guardar Perfil</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="agro-card p-5 sm:p-6 space-y-4">
+          <div>
+            <h3 class="text-lg font-bold text-[#1B4332]">🔑 Cambiar Contraseña</h3>
+            <p class="text-xs text-[#5C645E]">Actualiza tu contraseña de acceso en Turso (mínimo 8 caracteres).</p>
+          </div>
+          <form id="form-comprador-password" class="space-y-3.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nueva Contraseña *</label>
+                <input name="new_password" type="password" required minlength="8" autocomplete="new-password" class="agro-input" placeholder="••••••••" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Confirmar Contraseña *</label>
+                <input name="confirm_password" type="password" required minlength="8" autocomplete="new-password" class="agro-input" placeholder="••••••••" />
+              </div>
+            </div>
+            <p id="comprador-password-status" class="text-xs hidden"></p>
+            <div class="flex justify-end">
+              <button type="submit" class="agro-btn-secondary w-full sm:w-auto text-xs">🔐 Guardar Contraseña</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    `;
+
+    container.querySelector<HTMLFormElement>('#form-perfil-comprador')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      const nuevoNombre = String(fd.get('nombre') || '').trim();
+      const nuevoTelefono = String(fd.get('telefono') || '').trim();
+      if (!nuevoNombre) {
+        pushToast('El nombre es obligatorio.', 'warning');
+        return;
+      }
+      try {
+        const res = await fetch('/api/empresa', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': session.email,
+            'X-User-Id': session.credentialId,
+          },
+          body: JSON.stringify({
+            email: session.email,
+            usuario_id: session.credentialId,
+            nombre: nuevoNombre,
+            telefono: nuevoTelefono || undefined,
+            entity_type: 'COMPRADOR',
+            plan_tier: 'GRATIS_COMPRADOR',
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'No se pudo guardar el perfil en Turso.');
+        }
+        syncLocalAccountName(session.email, nuevoNombre);
+        updateActiveSession({
+          nombre: nuevoNombre,
+          telefono: nuevoTelefono || undefined,
+          entityType: 'COMPRADOR',
+          planTier: 'GRATIS_COMPRADOR',
+        });
+        lastProfileFeedback = 'Perfil de comprador actualizado en Turso.';
+        pushToast('Perfil actualizado correctamente.', 'success');
+        void renderPerfilView(container, { skipHydrate: true });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+
+    container.querySelector<HTMLFormElement>('#form-comprador-password')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const formEl = e.currentTarget as HTMLFormElement;
+      const fd = new FormData(formEl);
+      const newPassword = String(fd.get('new_password') || '');
+      const confirmPassword = String(fd.get('confirm_password') || '');
+      const statusEl = container.querySelector<HTMLElement>('#comprador-password-status');
+      if (newPassword.length < 8 || newPassword !== confirmPassword) {
+        pushToast('Verifica que ambas contraseñas coincidan y tengan al menos 8 caracteres.', 'warning');
+        return;
+      }
+      try {
+        const res = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': session.email,
+            'X-User-Id': session.credentialId,
+          },
+          body: JSON.stringify({
+            action: 'set_password',
+            email: session.email,
+            usuario_id: session.credentialId,
+            new_password: newPassword,
+            confirm_password: confirmPassword,
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string; message?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error guardando contraseña.');
+        formEl.reset();
+        if (statusEl) {
+          statusEl.textContent = `✔ ${payload.message || 'Contraseña actualizada.'}`;
+          statusEl.className = 'text-xs font-semibold text-emerald-800';
+        }
+        pushToast('Contraseña actualizada en Turso.', 'success');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+    return;
   }
 
   const db = await getLocalDb();

@@ -381,16 +381,16 @@ export function extensionForMime(mime: string): string {
 }
 
 // ============================================================================
-// Validación Estricta de Perfil de Entidad (FINCA vs AGROINDUSTRIA) y Planes
+// Validación Estricta de Perfil de Entidad (FINCA | AGROINDUSTRIA | COMPRADOR)
 // ============================================================================
 
-export type EntityType = 'FINCA' | 'AGROINDUSTRIA';
-export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
+export type EntityType = 'FINCA' | 'AGROINDUSTRIA' | 'COMPRADOR';
+export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B' | 'GRATIS_COMPRADOR';
 
 export function parseEntityTypeStrict(raw: unknown): EntityType | null {
   if (typeof raw !== 'string') return null;
   const val = raw.trim().toUpperCase();
-  if (val === 'FINCA' || val === 'AGROINDUSTRIA') {
+  if (val === 'FINCA' || val === 'AGROINDUSTRIA' || val === 'COMPRADOR') {
     return val;
   }
   return null;
@@ -405,6 +405,9 @@ export function normalizePlanTierForEntity(
   entityType: EntityType,
 ): PlanTier {
   const val = typeof rawPlan === 'string' ? rawPlan.trim().toUpperCase() : '';
+  if (entityType === 'COMPRADOR') {
+    return 'GRATIS_COMPRADOR';
+  }
   if (entityType === 'AGROINDUSTRIA') {
     return 'AGROINDUSTRIA_B2B';
   }
@@ -412,4 +415,91 @@ export function normalizePlanTierForEntity(
     return 'FINCA_PRO';
   }
   return 'SEMILLA';
+}
+
+// ============================================================================
+// Bitácora de Auditoría de Accesos e IP (`access_logs`) en Turso / libSQL
+// ============================================================================
+
+export type AccessLogEventType =
+  | 'LOGIN_SUCCESS'
+  | 'LOGIN_FAILED'
+  | 'REGISTER'
+  | 'OTP_REQUEST';
+
+export function extractClientIp(req: SecurityRequestLike): string {
+  const forwarded = getHeaderValue(req, 'x-forwarded-for');
+  const firstForwarded = forwarded ? forwarded.split(',')[0]?.trim() : '';
+  const realIp = getHeaderValue(req, 'x-real-ip').trim();
+  const resolved = (firstForwarded || realIp || 'unknown').trim();
+  return sanitizeText(resolved, 80) || 'unknown';
+}
+
+export function extractUserAgent(req: SecurityRequestLike): string {
+  const ua = getHeaderValue(req, 'user-agent');
+  return sanitizeText(ua, 300) || 'unknown';
+}
+
+export async function ensureAccessLogsSchema(client: Client): Promise<void> {
+  await client.execute({
+    sql: `CREATE TABLE IF NOT EXISTS access_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      email TEXT NOT NULL,
+      entity_type TEXT,
+      ip_address TEXT NOT NULL,
+      user_agent TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    args: [],
+  });
+  try {
+    await client.execute({
+      sql: `CREATE INDEX IF NOT EXISTS idx_access_logs_created_at ON access_logs(created_at DESC)`,
+      args: [],
+    });
+  } catch {
+    // Índice opcional ya existente
+  }
+}
+
+export async function recordAccessLog(
+  client: Client,
+  req: SecurityRequestLike,
+  params: {
+    userId?: string | null;
+    email: string;
+    entityType?: string | null;
+    eventType: AccessLogEventType;
+  },
+): Promise<void> {
+  try {
+    await ensureAccessLogsSchema(client);
+    const id = `acl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const ipAddress = extractClientIp(req);
+    const userAgent = extractUserAgent(req);
+    const safeEmail = sanitizeEmail(params.email) || 'unknown';
+    const safeUserId = sanitizeOptionalText(params.userId, 128);
+    const safeEntity = sanitizeOptionalText(params.entityType, 32);
+    const createdAt = new Date().toISOString();
+
+    await client.execute({
+      sql: `INSERT INTO access_logs (
+        id, user_id, email, entity_type, ip_address, user_agent, event_type, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        id,
+        safeUserId,
+        safeEmail,
+        safeEntity,
+        ipAddress,
+        userAgent,
+        params.eventType,
+        createdAt,
+      ],
+    });
+  } catch {
+    // Nunca bloquear la respuesta de autenticación si falla el log de auditoría
+  }
 }

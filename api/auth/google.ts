@@ -3,6 +3,7 @@ import {
   normalizeEntityType,
   normalizePlanTierForEntity,
   parseEntityTypeStrict,
+  recordAccessLog,
 } from '../lib/security.js';
 
 // ============================================================================
@@ -14,6 +15,8 @@ import {
 
 interface VercelRequestLike {
   method?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
   on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
@@ -142,6 +145,28 @@ async function readJsonBody(
   return {};
 }
 
+async function logGoogleFailureNonBlocking(
+  req: VercelRequestLike,
+  emailHint: string,
+): Promise<void> {
+  const tursoUrl = cleanEnvValue(process.env.TURSO_DATABASE_URL);
+  const tursoToken = cleanEnvValue(process.env.TURSO_AUTH_TOKEN);
+  if (!tursoUrl) return;
+  const c = createClient({ url: tursoUrl, authToken: tursoToken || undefined });
+  try {
+    await recordAccessLog(c, req, {
+      userId: null,
+      email: emailHint || 'google-oauth-invalid',
+      entityType: null,
+      eventType: 'LOGIN_FAILED',
+    });
+  } catch {
+    // non-blocking
+  } finally {
+    c.close();
+  }
+}
+
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
@@ -203,6 +228,7 @@ export default async function handler(
 
     tokenData = (await response.json()) as GoogleTokenInfoResponse;
     if (!response.ok || !tokenData.email || !tokenData.sub) {
+      await logGoogleFailureNonBlocking(req, tokenData.email || 'google-token-invalid');
       res.status(401).json({
         ok: false,
         error: tokenData.error_description || 'Token de Google inválido o expirado.',
@@ -218,6 +244,7 @@ export default async function handler(
   }
 
   if (tokenData.aud !== expectedClientId) {
+    await logGoogleFailureNonBlocking(req, tokenData.email || 'google-aud-mismatch');
     res.status(401).json({
       ok: false,
       error: 'Audiencia (aud) del token de Google no coincide con GOOGLE_CLIENT_ID.',
@@ -351,7 +378,14 @@ export default async function handler(
       });
     }
 
-    const needsOnboarding = !finca || !ubicacion;
+    await recordAccessLog(client, req, {
+      userId,
+      email,
+      entityType,
+      eventType: isNewUser ? 'REGISTER' : 'LOGIN_SUCCESS',
+    });
+
+    const needsOnboarding = entityType !== 'COMPRADOR' && (!finca || !ubicacion);
 
     res.status(200).json({
       ok: true,

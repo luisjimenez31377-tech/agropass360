@@ -21,10 +21,18 @@ import {
   type SyncRunResult,
 } from '../sync/syncEngine';
 
-export type AppTab = 'panel' | 'registro' | 'auditoria' | 'vitrina' | 'perfil' | 'admin' | 'pqc';
+export type AppTab =
+  | 'panel'
+  | 'registro'
+  | 'auditoria'
+  | 'vitrina'
+  | 'favoritos'
+  | 'perfil'
+  | 'admin'
+  | 'pqc';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
-export type EntityType = 'FINCA' | 'AGROINDUSTRIA';
-export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
+export type EntityType = 'FINCA' | 'AGROINDUSTRIA' | 'COMPRADOR';
+export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B' | 'GRATIS_COMPRADOR';
 
 export interface ActiveSession {
   email: string;
@@ -203,6 +211,8 @@ export function applySessionToState(
   if (!options?.preserveTab) {
     if (session.rol === 'SUPER_ADMIN') {
       appState.activeTab = 'admin';
+    } else if (session.entityType === 'COMPRADOR') {
+      appState.activeTab = 'vitrina';
     } else if (session.rol === 'INSPECTOR') {
       appState.activeTab = 'auditoria';
     } else {
@@ -631,6 +641,68 @@ export async function bootstrapLocalEnvironment(): Promise<void> {
 
 export function isSuperAdminSession(): boolean {
   return appState.currentSession?.rol === 'SUPER_ADMIN';
+}
+
+export function isCompradorSession(): boolean {
+  return (
+    appState.currentSession?.entityType === 'COMPRADOR' &&
+    appState.currentSession?.rol !== 'SUPER_ADMIN'
+  );
+}
+
+// ============================================================================
+// Favoritos y Contactos Directos para Perfil COMPRADOR (localStorage por correo)
+// ============================================================================
+
+export interface BuyerFavoriteItem {
+  key: string;
+  kind: 'EMPRESA' | 'ANIMAL' | 'LOTE';
+  title: string;
+  subtitle: string;
+  ubicacion?: string;
+  telefono?: string | null;
+  correoContacto?: string | null;
+  empresaSlug?: string | null;
+  passportId?: string | null;
+  fotoUrl?: string | null;
+  savedAt: string;
+}
+
+function favoritesStorageKey(email?: string): string {
+  const normalized = (email ?? appState.currentSession?.email ?? 'guest').trim().toLowerCase();
+  return `agropass360_buyer_favorites_v1::${normalized}`;
+}
+
+export function loadBuyerFavorites(email?: string): BuyerFavoriteItem[] {
+  try {
+    const raw = localStorage.getItem(favoritesStorageKey(email));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as BuyerFavoriteItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function isBuyerFavorite(key: string, email?: string): boolean {
+  return loadBuyerFavorites(email).some((item) => item.key === key);
+}
+
+export function toggleBuyerFavorite(
+  item: Omit<BuyerFavoriteItem, 'savedAt'>,
+  email?: string,
+): { saved: boolean; items: BuyerFavoriteItem[] } {
+  const existing = loadBuyerFavorites(email);
+  const exists = existing.some((f) => f.key === item.key);
+  const updated = exists
+    ? existing.filter((f) => f.key !== item.key)
+    : [{ ...item, savedAt: new Date().toISOString() }, ...existing];
+  try {
+    localStorage.setItem(favoritesStorageKey(email), JSON.stringify(updated));
+  } catch {
+    // ignore storage quota errors
+  }
+  return { saved: !exists, items: updated };
 }
 
 export function switchDemoRole(role: DemoRoleProfile): void {

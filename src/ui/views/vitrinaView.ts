@@ -3,8 +3,11 @@ import {
   appState,
   buildPublicUrl,
   escapeHtml,
+  isBuyerFavorite,
+  isCompradorSession,
   notifyState,
   pushToast,
+  toggleBuyerFavorite,
 } from '../state';
 
 interface VitrinaEmpresaItem {
@@ -51,6 +54,9 @@ type VitrinaSubTab = 'mi-vitrina' | 'mercado';
 
 let activeSubTab: VitrinaSubTab = 'mi-vitrina';
 let inspectingSlug: string | null = null;
+let marketSearchRubro = '';
+let marketSearchUbicacion = '';
+let marketFilterEstado = 'ALL';
 
 function normalizeWhatsAppUrl(phone: string): string {
   const digits = phone.replace(/[^\d]/g, '');
@@ -61,14 +67,15 @@ function normalizeWhatsAppUrl(phone: string): string {
 
 export async function renderVitrinaView(container: HTMLElement): Promise<void> {
   const session = appState.currentSession;
-  const ownSlug = session?.empresaSlug?.trim() || '';
+  const isComprador = isCompradorSession();
+  const ownSlug = isComprador ? '' : session?.empresaSlug?.trim() || '';
 
-  // Si aún no tiene su propia vitrina y no está inspeccionando otra, mostrar Mercado por defecto
-  if (!ownSlug && !inspectingSlug && activeSubTab === 'mi-vitrina') {
+  // Para COMPRADOR o usuarios sin vitrina propia, abrir Mercado Público directamente
+  if ((isComprador || !ownSlug) && !inspectingSlug && activeSubTab === 'mi-vitrina') {
     activeSubTab = 'mercado';
   }
 
-  const targetSlug = inspectingSlug || (activeSubTab === 'mi-vitrina' ? ownSlug : '');
+  const targetSlug = inspectingSlug || (!isComprador && activeSubTab === 'mi-vitrina' ? ownSlug : '');
 
   container.innerHTML = `
     <div class="space-y-5">
@@ -80,40 +87,63 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
               <span>Vitrina Pública y Mercado AgroPass 360</span>
             </span>
             <h2 class="mt-2 text-2xl font-bold text-[#1B4332] tracking-tight">
-              ${inspectingSlug ? 'Vista de Vitrina Verificada' : activeSubTab === 'mi-vitrina' ? 'Mi Vitrina Pública' : 'Mercado Público Verificado'}
+              ${inspectingSlug ? 'Vista de Vitrina Verificada' : !isComprador && activeSubTab === 'mi-vitrina' ? 'Mi Vitrina Pública' : 'Mercado Público Verificado'}
             </h2>
             <p class="text-xs text-[#5C645E]">
-              Explora vitrinas y lotes certificados sin cerrar tu sesión. Los compradores públicos acceden 100 % gratis.
+              ${
+                isComprador
+                  ? 'Consulta fincas y lotes verificados criptográficamente, guarda tus favoritos y contacta directo al productor (100 % gratuito).'
+                  : 'Explora vitrinas y lotes certificados sin cerrar tu sesión. Los compradores públicos acceden 100 % gratis.'
+              }
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <button type="button" id="btn-vitrina-back-panel" class="agro-btn-secondary text-xs">
-              <span>← Volver al Panel</span>
-            </button>
             ${
-              ownSlug
-                ? `<button type="button" id="btn-vitrina-copy-own" class="agro-btn-primary text-xs">
-                    <span>📋 Copiar Mi Enlace</span>
-                  </button>`
-                : `<button type="button" id="btn-vitrina-go-perfil" class="agro-btn-primary text-xs">
-                    <span>⚙️ Configurar Mi Vitrina</span>
-                  </button>`
+              isComprador
+                ? `
+                  <button type="button" id="btn-vitrina-go-auditoria" class="agro-btn-secondary text-xs">
+                    <span>🛡️ Auditar QR/NFC</span>
+                  </button>
+                  <button type="button" id="btn-vitrina-go-favoritos" class="agro-btn-primary text-xs">
+                    <span>⭐ Mis Favoritos</span>
+                  </button>
+                `
+                : `
+                  <button type="button" id="btn-vitrina-back-panel" class="agro-btn-secondary text-xs">
+                    <span>← Volver al Panel</span>
+                  </button>
+                  ${
+                    ownSlug
+                      ? `<button type="button" id="btn-vitrina-copy-own" class="agro-btn-primary text-xs">
+                          <span>📋 Copiar Mi Enlace</span>
+                        </button>`
+                      : `<button type="button" id="btn-vitrina-go-perfil" class="agro-btn-primary text-xs">
+                          <span>⚙️ Configurar Mi Vitrina</span>
+                        </button>`
+                  }
+                `
             }
           </div>
         </div>
 
         <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-[#143022]/10 pt-3">
-          <button
-            type="button"
-            data-vitrina-subtab="mi-vitrina"
-            class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'mi-vitrina' && !inspectingSlug
-                ? 'bg-[#1b4332] text-white shadow-sm'
-                : 'bg-white border border-stone-200 text-[#3C4B42] hover:bg-emerald-50'
-            }"
-          >
-            🏪 Mi Vitrina Pública
-          </button>
+          ${
+            !isComprador
+              ? `
+            <button
+              type="button"
+              data-vitrina-subtab="mi-vitrina"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                activeSubTab === 'mi-vitrina' && !inspectingSlug
+                  ? 'bg-[#1b4332] text-white shadow-sm'
+                  : 'bg-white border border-stone-200 text-[#3C4B42] hover:bg-emerald-50'
+              }"
+            >
+              🏪 Mi Vitrina Pública
+            </button>
+          `
+              : ''
+          }
           <button
             type="button"
             data-vitrina-subtab="mercado"
@@ -148,6 +178,18 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
   container.querySelector('#btn-vitrina-back-panel')?.addEventListener('click', () => {
     inspectingSlug = null;
     appState.activeTab = 'panel';
+    notifyState();
+  });
+
+  container.querySelector('#btn-vitrina-go-auditoria')?.addEventListener('click', () => {
+    inspectingSlug = null;
+    appState.activeTab = 'auditoria';
+    notifyState();
+  });
+
+  container.querySelector('#btn-vitrina-go-favoritos')?.addEventListener('click', () => {
+    inspectingSlug = null;
+    appState.activeTab = 'favoritos';
     notifyState();
   });
 
@@ -214,7 +256,10 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
         typeof emp.longitud === 'number' &&
         Number.isFinite(emp.longitud);
       const whatsappHref = emp.telefono ? normalizeWhatsAppUrl(emp.telefono) : null;
+      const telHref = emp.telefono ? `tel:${emp.telefono.replace(/\s+/g, '')}` : null;
       const publicHref = buildPublicUrl(`/empresa/${encodeURIComponent(emp.empresa_slug)}`);
+      const empFavKey = `empresa::${emp.empresa_slug}`;
+      const isEmpSaved = isBuyerFavorite(empFavKey);
 
       bodyEl.className = 'space-y-5';
       bodyEl.innerHTML = `
@@ -238,9 +283,25 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
               </div>
             </div>
             <div class="flex flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                id="btn-fav-inspect-emp"
+                class="px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                  isEmpSaved
+                    ? 'bg-amber-100 text-amber-900 border-amber-400'
+                    : 'bg-white text-[#143022] border-stone-300 hover:bg-amber-50'
+                }"
+              >
+                ${isEmpSaved ? '★ Guardado' : '☆ Guardar'}
+              </button>
               ${
                 whatsappHref
                   ? `<a href="${escapeHtml(whatsappHref)}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">💬 WhatsApp</a>`
+                  : ''
+              }
+              ${
+                telHref
+                  ? `<a href="${escapeHtml(telHref)}" class="px-3.5 py-2 rounded-xl bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-bold">📞 Llamar</a>`
                   : ''
               }
               <a href="${escapeHtml(publicHref)}" target="_blank" rel="noopener noreferrer" class="agro-btn-secondary text-xs">
@@ -274,22 +335,36 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
               ? `<p class="text-xs text-[#556159] py-4 text-center rounded-xl bg-white/70 border border-dashed border-stone-300">Sin ejemplares pecuarios publicados aún.</p>`
               : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   ${animales
-                    .map(
-                      (a) => `
-                        <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden hover:border-emerald-600 transition flex flex-col">
-                          ${
-                            a.foto_url
-                              ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
-                              : `<div class="w-full h-24 bg-[#E9F2EC] flex items-center justify-center text-3xl">🐄</div>`
-                          }
-                          <div class="p-3 space-y-1">
-                            <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(a.especie)}</span>
-                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
-                            <p class="text-xs text-[#556159]">Raza: ${escapeHtml(a.raza)} · ${escapeHtml(a.proposito)}</p>
+                    .map((a) => {
+                      const favKey = `animal::${a.id}`;
+                      const saved = isBuyerFavorite(favKey);
+                      return `
+                        <div class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden flex flex-col justify-between">
+                          <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="block hover:opacity-95 transition">
+                            ${
+                              a.foto_url
+                                ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
+                                : `<div class="w-full h-24 bg-[#E9F2EC] flex items-center justify-center text-3xl">🐄</div>`
+                            }
+                            <div class="p-3 space-y-1">
+                              <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(a.especie)}</span>
+                              <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
+                              <p class="text-xs text-[#556159]">Raza: ${escapeHtml(a.raza)} · ${escapeHtml(a.proposito)}</p>
+                            </div>
+                          </a>
+                          <div class="px-3 pb-3 flex items-center justify-between gap-2">
+                            <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold text-[#1B4332] hover:underline">🔍 Verificar Pasaporte</a>
+                            <button
+                              type="button"
+                              data-fav-animal="${escapeHtml(a.id)}"
+                              class="text-[11px] font-bold px-2.5 py-1 rounded-lg border cursor-pointer ${
+                                saved ? 'bg-amber-100 text-amber-900 border-amber-400' : 'bg-white text-[#556159] border-stone-200'
+                              }"
+                            >${saved ? '★ Guardado' : '☆ Guardar'}</button>
                           </div>
-                        </a>
-                      `,
-                    )
+                        </div>
+                      `;
+                    })
                     .join('')}
                 </div>`
           }
@@ -305,27 +380,99 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
               ? `<p class="text-xs text-[#556159] py-4 text-center rounded-xl bg-white/70 border border-dashed border-stone-300">Sin lotes agrícolas publicados aún.</p>`
               : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   ${lotes
-                    .map(
-                      (l) => `
-                        <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden hover:border-emerald-600 transition flex flex-col">
-                          ${
-                            l.foto_url
-                              ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
-                              : `<div class="w-full h-24 bg-emerald-50 flex items-center justify-center text-3xl">🌾</div>`
-                          }
-                          <div class="p-3 space-y-1">
-                            <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">${escapeHtml(l.estado_lote)}</span>
-                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
-                            <p class="text-[11px] font-mono text-[#556159]">Lote ${escapeHtml(l.codigo_lote)} · ${l.superficie_ha} ha</p>
+                    .map((l) => {
+                      const favKey = `lote::${l.id}`;
+                      const saved = isBuyerFavorite(favKey);
+                      return `
+                        <div class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden flex flex-col justify-between">
+                          <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="block hover:opacity-95 transition">
+                            ${
+                              l.foto_url
+                                ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
+                                : `<div class="w-full h-24 bg-emerald-50 flex items-center justify-center text-3xl">🌾</div>`
+                            }
+                            <div class="p-3 space-y-1">
+                              <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">${escapeHtml(l.estado_lote)}</span>
+                              <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
+                              <p class="text-[11px] font-mono text-[#556159]">Lote ${escapeHtml(l.codigo_lote)} · ${l.superficie_ha} ha</p>
+                            </div>
+                          </a>
+                          <div class="px-3 pb-3 flex items-center justify-between gap-2">
+                            <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold text-[#1B4332] hover:underline">🔍 Verificar Pasaporte</a>
+                            <button
+                              type="button"
+                              data-fav-lote="${escapeHtml(l.id)}"
+                              class="text-[11px] font-bold px-2.5 py-1 rounded-lg border cursor-pointer ${
+                                saved ? 'bg-amber-100 text-amber-900 border-amber-400' : 'bg-white text-[#556159] border-stone-200'
+                              }"
+                            >${saved ? '★ Guardado' : '☆ Guardar'}</button>
                           </div>
-                        </a>
-                      `,
-                    )
+                        </div>
+                      `;
+                    })
                     .join('')}
                 </div>`
           }
         </section>
       `;
+
+      bodyEl.querySelector('#btn-fav-inspect-emp')?.addEventListener('click', () => {
+        const resFav = toggleBuyerFavorite({
+          key: empFavKey,
+          kind: 'EMPRESA',
+          title: emp.finca,
+          subtitle: emp.descripcion_empresa || emp.rol_unidad || 'Finca Verificada',
+          ubicacion: emp.ubicacion,
+          telefono: emp.telefono,
+          correoContacto: emp.correo_contacto,
+          empresaSlug: emp.empresa_slug,
+          fotoUrl: emp.logo_empresa_url,
+        });
+        pushToast(resFav.saved ? 'Finca guardada en Mis Favoritos.' : 'Finca removida de favoritos.', 'info');
+        void renderVitrinaView(container);
+      });
+
+      bodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-animal]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.favAnimal;
+          const item = animales.find((a) => a.id === id);
+          if (!item) return;
+          const resFav = toggleBuyerFavorite({
+            key: `animal::${item.id}`,
+            kind: 'ANIMAL',
+            title: item.nombre || item.identificador_visual,
+            subtitle: `${item.especie} · ${item.raza} · ${item.proposito}`,
+            ubicacion: emp.ubicacion,
+            telefono: emp.telefono,
+            correoContacto: emp.correo_contacto,
+            passportId: item.id,
+            fotoUrl: item.foto_url,
+          });
+          pushToast(resFav.saved ? 'Ejemplar guardado en Mis Favoritos.' : 'Removido de favoritos.', 'info');
+          void renderVitrinaView(container);
+        });
+      });
+
+      bodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-lote]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.favLote;
+          const item = lotes.find((l) => l.id === id);
+          if (!item) return;
+          const resFav = toggleBuyerFavorite({
+            key: `lote::${item.id}`,
+            kind: 'LOTE',
+            title: `${item.rubro}${item.variedad ? ` (${item.variedad})` : ''}`,
+            subtitle: `Lote ${item.codigo_lote} · ${item.superficie_ha} ha`,
+            ubicacion: emp.ubicacion,
+            telefono: emp.telefono,
+            correoContacto: emp.correo_contacto,
+            passportId: item.id,
+            fotoUrl: item.foto_url,
+          });
+          pushToast(resFav.saved ? 'Lote guardado en Mis Favoritos.' : 'Removido de favoritos.', 'info');
+          void renderVitrinaView(container);
+        });
+      });
 
       if (hasCoords) {
         const mapEl = bodyEl.querySelector<HTMLElement>('#vitrina-embedded-minimap');
@@ -344,19 +491,14 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
         <div class="space-y-3">
           <p class="text-sm font-bold text-[#143022]">No se pudo cargar la vitrina</p>
           <p class="text-xs text-[#556159]">${escapeHtml(err instanceof Error ? err.message : String(err))}</p>
-          <button type="button" id="btn-vitrina-retry-perfil" class="agro-btn-primary text-xs">Ir a Mi Perfil</button>
         </div>
       `;
-      bodyEl.querySelector('#btn-vitrina-retry-perfil')?.addEventListener('click', () => {
-        appState.activeTab = 'perfil';
-        notifyState();
-      });
     }
     return;
   }
 
-  // Vista B: Si eligió "Mi Vitrina" pero aún no ha guardado perfil
-  if (activeSubTab === 'mi-vitrina') {
+  // Vista B: Productor sin vitrina aún
+  if (!isComprador && activeSubTab === 'mi-vitrina') {
     bodyEl.innerHTML = `
       <div class="space-y-3 max-w-md mx-auto py-4">
         <p class="text-base font-bold text-[#143022]">Tu vitrina pública aún no está activada</p>
@@ -375,7 +517,7 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
     return;
   }
 
-  // Vista C: Mercado Público General (GET /api/empresa?scope=market)
+  // Vista C: Mercado Público General con Búsqueda y Filtros (GET /api/empresa?scope=market)
   try {
     const res = await fetch('/api/empresa?scope=market', {
       method: 'GET',
@@ -393,12 +535,73 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
       throw new Error(payload.error || 'No se pudo cargar el mercado público.');
     }
 
-    const empresas = payload.empresas ?? [];
-    const animales = payload.animales ?? [];
-    const lotes = payload.lotes ?? [];
+    const allEmpresas = payload.empresas ?? [];
+    const allAnimales = payload.animales ?? [];
+    const allLotes = payload.lotes ?? [];
+
+    const qRubro = marketSearchRubro.trim().toLowerCase();
+    const qUbi = marketSearchUbicacion.trim().toLowerCase();
+
+    const empresas = allEmpresas.filter((emp) => {
+      if (qUbi && !`${emp.ubicacion} ${emp.finca}`.toLowerCase().includes(qUbi)) return false;
+      if (qRubro && !`${emp.finca} ${emp.descripcion_empresa ?? ''}`.toLowerCase().includes(qRubro)) {
+        // mantener empresas si coinciden con nombre/descripción
+        return false;
+      }
+      if (marketFilterEstado === 'FINCA' && emp.entity_type !== 'FINCA') return false;
+      if (marketFilterEstado === 'AGROINDUSTRIA' && emp.entity_type !== 'AGROINDUSTRIA') return false;
+      return true;
+    });
+
+    const animales = allAnimales.filter((a) => {
+      if (qRubro && !`${a.especie} ${a.raza} ${a.nombre ?? ''} ${a.proposito}`.toLowerCase().includes(qRubro)) {
+        return false;
+      }
+      if (marketFilterEstado === 'VERIFICADO_APTO' && a.estado_sanitario !== 'APTO') return false;
+      return true;
+    });
+
+    const lotes = allLotes.filter((l) => {
+      if (qRubro && !`${l.rubro} ${l.variedad ?? ''} ${l.codigo_lote}`.toLowerCase().includes(qRubro)) {
+        return false;
+      }
+      if (marketFilterEstado === 'VERIFICADO_APTO' && l.estado_lote !== 'ACTIVO' && l.estado_lote !== 'COSECHADO') {
+        return false;
+      }
+      return true;
+    });
 
     bodyEl.className = 'space-y-5 text-left';
     bodyEl.innerHTML = `
+      <!-- Barra de Búsqueda y Filtros por Rubro, Ubicación y Estado Verificado -->
+      <section class="agro-card p-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <input
+            type="text"
+            id="market-filter-rubro"
+            value="${escapeHtml(marketSearchRubro)}"
+            placeholder="Buscar rubro, especie o finca..."
+            class="agro-input text-xs"
+          />
+          <input
+            type="text"
+            id="market-filter-ubicacion"
+            value="${escapeHtml(marketSearchUbicacion)}"
+            placeholder="Filtrar ubicación (ej. Carabobo)..."
+            class="agro-input text-xs"
+          />
+          <select id="market-filter-estado" class="agro-input text-xs font-semibold">
+            <option value="ALL" ${marketFilterEstado === 'ALL' ? 'selected' : ''}>Todos los verificados</option>
+            <option value="VERIFICADO_APTO" ${marketFilterEstado === 'VERIFICADO_APTO' ? 'selected' : ''}>✔ Solo Aptos / Activos</option>
+            <option value="FINCA" ${marketFilterEstado === 'FINCA' ? 'selected' : ''}>🚜 Solo Fincas</option>
+            <option value="AGROINDUSTRIA" ${marketFilterEstado === 'AGROINDUSTRIA' ? 'selected' : ''}>🏭 Solo Agroindustrias</option>
+          </select>
+          <button type="button" id="btn-market-apply-filters" class="agro-btn-primary text-xs">
+            🔍 Filtrar Mercado
+          </button>
+        </div>
+      </section>
+
       <section class="agro-card p-5 space-y-3">
         <div class="flex items-center justify-between">
           <h3 class="text-base font-bold text-[#143022]">🏡 Fincas y Agroindustrias Verificadas</h3>
@@ -406,36 +609,56 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
         </div>
         ${
           empresas.length === 0
-            ? `<p class="text-xs text-[#556159] py-4 text-center">Aún no hay fincas registradas con vitrina pública.</p>`
+            ? `<p class="text-xs text-[#556159] py-4 text-center">No se encontraron fincas con los filtros aplicados.</p>`
             : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 ${empresas
-                  .map(
-                    (emp) => `
+                  .map((emp) => {
+                    const favKey = `empresa::${emp.empresa_slug}`;
+                    const saved = isBuyerFavorite(favKey);
+                    const waHref = emp.telefono ? normalizeWhatsAppUrl(emp.telefono) : null;
+                    return `
                       <div class="p-4 rounded-2xl bg-white border border-stone-200/80 shadow-xs flex flex-col justify-between gap-3">
-                        <div class="flex items-center gap-3 min-w-0">
-                          ${
-                            emp.logo_empresa_url && /^https?:\/\//i.test(emp.logo_empresa_url)
-                              ? `<img src="${escapeHtml(emp.logo_empresa_url)}" alt="${escapeHtml(emp.finca)}" class="w-12 h-12 rounded-full object-cover border-2 border-[#d4af37] shrink-0" />`
-                              : `<div class="w-12 h-12 rounded-full bg-[#1b4332] border-2 border-[#d4af37] text-white font-bold text-sm flex items-center justify-center shrink-0">
-                                  ${escapeHtml(emp.finca.slice(0, 2).toUpperCase())}
-                                </div>`
-                          }
-                          <div class="min-w-0">
-                            <span class="text-[10px] font-bold uppercase text-emerald-800">${emp.entity_type === 'AGROINDUSTRIA' ? '🏭 Agroindustria B2B' : '🚜 Finca / Productor'}</span>
-                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</p>
-                            <p class="text-[11px] text-[#556159] truncate">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex items-center gap-3 min-w-0">
+                            ${
+                              emp.logo_empresa_url && /^https?:\/\//i.test(emp.logo_empresa_url)
+                                ? `<img src="${escapeHtml(emp.logo_empresa_url)}" alt="${escapeHtml(emp.finca)}" class="w-12 h-12 rounded-full object-cover border-2 border-[#d4af37] shrink-0" />`
+                                : `<div class="w-12 h-12 rounded-full bg-[#1b4332] border-2 border-[#d4af37] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                                    ${escapeHtml(emp.finca.slice(0, 2).toUpperCase())}
+                                  </div>`
+                            }
+                            <div class="min-w-0">
+                              <span class="text-[10px] font-bold uppercase text-emerald-800">${emp.entity_type === 'AGROINDUSTRIA' ? '🏭 Agroindustria B2B' : '🚜 Finca Verificada'}</span>
+                              <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</p>
+                              <p class="text-[11px] text-[#556159] truncate">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            data-market-fav-emp="${escapeHtml(emp.empresa_slug)}"
+                            title="Guardar en Favoritos"
+                            class="shrink-0 text-sm font-bold px-2 py-1 rounded-lg border cursor-pointer ${
+                              saved ? 'bg-amber-100 text-amber-800 border-amber-400' : 'bg-white text-stone-500 border-stone-200 hover:bg-amber-50'
+                            }"
+                          >${saved ? '★' : '☆'}</button>
                         </div>
-                        <button
-                          type="button"
-                          data-inspect-slug="${escapeHtml(emp.empresa_slug)}"
-                          class="agro-btn-secondary w-full text-xs"
-                        >
-                          🏪 Ver Vitrina y Catálogo
-                        </button>
+                        <div class="flex gap-2">
+                          <button
+                            type="button"
+                            data-inspect-slug="${escapeHtml(emp.empresa_slug)}"
+                            class="agro-btn-secondary flex-1 text-xs"
+                          >
+                            🏪 Ver Catálogo
+                          </button>
+                          ${
+                            waHref
+                              ? `<a href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center">💬</a>`
+                              : ''
+                          }
+                        </div>
                       </div>
-                    `,
-                  )
+                    `;
+                  })
                   .join('')}
               </div>`
         }
@@ -448,56 +671,142 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
         </div>
         ${
           animales.length + lotes.length === 0
-            ? `<p class="text-xs text-[#556159] py-4 text-center">Sin pasaportes públicos publicados todavía.</p>`
+            ? `<p class="text-xs text-[#556159] py-4 text-center">Sin pasaportes públicos que coincidan con el filtro.</p>`
             : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 ${animales
-                  .slice(0, 6)
-                  .map(
-                    (a) => `
-                      <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="p-3.5 rounded-2xl bg-white border border-stone-200/80 hover:border-emerald-600 transition flex items-center gap-3">
-                        ${
-                          a.foto_url
-                            ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
-                            : `<div class="w-14 h-14 rounded-xl bg-[#F9EBE4] flex items-center justify-center text-2xl shrink-0">🐄</div>`
-                        }
-                        <div class="min-w-0">
-                          <span class="text-[10px] font-mono font-bold text-[#9C4F32]">${escapeHtml(a.especie)}</span>
-                          <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
-                          <p class="text-[11px] text-[#556159] truncate">${escapeHtml(a.raza)} · ${escapeHtml(a.estado_sanitario)}</p>
-                        </div>
-                      </a>
-                    `,
-                  )
+                  .slice(0, 9)
+                  .map((a) => {
+                    const saved = isBuyerFavorite(`animal::${a.id}`);
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-white border border-stone-200/80 flex items-center justify-between gap-2">
+                        <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 min-w-0 flex-1">
+                          ${
+                            a.foto_url
+                              ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
+                              : `<div class="w-14 h-14 rounded-xl bg-[#F9EBE4] flex items-center justify-center text-2xl shrink-0">🐄</div>`
+                          }
+                          <div class="min-w-0">
+                            <span class="text-[10px] font-mono font-bold text-[#9C4F32]">${escapeHtml(a.especie)}</span>
+                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
+                            <p class="text-[11px] text-[#556159] truncate">${escapeHtml(a.raza)} · ${escapeHtml(a.estado_sanitario)}</p>
+                          </div>
+                        </a>
+                        <button
+                          type="button"
+                          data-market-fav-animal="${escapeHtml(a.id)}"
+                          class="shrink-0 text-sm font-bold px-2 py-1 rounded-lg border cursor-pointer ${
+                            saved ? 'bg-amber-100 text-amber-800 border-amber-400' : 'bg-white text-stone-500 border-stone-200 hover:bg-amber-50'
+                          }"
+                        >${saved ? '★' : '☆'}</button>
+                      </div>
+                    `;
+                  })
                   .join('')}
                 ${lotes
-                  .slice(0, 6)
-                  .map(
-                    (l) => `
-                      <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="p-3.5 rounded-2xl bg-white border border-stone-200/80 hover:border-emerald-600 transition flex items-center gap-3">
-                        ${
-                          l.foto_url
-                            ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
-                            : `<div class="w-14 h-14 rounded-xl bg-emerald-50 flex items-center justify-center text-2xl shrink-0">🌾</div>`
-                        }
-                        <div class="min-w-0">
-                          <span class="text-[10px] font-mono font-bold text-emerald-800">LOTE · ${l.superficie_ha} ha</span>
-                          <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
-                          <p class="text-[11px] text-[#556159] truncate">${escapeHtml(l.codigo_lote)} · ${escapeHtml(l.estado_lote)}</p>
-                        </div>
-                      </a>
-                    `,
-                  )
+                  .slice(0, 9)
+                  .map((l) => {
+                    const saved = isBuyerFavorite(`lote::${l.id}`);
+                    return `
+                      <div class="p-3.5 rounded-2xl bg-white border border-stone-200/80 flex items-center justify-between gap-2">
+                        <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 min-w-0 flex-1">
+                          ${
+                            l.foto_url
+                              ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
+                              : `<div class="w-14 h-14 rounded-xl bg-emerald-50 flex items-center justify-center text-2xl shrink-0">🌾</div>`
+                          }
+                          <div class="min-w-0">
+                            <span class="text-[10px] font-mono font-bold text-emerald-800">LOTE · ${l.superficie_ha} ha</span>
+                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
+                            <p class="text-[11px] text-[#556159] truncate">${escapeHtml(l.codigo_lote)} · ${escapeHtml(l.estado_lote)}</p>
+                          </div>
+                        </a>
+                        <button
+                          type="button"
+                          data-market-fav-lote="${escapeHtml(l.id)}"
+                          class="shrink-0 text-sm font-bold px-2 py-1 rounded-lg border cursor-pointer ${
+                            saved ? 'bg-amber-100 text-amber-800 border-amber-400' : 'bg-white text-stone-500 border-stone-200 hover:bg-amber-50'
+                          }"
+                        >${saved ? '★' : '☆'}</button>
+                      </div>
+                    `;
+                  })
                   .join('')}
               </div>`
         }
       </section>
     `;
 
+    const applyFilters = (): void => {
+      marketSearchRubro = bodyEl.querySelector<HTMLInputElement>('#market-filter-rubro')?.value ?? '';
+      marketSearchUbicacion = bodyEl.querySelector<HTMLInputElement>('#market-filter-ubicacion')?.value ?? '';
+      marketFilterEstado = bodyEl.querySelector<HTMLSelectElement>('#market-filter-estado')?.value ?? 'ALL';
+      void renderVitrinaView(container);
+    };
+    bodyEl.querySelector('#btn-market-apply-filters')?.addEventListener('click', applyFilters);
+    bodyEl.querySelector('#market-filter-estado')?.addEventListener('change', applyFilters);
+
     bodyEl.querySelectorAll<HTMLButtonElement>('[data-inspect-slug]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const s = btn.dataset.inspectSlug;
         if (!s) return;
         inspectingSlug = s;
+        void renderVitrinaView(container);
+      });
+    });
+
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-market-fav-emp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slug = btn.dataset.marketFavEmp;
+        const emp = allEmpresas.find((e) => e.empresa_slug === slug);
+        if (!emp) return;
+        const r = toggleBuyerFavorite({
+          key: `empresa::${emp.empresa_slug}`,
+          kind: 'EMPRESA',
+          title: emp.finca,
+          subtitle: emp.descripcion_empresa || emp.rol_unidad || 'Finca Verificada',
+          ubicacion: emp.ubicacion,
+          telefono: emp.telefono,
+          correoContacto: emp.correo_contacto,
+          empresaSlug: emp.empresa_slug,
+          fotoUrl: emp.logo_empresa_url,
+        });
+        pushToast(r.saved ? 'Guardado en Mis Favoritos.' : 'Removido de favoritos.', 'info');
+        void renderVitrinaView(container);
+      });
+    });
+
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-market-fav-animal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.marketFavAnimal;
+        const a = allAnimales.find((x) => x.id === id);
+        if (!a) return;
+        const r = toggleBuyerFavorite({
+          key: `animal::${a.id}`,
+          kind: 'ANIMAL',
+          title: a.nombre || a.identificador_visual,
+          subtitle: `${a.especie} · ${a.raza} · ${a.proposito}`,
+          passportId: a.id,
+          fotoUrl: a.foto_url,
+        });
+        pushToast(r.saved ? 'Ejemplar guardado en Mis Favoritos.' : 'Removido de favoritos.', 'info');
+        void renderVitrinaView(container);
+      });
+    });
+
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-market-fav-lote]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.marketFavLote;
+        const l = allLotes.find((x) => x.id === id);
+        if (!l) return;
+        const r = toggleBuyerFavorite({
+          key: `lote::${l.id}`,
+          kind: 'LOTE',
+          title: `${l.rubro}${l.variedad ? ` (${l.variedad})` : ''}`,
+          subtitle: `Lote ${l.codigo_lote} · ${l.superficie_ha} ha`,
+          passportId: l.id,
+          fotoUrl: l.foto_url,
+        });
+        pushToast(r.saved ? 'Lote guardado en Mis Favoritos.' : 'Removido de favoritos.', 'info');
         void renderVitrinaView(container);
       });
     });

@@ -12,6 +12,7 @@ import {
 } from './lib/pqc.js';
 import {
   enforceRateLimit,
+  ensureAccessLogsSchema,
   getHeaderValue,
   sanitizeEmail,
   sanitizeText,
@@ -327,9 +328,51 @@ export default async function handler(
     }
 
     // ========================================================================
-    // GET /api/admin-pqc?action=logs — Tráfico en vivo, métricas y llaves PQC
+    // GET /api/admin-pqc?action=access_logs — Bitácora de Accesos e IP (SUPER_ADMIN)
+    // GET /api/admin-pqc?action=logs        — Tráfico en vivo, métricas y llaves PQC
     // ========================================================================
     if (req.method === 'GET') {
+      const getAction = getQueryParam('action').toLowerCase();
+      if (getAction === 'access_logs') {
+        await ensureAccessLogsSchema(client);
+        const filterIp = sanitizeText(getQueryParam('ip'), 80).toLowerCase();
+        const filterEmail = sanitizeText(getQueryParam('filter_email'), 120).toLowerCase();
+        const filterEvent = sanitizeText(getQueryParam('event_type'), 40).toUpperCase();
+
+        const accessRes = await client.execute({
+          sql: `SELECT id, user_id, email, entity_type, ip_address, user_agent, event_type, created_at
+                FROM access_logs
+                ORDER BY created_at DESC
+                LIMIT 200`,
+          args: [],
+        });
+
+        const accessLogs = accessRes.rows
+          .map((r) => ({
+            id: String(r.id ?? ''),
+            user_id: r.user_id ? String(r.user_id) : null,
+            email: String(r.email ?? ''),
+            entity_type: r.entity_type ? String(r.entity_type) : null,
+            ip_address: String(r.ip_address ?? 'unknown'),
+            user_agent: String(r.user_agent ?? 'unknown'),
+            event_type: String(r.event_type ?? 'LOGIN_SUCCESS'),
+            created_at: String(r.created_at ?? ''),
+          }))
+          .filter((row) => {
+            if (filterIp && !row.ip_address.toLowerCase().includes(filterIp)) return false;
+            if (filterEmail && !row.email.toLowerCase().includes(filterEmail)) return false;
+            if (filterEvent && filterEvent !== 'ALL' && row.event_type !== filterEvent) return false;
+            return true;
+          });
+
+        res.status(200).json({
+          ok: true,
+          access_logs: accessLogs,
+          total: accessLogs.length,
+        });
+        return;
+      }
+
       const [logsRes, animalesRes, lotesRes] = await Promise.all([
         client.execute({
           sql: `SELECT id, endpoint, method, actor_email, status_code, latency_ms,

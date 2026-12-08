@@ -258,6 +258,13 @@ function mapDemoRoleToDbRole(role: DemoRoleProfile): RolDispositivo {
   return 'PRODUCTOR';
 }
 
+function normalizeClientEntityType(raw: unknown): EntityType {
+  if (raw === 'AGROINDUSTRIA' || raw === 'COMPRADOR' || raw === 'FINCA') {
+    return raw;
+  }
+  return 'FINCA';
+}
+
 export async function mountAuthView(
   root: HTMLElement,
   onAuthenticated: (session: ActiveSession) => void,
@@ -327,6 +334,7 @@ export async function mountAuthView(
   }): string => {
     const isFinca = params.selected === 'FINCA';
     const isAgro = params.selected === 'AGROINDUSTRIA';
+    const isComprador = params.selected === 'COMPRADOR';
     return `
       <div class="space-y-3.5 view-enter">
         <div class="text-center space-y-1">
@@ -335,17 +343,17 @@ export async function mountAuthView(
           </span>
           <h2 class="text-base sm:text-lg font-bold text-[#143022]">¿Cómo te vas a registrar en AgroPass 360?</h2>
           <p class="text-[11px] text-[#556159]">
-            Elige tu perfil para adaptar los campos de alta y mostrarte exclusivamente los planes diseñados para tu operación.
+            Elige tu perfil para adaptar los campos de alta y mostrarte exclusivamente las herramientas diseñadas para ti.
           </p>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
             data-pick-entity="FINCA"
             data-entity-ctx="${params.context}"
             aria-pressed="${isFinca ? 'true' : 'false'}"
-            class="text-left p-4 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
+            class="text-left p-3.5 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
               isFinca
                 ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
                 : 'bg-white/90 text-[#1F2421] border border-stone-200/90 hover:border-[#1b4332]/60 hover:bg-emerald-50/40'
@@ -358,9 +366,9 @@ export async function mountAuthView(
                   isFinca ? 'bg-[#d4af37] text-[#143022]' : 'bg-emerald-500/12 text-emerald-900'
                 }">Opción A</span>
               </div>
-              <p class="text-sm font-bold leading-snug">Soy Finca o Productor</p>
+              <p class="text-sm font-bold leading-snug">Finca / Productor</p>
               <p class="text-[11px] leading-relaxed ${isFinca ? 'text-emerald-100/85' : 'text-[#556159]'}">
-                Productores pecuarios y agrícolas individuales o medianos que registran animales/lotes y venden directo en la vitrina.
+                Registra animales/lotes y emite pasaportes digitales verificables en vitrina.
               </p>
             </div>
             <p class="text-[10px] font-mono font-semibold ${isFinca ? 'text-[#f0d878]' : 'text-[#1b4332]'}">
@@ -373,7 +381,7 @@ export async function mountAuthView(
             data-pick-entity="AGROINDUSTRIA"
             data-entity-ctx="${params.context}"
             aria-pressed="${isAgro ? 'true' : 'false'}"
-            class="text-left p-4 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
+            class="text-left p-3.5 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
               isAgro
                 ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
                 : 'bg-white/90 text-[#1F2421] border border-stone-200/90 hover:border-[#1b4332]/60 hover:bg-emerald-50/40'
@@ -386,13 +394,41 @@ export async function mountAuthView(
                   isAgro ? 'bg-[#d4af37] text-[#143022]' : 'bg-[#F9EBE4] text-[#9C4F32]'
                 }">Opción B</span>
               </div>
-              <p class="text-sm font-bold leading-snug">Soy Agroindustria o Empresa B2B</p>
+              <p class="text-sm font-bold leading-snug">Agroindustria / B2B</p>
               <p class="text-[11px] leading-relaxed ${isAgro ? 'text-emerald-100/85' : 'text-[#556159]'}">
-                Plantas procesadoras, grandes haciendas, asociaciones ganaderas y compradores institucionales con auditoría multi-lote.
+                Auditoría multi-lote, trazabilidad industrial y API criptográfica corporativa.
               </p>
             </div>
             <p class="text-[10px] font-mono font-semibold ${isAgro ? 'text-[#f0d878]' : 'text-[#9C4F32]'}">
-              Plan: Agroindustria / B2B ($80) + API
+              Plan: Agroindustria B2B ($80)
+            </p>
+          </button>
+
+          <button
+            type="button"
+            data-pick-entity="COMPRADOR"
+            data-entity-ctx="${params.context}"
+            aria-pressed="${isComprador ? 'true' : 'false'}"
+            class="text-left p-3.5 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
+              isComprador
+                ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
+                : 'bg-white/90 text-[#1F2421] border border-stone-200/90 hover:border-[#1b4332]/60 hover:bg-emerald-50/40'
+            }"
+          >
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-2xl leading-none">🛒</span>
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                  isComprador ? 'bg-[#d4af37] text-[#143022]' : 'bg-sky-500/12 text-sky-900'
+                }">Opción C</span>
+              </div>
+              <p class="text-sm font-bold leading-snug">Comprador / Visitante</p>
+              <p class="text-[11px] leading-relaxed ${isComprador ? 'text-emerald-100/85' : 'text-[#556159]'}">
+                Consulta vitrina pública, verifica pasaportes QR/NFC, guarda favoritos y contacta directo.
+              </p>
+            </div>
+            <p class="text-[10px] font-mono font-semibold ${isComprador ? 'text-[#f0d878]' : 'text-emerald-700'}">
+              100 % Gratuito · Sin planes ni cobros
             </p>
           </button>
         </div>
@@ -427,7 +463,7 @@ export async function mountAuthView(
 
     root.innerHTML = `
       <div class="auth-atmosphere min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
-        <div class="w-full ${isWideMode ? 'max-w-xl' : 'max-w-md'} space-y-5 view-enter transition-all duration-200">
+        <div class="w-full ${isWideMode ? 'max-w-2xl' : 'max-w-md'} space-y-5 view-enter transition-all duration-200">
           <!-- Tarjeta Principal Estilizada Glassmorphism -->
           <div class="glass-card !bg-white/85 backdrop-blur-xl border border-white/60 rounded-3xl shadow-[0_24px_60px_-15px_rgba(8,24,16,0.52)] overflow-hidden">
             <!-- Halo Superior Decorativo Verde Bosque -> Terracota -->
@@ -475,7 +511,7 @@ export async function mountAuthView(
                   <div class="rounded-2xl p-3.5 bg-emerald-50/90 border border-emerald-200/80 space-y-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <span class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#1b4332] text-white border border-[#d4af37]">
-                        <span>${pendingOnboarding.entityType === 'AGROINDUSTRIA' ? '🏭' : '🚜'}</span>
+                        <span>${pendingOnboarding.entityType === 'AGROINDUSTRIA' ? '🏭' : pendingOnboarding.entityType === 'COMPRADOR' ? '🛒' : '🚜'}</span>
                         <span>Registrando como: ${escapeHtml(getEntityLabel(pendingOnboarding.entityType ?? 'FINCA'))}</span>
                       </span>
                       <button
@@ -504,6 +540,31 @@ export async function mountAuthView(
                   }
 
                   <form id="auth-onboarding-form" class="space-y-3">
+                    ${
+                      pendingOnboarding.entityType === 'COMPRADOR'
+                        ? `
+                      <div class="rounded-2xl px-3.5 py-3 bg-emerald-50/95 border border-emerald-200/80 text-xs text-emerald-950">
+                        <strong>🛒 Cuenta de Comprador / Consultor (100 % Gratis):</strong> No necesitas registrar finca ni seleccionar planes. Solo confirma tu teléfono de contacto opcional y entra directo a la vitrina pública.
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Teléfono / WhatsApp (opcional)</label>
+                        <input
+                          name="telefono"
+                          type="tel"
+                          value="${escapeHtml(pendingOnboarding.telefono)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="+58 412-555-0192"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        ${busy ? 'disabled' : ''}
+                        class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold shadow-md transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                      >
+                        ${busy ? 'Activando acceso…' : 'Entrar a la Vitrina Pública →'}
+                      </button>
+                    `
+                        : `
                     <div>
                       <label class="block text-xs font-semibold text-[#3C4B42] mb-1">
                         ${
@@ -701,6 +762,8 @@ export async function mountAuthView(
                     >
                       <span>${busy ? 'Guardando en Turso…' : 'Guardar y Entrar al Panel'}</span>
                     </button>
+                    `
+                    }
                   </form>
                 </div>
               `
@@ -1013,7 +1076,7 @@ export async function mountAuthView(
                 }
                 <div class="rounded-2xl px-3.5 py-2.5 bg-[#E9F2EC] border border-[#B7E4C7] flex flex-wrap items-center justify-between gap-2">
                   <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#143022]">
-                    <span>${selectedRegisterEntity === 'AGROINDUSTRIA' ? '🏭' : '🚜'}</span>
+                    <span>${selectedRegisterEntity === 'AGROINDUSTRIA' ? '🏭' : selectedRegisterEntity === 'COMPRADOR' ? '🛒' : '🚜'}</span>
                     <span>Registrando como: ${escapeHtml(getEntityLabel(selectedRegisterEntity))}</span>
                   </span>
                   <button
@@ -1083,7 +1146,20 @@ export async function mountAuthView(
                   </div>
 
                   ${
-                    selectedRegisterEntity === 'AGROINDUSTRIA'
+                    selectedRegisterEntity === 'COMPRADOR'
+                      ? `
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Teléfono / WhatsApp (opcional)</label>
+                      <input
+                        name="telefono"
+                        type="tel"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="Ej. +58 412-555-0192"
+                      />
+                    </div>
+                    <input type="hidden" name="rol" value="INSPECTOR" />
+                  `
+                      : selectedRegisterEntity === 'AGROINDUSTRIA'
                       ? `
                     <div>
                       <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Razón Social de la Empresa / Agroindustria *</label>
@@ -1277,12 +1353,12 @@ export async function mountAuthView(
       });
     });
 
-    // Paso 1 Obligatorio: Seleccionar Perfil (FINCA vs AGROINDUSTRIA)
+    // Paso 1 Obligatorio: Seleccionar Perfil (FINCA | AGROINDUSTRIA | COMPRADOR)
     root.querySelectorAll<HTMLButtonElement>('[data-pick-entity]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const picked = btn.dataset.pickEntity as EntityType;
         const ctx = btn.dataset.entityCtx;
-        if (picked !== 'FINCA' && picked !== 'AGROINDUSTRIA') return;
+        if (picked !== 'FINCA' && picked !== 'AGROINDUSTRIA' && picked !== 'COMPRADOR') return;
         feedbackMsg = '';
         if (ctx === 'onboarding' && pendingOnboarding) {
           pendingOnboarding = {
@@ -1290,9 +1366,11 @@ export async function mountAuthView(
             entityType: picked,
             planTier: getDefaultPlanForEntity(picked),
             rolUnidad:
-              picked === 'AGROINDUSTRIA'
-                ? 'Director / Comprador B2B'
-                : 'Productor / Propietario',
+              picked === 'COMPRADOR'
+                ? 'Comprador / Visitante'
+                : picked === 'AGROINDUSTRIA'
+                  ? 'Director / Comprador B2B'
+                  : 'Productor / Propietario',
           };
         } else {
           selectedRegisterEntity = picked;
@@ -1567,7 +1645,7 @@ export async function mountAuthView(
         }
 
         const u = payload.user;
-        const resolvedEntity: EntityType = u.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA';
+        const resolvedEntity: EntityType = normalizeClientEntityType(u.entity_type);
         completeSignIn({
           email: u.email,
           nombre: u.name,
@@ -1651,7 +1729,7 @@ export async function mountAuthView(
           };
           if (apiRes.ok && apiData.ok && apiData.user) {
             const u = apiData.user;
-            const resolvedEntity: EntityType = u.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA';
+            const resolvedEntity: EntityType = normalizeClientEntityType(u.entity_type);
             completeSignIn({
               email: u.email,
               nombre: u.name,
@@ -1836,11 +1914,13 @@ export async function mountAuthView(
       const email = String(fd.get('email') || '').trim().toLowerCase();
       const password = String(fd.get('password') || '');
       const fincaNombre = String(fd.get('finca_nombre') || '').trim();
+      const telefonoReg = String(fd.get('telefono') || '').trim();
       const codigoEstado = String(fd.get('codigo_estado') || 'VE-G');
       const rol = String(fd.get('rol') || 'PRODUCTOR') as DemoRoleProfile;
       const codigoSanitario = String(fd.get('codigo_sanitario') || '').trim();
       const rif = String(fd.get('rif') || '').trim().toUpperCase();
       const sectorIndustrial = String(fd.get('sector_industrial') || '').trim();
+      const isCompradorReg = selectedRegisterEntity === 'COMPRADOR';
 
       if (password.length < 8) {
         feedbackKind = 'error';
@@ -1863,7 +1943,7 @@ export async function mountAuthView(
       try {
         const db = await getLocalDb();
         const nowIso = new Date().toISOString();
-        const unidadId = generateUUIDv7();
+        const unidadId = isCompradorReg ? '' : generateUUIDv7();
         const estadoInfo = ESTADOS_VENEZUELA.find((st) => st.code === codigoEstado);
         const ubicacionTexto = estadoInfo ? `${estadoInfo.name}, Venezuela` : 'Venezuela';
 
@@ -1878,10 +1958,11 @@ export async function mountAuthView(
             password,
             entity_type: selectedRegisterEntity,
             plan_tier: selectedRegisterPlan,
-            finca: fincaNombre,
-            ubicacion: ubicacionTexto,
-            unidad_id: unidadId,
-            rol,
+            finca: isCompradorReg ? undefined : fincaNombre,
+            ubicacion: isCompradorReg ? undefined : ubicacionTexto,
+            telefono: telefonoReg || undefined,
+            unidad_id: isCompradorReg ? undefined : unidadId,
+            rol: isCompradorReg ? 'INSPECTOR' : rol,
             codigo_sanitario: selectedRegisterEntity === 'FINCA' ? codigoSanitario || undefined : undefined,
             rif: selectedRegisterEntity === 'AGROINDUSTRIA' ? rif : undefined,
             sector_industrial:
@@ -1898,6 +1979,7 @@ export async function mountAuthView(
             rol: DemoRoleProfile;
             finca?: string | null;
             ubicacion?: string | null;
+            telefono?: string | null;
             empresa_slug?: string | null;
             rol_unidad?: string | null;
             unidad_id?: string | null;
@@ -1914,23 +1996,26 @@ export async function mountAuthView(
         }
 
         const createdUser = regPayload.user;
-        const resolvedUnidadId = createdUser.unidad_id || unidadId;
-        const resolvedEntity: EntityType =
-          createdUser.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : selectedRegisterEntity;
+        const resolvedEntity: EntityType = normalizeClientEntityType(
+          createdUser.entity_type ?? selectedRegisterEntity,
+        );
+        const resolvedUnidadId = isCompradorReg ? '' : createdUser.unidad_id || unidadId;
         const resolvedPlan: PlanTier =
           createdUser.plan_tier || selectedRegisterPlan || getDefaultPlanForEntity(resolvedEntity);
 
-        const nuevaUnidad: UnidadProduccionRecord = {
-          id: resolvedUnidadId,
-          nombre: fincaNombre,
-          codigo_estado: codigoEstado,
-          municipio: estadoInfo?.name ?? 'Capital',
-          vocacion: 'MIXTA',
-          propietario_nombre: nombre,
-          created_at: nowIso,
-          updated_at: nowIso,
-        };
-        await db.put('unidades_produccion', nuevaUnidad);
+        if (!isCompradorReg && resolvedUnidadId) {
+          const nuevaUnidad: UnidadProduccionRecord = {
+            id: resolvedUnidadId,
+            nombre: fincaNombre,
+            codigo_estado: codigoEstado,
+            municipio: estadoInfo?.name ?? 'Capital',
+            vocacion: 'MIXTA',
+            propietario_nombre: nombre,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          await db.put('unidades_produccion', nuevaUnidad);
+        }
 
         // 2. Mantener intacto el flujo WebAuthn / Passkeys + Certificado Mini-PKI local
         const reg = await registerWebAuthnDeviceCredential({
@@ -1940,8 +2025,8 @@ export async function mountAuthView(
         });
         await issueLocalDelegationCertificate({
           credentialId: reg.credentialId,
-          unidadId: resolvedUnidadId,
-          rol: mapDemoRoleToDbRole(rol),
+          unidadId: resolvedUnidadId || null,
+          rol: mapDemoRoleToDbRole(createdUser.rol),
           titularNombre: nombre,
           codigoEstado,
         });
@@ -1952,7 +2037,7 @@ export async function mountAuthView(
           email,
           passwordHash,
           nombre,
-          rol,
+          rol: createdUser.rol,
           credentialId: reg.credentialId,
           unidadId: resolvedUnidadId,
           codigoEstado,
@@ -1969,15 +2054,16 @@ export async function mountAuthView(
           rol: createdUser.rol,
           credentialId: reg.credentialId,
           unidadId: resolvedUnidadId,
-          finca: createdUser.finca || fincaNombre,
-          ubicacion: createdUser.ubicacion || ubicacionTexto,
-          empresaSlug: createdUser.empresa_slug || undefined,
+          telefono: createdUser.telefono || telefonoReg || undefined,
+          finca: isCompradorReg ? undefined : createdUser.finca || fincaNombre,
+          ubicacion: isCompradorReg ? undefined : createdUser.ubicacion || ubicacionTexto,
+          empresaSlug: isCompradorReg ? undefined : createdUser.empresa_slug || undefined,
           rolUnidad: createdUser.rol_unidad || undefined,
           entityType: resolvedEntity,
           planTier: resolvedPlan,
-          codigoSanitario: createdUser.codigo_sanitario || codigoSanitario || undefined,
-          rif: createdUser.rif || rif || undefined,
-          sectorIndustrial: createdUser.sector_industrial || sectorIndustrial || undefined,
+          codigoSanitario: isCompradorReg ? undefined : createdUser.codigo_sanitario || codigoSanitario || undefined,
+          rif: isCompradorReg ? undefined : createdUser.rif || rif || undefined,
+          sectorIndustrial: isCompradorReg ? undefined : createdUser.sector_industrial || sectorIndustrial || undefined,
           provider: 'LOCAL',
           authenticatedAt: nowIso,
         });
@@ -2081,16 +2167,18 @@ export async function mountAuthView(
             });
           }
 
-          const resolvedGoogleEntity: EntityType =
-            payload.user.entity_type === 'AGROINDUSTRIA'
-              ? 'AGROINDUSTRIA'
-              : selectedRegisterEntity ?? 'FINCA';
+          const resolvedGoogleEntity: EntityType = normalizeClientEntityType(
+            payload.user.entity_type ?? selectedRegisterEntity ?? 'FINCA',
+          );
           const resolvedGooglePlan: PlanTier =
             payload.user.plan_tier ||
             (selectedRegisterEntity ? selectedRegisterPlan : getDefaultPlanForEntity(resolvedGoogleEntity));
 
-          // Si aún no tiene finca o ubicación en Turso, desplegar Onboarding obligatorio (con Paso 1 de Perfil)
-          if (payload.needsOnboarding || !payload.user.finca || !payload.user.ubicacion) {
+          // Si es COMPRADOR, entra directo sin onboarding de finca; si es FINCA/AGROINDUSTRIA sin datos, despliega Onboarding
+          if (
+            resolvedGoogleEntity !== 'COMPRADOR' &&
+            (payload.needsOnboarding || !payload.user.finca || !payload.user.ubicacion)
+          ) {
             busy = false;
             showGoogleOfficialButton = false;
             feedbackMsg = '';
@@ -2114,7 +2202,9 @@ export async function mountAuthView(
               latitud: payload.user.latitud ?? null,
               longitud: payload.user.longitud ?? null,
               ubicacionPublica: Number(payload.user.ubicacion_publica ?? 0) === 1,
-              entityType: selectedRegisterEntity ?? (payload.user.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : null),
+              entityType:
+                selectedRegisterEntity ??
+                (payload.user.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : null),
               entityConfirmed: Boolean(selectedRegisterEntity && registerProfileConfirmed),
               planTier: resolvedGooglePlan,
               codigoSanitario: payload.user.codigo_sanitario ?? '',
@@ -2331,9 +2421,57 @@ export async function mountAuthView(
 
         const formEl = e.currentTarget as HTMLFormElement;
         const fd = new FormData(formEl);
+        const telefono = String(fd.get('telefono') || '').trim();
+
+        // Alta simplificada para COMPRADOR desde Onboarding Google (sin finca ni planes)
+        if (chosenEntity === 'COMPRADOR') {
+          busy = true;
+          feedbackKind = 'info';
+          feedbackMsg = 'Activando tu acceso gratuito de Comprador en Turso…';
+          render();
+          try {
+            const nowIso = new Date().toISOString();
+            await fetch('/api/empresa', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-User-Email': pendingOnboarding.email,
+                'X-User-Id': pendingOnboarding.credentialId,
+              },
+              body: JSON.stringify({
+                email: pendingOnboarding.email,
+                usuario_id: pendingOnboarding.credentialId,
+                nombre: pendingOnboarding.nombre,
+                telefono: telefono || undefined,
+                entity_type: 'COMPRADOR',
+                plan_tier: 'GRATIS_COMPRADOR',
+              }),
+            });
+            completeSignIn({
+              email: pendingOnboarding.email,
+              nombre: pendingOnboarding.nombre,
+              telefono: telefono || undefined,
+              entityType: 'COMPRADOR',
+              planTier: 'GRATIS_COMPRADOR',
+              rolUnidad: 'Comprador / Visitante',
+              rol: 'INSPECTOR',
+              credentialId: pendingOnboarding.credentialId,
+              unidadId: '',
+              provider: 'GOOGLE',
+              authenticatedAt: nowIso,
+            });
+          } catch (err) {
+            busy = false;
+            feedbackKind = 'error';
+            feedbackMsg =
+              err instanceof Error ? err.message : 'Error activando perfil comprador.';
+            render();
+          }
+          return;
+        }
+
         const finca = String(fd.get('finca') || '').trim();
         const ubicacion = String(fd.get('ubicacion') || '').trim();
-        const telefono = String(fd.get('telefono') || '').trim();
         const correoContacto =
           String(fd.get('correo_contacto') || '').trim() || pendingOnboarding.email;
         const sitioWeb = String(fd.get('sitio_web') || '').trim();

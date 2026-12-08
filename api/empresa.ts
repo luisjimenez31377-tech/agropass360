@@ -288,7 +288,8 @@ export default async function handler(
     if (rawEntityProvided && !parsedEntityType) {
       res.status(400).json({
         ok: false,
-        error: 'Valor de `entity_type` inválido. Debe ser `FINCA` o `AGROINDUSTRIA`.',
+        error:
+          'Valor de `entity_type` inválido. Debe ser `FINCA`, `AGROINDUSTRIA` o `COMPRADOR`.',
       });
       return;
     }
@@ -296,6 +297,106 @@ export default async function handler(
     const rif = sanitizeOptionalText(body.rif, 40);
     const sectorIndustrial = sanitizeOptionalText(body.sector_industrial, 120);
     const nowIso = new Date().toISOString();
+
+    // Actualización simplificada de perfil para COMPRADOR (solo nombre y teléfono, sin finca ni planes)
+    if (email && parsedEntityType === 'COMPRADOR' && !finca) {
+      if (!tursoUrl) {
+        res.status(503).json({
+          ok: false,
+          error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
+        });
+        return;
+      }
+      const buyerClient = createClient({
+        url: tursoUrl,
+        authToken: tursoToken || undefined,
+      });
+      try {
+        await ensureEmpresaSchema(buyerClient);
+        const allowedRate = await enforceRateLimit({
+          req,
+          res,
+          tier: 'WRITE',
+          endpoint: '/api/empresa',
+          client: buyerClient,
+          actorHint: actorEmail,
+        });
+        if (!allowedRate) return;
+
+        const ownership = await verifyStrictResourceOwnership({
+          client: buyerClient,
+          endpoint: '/api/empresa',
+          method: req.method || 'POST',
+          actorEmail,
+          actorUserId,
+          targetOwnerEmail: email,
+          resourceDesc: `perfil comprador (${email})`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para modificar el perfil de otra cuenta.',
+          });
+          return;
+        }
+
+        const existingBuyer = await buyerClient.execute({
+          sql: `SELECT id, nombre, telefono FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+          args: [email],
+        });
+        const finalNombre =
+          nombre ||
+          (existingBuyer.rows[0]?.nombre
+            ? String(existingBuyer.rows[0].nombre)
+            : email.split('@')[0]);
+        const finalTelefono =
+          telefono ||
+          (existingBuyer.rows[0]?.telefono ? String(existingBuyer.rows[0].telefono) : null);
+
+        if (existingBuyer.rows.length > 0) {
+          await buyerClient.execute({
+            sql: `UPDATE usuarios
+                  SET nombre = ?, telefono = ?, entity_type = 'COMPRADOR',
+                      plan_tier = 'GRATIS_COMPRADOR', rol_unidad = 'Comprador / Visitante',
+                      updated_at = ?
+                  WHERE id = ?`,
+            args: [finalNombre, finalTelefono, nowIso, String(existingBuyer.rows[0].id)],
+          });
+        } else {
+          const newId =
+            actorUserId || `user-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          await buyerClient.execute({
+            sql: `INSERT INTO usuarios (
+              id, email, nombre, rol, provider, telefono, correo_contacto,
+              rol_unidad, entity_type, plan_tier, created_at, updated_at
+            ) VALUES (?, ?, ?, 'INSPECTOR', 'LOCAL', ?, ?, 'Comprador / Visitante', 'COMPRADOR', 'GRATIS_COMPRADOR', ?, ?)`,
+            args: [newId, email, finalNombre, finalTelefono, email, nowIso, nowIso],
+          });
+        }
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          empresa: {
+            email,
+            nombre: finalNombre,
+            telefono: finalTelefono,
+            entity_type: 'COMPRADOR',
+            plan_tier: 'GRATIS_COMPRADOR',
+            rol_unidad: 'Comprador / Visitante',
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: `Error guardando perfil comprador en Turso: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        buyerClient.close();
+      }
+      return;
+    }
 
     // Actualización dedicada de plan_tier / entity_type desde la sección Planes del perfil
     if (email && (body.plan_tier || parsedEntityType) && !logoEmpresaUrl && (!finca || !ubicacion || !telefono)) {

@@ -33,11 +33,108 @@ import {
   refreshTelemetry,
 } from '../state';
 
-type AdminSubTab = 'monetizacion' | 'unidades' | 'animales' | 'cultivos' | 'usuarios';
+type AdminSubTab = 'monetizacion' | 'unidades' | 'animales' | 'cultivos' | 'usuarios' | 'accesos';
+
+interface AccessLogRow {
+  id: string;
+  user_id: string | null;
+  email: string;
+  entity_type: string | null;
+  ip_address: string;
+  user_agent: string;
+  event_type: string;
+  created_at: string;
+}
 
 let activeAdminTab: AdminSubTab = 'monetizacion';
+let accessLogsCache: AccessLogRow[] = [];
+let accessLogsLoaded = false;
+let accessLogsLoading = false;
+let accessLogsError = '';
+let accessFilterIp = '';
+let accessFilterEmail = '';
+let accessFilterEvent = 'ALL';
+
+function summarizeUserAgent(ua: string): string {
+  if (!ua || ua === 'unknown') return 'Desconocido';
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iOS/i.test(ua)
+      ? 'iOS'
+      : /Windows/i.test(ua)
+        ? 'Windows'
+        : /Mac OS X/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Otro OS';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /OPR\//i.test(ua)
+      ? 'Opera'
+      : /Chrome\//i.test(ua)
+        ? 'Chrome'
+        : /Firefox\//i.test(ua)
+          ? 'Firefox'
+          : /Safari\//i.test(ua)
+            ? 'Safari'
+            : 'Cliente HTTP';
+  return `${browser} · ${os}`;
+}
+
+async function fetchAccessLogsFromTurso(): Promise<void> {
+  const session = appState.currentSession;
+  if (!session) return;
+  accessLogsLoading = true;
+  accessLogsError = '';
+  try {
+    const token = btoa(
+      JSON.stringify({
+        email: session.email,
+        usuario_id: session.credentialId,
+        username: session.nombre,
+      }),
+    );
+    const params = new URLSearchParams({
+      action: 'access_logs',
+      email: session.email,
+      usuario_id: session.credentialId,
+      username: session.nombre,
+    });
+    const res = await fetch(`/api/admin-pqc?${params.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'X-User-Email': session.email,
+        'X-Actor-Email': session.email,
+        'X-User-Id': session.credentialId,
+        'X-User-Name': session.nombre,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      access_logs?: AccessLogRow[];
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || 'No se pudo cargar la bitácora de accesos.');
+    }
+    accessLogsCache = payload.access_logs ?? [];
+    accessLogsLoaded = true;
+  } catch (err) {
+    accessLogsError = err instanceof Error ? err.message : String(err);
+  } finally {
+    accessLogsLoading = false;
+  }
+}
 
 export async function renderAdminView(container: HTMLElement): Promise<void> {
+  if (activeAdminTab === 'accesos' && !accessLogsLoaded && !accessLogsLoading) {
+    await fetchAccessLogsFromTurso();
+  }
+
   const db = await getLocalDb();
   const [unidades, animales, lotes, credenciales, planes, monetizacionRaw] = await Promise.all([
     db.getAll('unidades_produccion'),
@@ -88,6 +185,7 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           ${tabBtn('animales', '🐄 Animales', animales.length)}
           ${tabBtn('cultivos', '🌾 Cultivos', lotes.length)}
           ${tabBtn('usuarios', '🔐 Usuarios / PKI', credenciales.length)}
+          ${tabBtn('accesos', '🛡️ Bitácora de Accesos e IP', accessLogsLoaded ? accessLogsCache.length : undefined)}
         </div>
       </section>
 
@@ -449,7 +547,8 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           </div>
         </section>
       `
-                : `
+                : activeAdminTab === 'usuarios'
+                  ? `
         <section class="agro-card p-5 space-y-5">
           <h3 class="text-lg font-bold text-[#1B4332]">CRUD de Usuarios y Certificados Mini-PKI</h3>
           <form id="form-new-cred" class="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
@@ -505,6 +604,142 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           </div>
         </section>
       `
+                  : ''
+      }
+      ${
+        activeAdminTab === 'accesos'
+          ? (() => {
+              const filteredLogs = accessLogsCache.filter((log) => {
+                if (
+                  accessFilterIp.trim() &&
+                  !log.ip_address.toLowerCase().includes(accessFilterIp.trim().toLowerCase())
+                ) {
+                  return false;
+                }
+                if (
+                  accessFilterEmail.trim() &&
+                  !log.email.toLowerCase().includes(accessFilterEmail.trim().toLowerCase())
+                ) {
+                  return false;
+                }
+                if (accessFilterEvent !== 'ALL' && log.event_type !== accessFilterEvent) {
+                  return false;
+                }
+                return true;
+              });
+
+              const eventBadge = (ev: string): string => {
+                if (ev === 'LOGIN_SUCCESS') {
+                  return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-900 border border-emerald-500/30">✔ LOGIN_SUCCESS</span>`;
+                }
+                if (ev === 'REGISTER') {
+                  return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600/15 text-emerald-950 border border-emerald-600/30">★ REGISTER</span>`;
+                }
+                if (ev === 'LOGIN_FAILED') {
+                  return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">✖ LOGIN_FAILED</span>`;
+                }
+                return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">🔑 ${escapeHtml(ev)}</span>`;
+              };
+
+              return `
+                <section class="agro-card p-5 sm:p-6 space-y-4">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <h3 class="text-lg font-bold text-[#1B4332]">🛡️ Bitácora de Accesos e IP (Turso · access_logs)</h3>
+                      <p class="text-xs text-[#5C645E]">
+                        Auditoría exclusiva <span class="font-mono font-bold">SUPER_ADMIN</span> de inicios de sesión, registros y solicitudes OTP con IP real y dispositivo.
+                      </p>
+                    </div>
+                    <button type="button" id="btn-refresh-access-logs" class="agro-btn-primary text-xs self-start sm:self-center">
+                      <span>${accessLogsLoading ? 'Cargando…' : '🔄 Actualizar Bitácora'}</span>
+                    </button>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 p-3.5 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
+                    <input
+                      type="text"
+                      id="filter-access-ip"
+                      value="${escapeHtml(accessFilterIp)}"
+                      placeholder="Filtrar por IP (ej. 190.72...)"
+                      class="agro-input text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      id="filter-access-email"
+                      value="${escapeHtml(accessFilterEmail)}"
+                      placeholder="Filtrar por correo..."
+                      class="agro-input text-xs"
+                    />
+                    <select id="filter-access-event" class="agro-input text-xs font-semibold">
+                      <option value="ALL" ${accessFilterEvent === 'ALL' ? 'selected' : ''}>Todos los estados</option>
+                      <option value="LOGIN_SUCCESS" ${accessFilterEvent === 'LOGIN_SUCCESS' ? 'selected' : ''}>✔ LOGIN_SUCCESS</option>
+                      <option value="LOGIN_FAILED" ${accessFilterEvent === 'LOGIN_FAILED' ? 'selected' : ''}>✖ LOGIN_FAILED</option>
+                      <option value="REGISTER" ${accessFilterEvent === 'REGISTER' ? 'selected' : ''}>★ REGISTER</option>
+                      <option value="OTP_REQUEST" ${accessFilterEvent === 'OTP_REQUEST' ? 'selected' : ''}>🔑 OTP_REQUEST</option>
+                    </select>
+                    <button type="button" id="btn-apply-access-filters" class="agro-btn-secondary text-xs">
+                      🔍 Aplicar Filtros (${filteredLogs.length})
+                    </button>
+                  </div>
+
+                  ${
+                    accessLogsError
+                      ? `<div class="rounded-xl p-3 bg-red-50 border border-red-200 text-xs font-semibold text-red-800">⚠️ ${escapeHtml(accessLogsError)}</div>`
+                      : filteredLogs.length === 0
+                        ? `<p class="text-xs text-[#5C645E] py-6 text-center rounded-2xl bg-[#FCFBF8] border border-dashed border-[#D5CEC0]">
+                            No hay registros en <span class="font-mono">access_logs</span> que coincidan con el filtro actual.
+                          </p>`
+                        : `
+                          <div class="overflow-x-auto rounded-2xl border border-[#E2DDD2]">
+                            <table class="w-full text-left text-xs">
+                              <thead class="bg-[#1B4332] text-white text-[11px] uppercase tracking-wider">
+                                <tr>
+                                  <th class="px-3 py-2.5">Fecha / Hora</th>
+                                  <th class="px-3 py-2.5">Dirección IP</th>
+                                  <th class="px-3 py-2.5">Usuario / Correo</th>
+                                  <th class="px-3 py-2.5">Perfil</th>
+                                  <th class="px-3 py-2.5">Evento</th>
+                                  <th class="px-3 py-2.5">Dispositivo / Navegador</th>
+                                </tr>
+                              </thead>
+                              <tbody class="divide-y divide-[#E2DDD2] bg-white">
+                                ${filteredLogs
+                                  .map(
+                                    (row) => `
+                                      <tr class="hover:bg-[#F6F4EE]/70">
+                                        <td class="px-3 py-2.5 font-mono text-[11px] whitespace-nowrap text-[#5C645E]">
+                                          ${escapeHtml(row.created_at.slice(0, 19).replace('T', ' '))}
+                                        </td>
+                                        <td class="px-3 py-2.5 font-mono font-bold text-[#143022] whitespace-nowrap">
+                                          ${escapeHtml(row.ip_address)}
+                                        </td>
+                                        <td class="px-3 py-2.5 font-mono text-[#1F2421] break-all">
+                                          ${escapeHtml(row.email)}
+                                        </td>
+                                        <td class="px-3 py-2.5 whitespace-nowrap">
+                                          <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F6F4EE] border border-[#E2DDD2] text-[#1B4332]">
+                                            ${escapeHtml(row.entity_type || 'N/A')}
+                                          </span>
+                                        </td>
+                                        <td class="px-3 py-2.5 whitespace-nowrap">
+                                          ${eventBadge(row.event_type)}
+                                        </td>
+                                        <td class="px-3 py-2.5 text-[11px] text-[#5C645E]" title="${escapeHtml(row.user_agent)}">
+                                          ${escapeHtml(summarizeUserAgent(row.user_agent))}
+                                        </td>
+                                      </tr>
+                                    `,
+                                  )
+                                  .join('')}
+                              </tbody>
+                            </table>
+                          </div>
+                        `
+                  }
+                </section>
+              `;
+            })()
+          : ''
       }
     </div>
   `;
@@ -516,6 +751,22 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
       void renderAdminView(container);
     });
   });
+
+  // Bitácora de Accesos e IP: recargar y filtrar
+  container.querySelector('#btn-refresh-access-logs')?.addEventListener('click', async () => {
+    await fetchAccessLogsFromTurso();
+    void renderAdminView(container);
+  });
+
+  const applyAccessFilters = (): void => {
+    accessFilterIp = container.querySelector<HTMLInputElement>('#filter-access-ip')?.value ?? '';
+    accessFilterEmail = container.querySelector<HTMLInputElement>('#filter-access-email')?.value ?? '';
+    accessFilterEvent = container.querySelector<HTMLSelectElement>('#filter-access-event')?.value ?? 'ALL';
+    void renderAdminView(container);
+  };
+
+  container.querySelector('#btn-apply-access-filters')?.addEventListener('click', applyAccessFilters);
+  container.querySelector('#filter-access-event')?.addEventListener('change', applyAccessFilters);
 
   // Interruptor monetizacion_activa
   container.querySelector('#btn-toggle-monetizacion')?.addEventListener('click', async () => {

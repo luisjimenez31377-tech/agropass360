@@ -91,21 +91,25 @@ export const CONDITIONAL_PLANS: Record<EntityType, PlanDefinition[]> = {
       ctaLabel: 'Activar Plan Agroindustria ($80/mes)',
     },
   ],
+  COMPRADOR: [],
 };
 
 export function getEntityLabel(entityType: EntityType): string {
+  if (entityType === 'COMPRADOR') return 'Comprador / Visitante';
   return entityType === 'AGROINDUSTRIA'
     ? 'Agroindustria / Empresa B2B'
     : 'Finca / Productor';
 }
 
 export function getPlanLabel(planTier: PlanTier): string {
+  if (planTier === 'GRATIS_COMPRADOR') return 'Acceso 100 % Gratuito ($0)';
   if (planTier === 'FINCA_PRO') return 'Plan Finca Pro ($20/mes)';
   if (planTier === 'AGROINDUSTRIA_B2B') return 'Plan Agroindustria / B2B ($80/mes)';
   return 'Plan Semilla ($0/mes)';
 }
 
 export function getDefaultPlanForEntity(entityType: EntityType): PlanTier {
+  if (entityType === 'COMPRADOR') return 'GRATIS_COMPRADOR';
   return entityType === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA_B2B' : 'SEMILLA';
 }
 
@@ -115,6 +119,13 @@ export function renderConditionalPlansHtml(params: {
   mode: 'onboarding' | 'perfil';
   bcvRate?: number;
 }): string {
+  if (params.entityType === 'COMPRADOR') {
+    return `
+      <div class="rounded-2xl px-4 py-3 bg-emerald-50/95 border border-emerald-200/90 text-xs text-emerald-950 leading-relaxed">
+        <strong>🛒 Acceso 100 % Gratuito para Compradores y Consultores:</strong> Sin planes, sin suscripciones ni cobros. Podrás explorar la vitrina pública verificada, auditar pasaportes QR/NFC en tiempo real, guardar favoritos y contactar directo a los productores.
+      </div>
+    `;
+  }
   const rate = params.bcvRate ?? appState.bcvRate;
   const plans = CONDITIONAL_PLANS[params.entityType];
   const gridCols = plans.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1';
