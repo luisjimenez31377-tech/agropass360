@@ -177,6 +177,7 @@ export default async function handler(
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -216,6 +217,41 @@ export default async function handler(
     const ubicacionPublica =
       body.ubicacion_publica === true || body.ubicacion_publica === 1 ? 1 : 0;
     const nowIso = new Date().toISOString();
+
+    // Actualización rápida dedicada de logotipo de empresa sin requerir todos los campos del formulario
+    if (email && logoEmpresaUrl && (!finca || !ubicacion || !telefono)) {
+      if (!tursoUrl) {
+        res.status(503).json({
+          ok: false,
+          error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
+        });
+        return;
+      }
+      const logoClient = createClient({
+        url: tursoUrl,
+        authToken: tursoToken || undefined,
+      });
+      try {
+        await ensureEmpresaSchema(logoClient);
+        await logoClient.execute({
+          sql: `UPDATE usuarios SET logo_empresa_url = ?, updated_at = ? WHERE LOWER(email) = ?`,
+          args: [logoEmpresaUrl, nowIso, email],
+        });
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          empresa: { email, logo_empresa_url: logoEmpresaUrl },
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: `Error guardando logo en Turso: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        logoClient.close();
+      }
+      return;
+    }
 
     if (!email || !finca || !ubicacion || !telefono) {
       res.status(400).json({

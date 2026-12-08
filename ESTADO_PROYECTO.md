@@ -1,6 +1,5 @@
 # Estado del Proyecto — AgroPass 360
 
-- **FASE 1 COMPLETADA:** Onboarding obligatorio de Unidad Productiva tras Google OAuth, persistencia 100 % en Turso + Cloudflare R2 (`GET /api/health` verificado), resolución automática de llaves foráneas y rol `SUPER_ADMIN` unificado.
-- **Logo Circular Personalizado de Finca/Empresa:** Selector opcional (Galería y Cámara) en onboarding (`authView.ts`) y perfil (`perfilView.ts`) con compresión automática a WebP cuadrado en Cloudflare R2 (`logo_empresa_url`) y avatar circular con borde dorado `#d4af37` en `/empresa/:slug`.
-- **Geolocalización GPS Opcional Autorizada:** Columnas `latitud`, `longitud` y `ubicacion_publica` en Turso, botón **"Capturar Ubicación GPS Actual"** (`enableHighAccuracy: true`) e interruptor de autorización pública; botón **"Ver Ubicación en Mapa"** (Google Maps) visible únicamente cuando `ubicacion_publica === 1`.
-- **Pasaportes QR / NFC Públicos:** URLs absolutas `https://agropass360.vercel.app/v/<token>` y `/empresa/<slug>`, imágenes `object-contain` sin recorte, QR persistente en inventario y flujo completo Web Share + NFC.
+- **Subida directa de Logo en Perfil (`perfilView.ts`):** Avatar circular interactivo (88×88px con borde dorado) acompañado de los botones táctiles **"🖼️ Subir Logo (Galería)"** y **"📸 Tomar Foto del Logo"**, con vista previa inmediata, indicador `Subiendo logo a R2...` y guardado automático en Turso (`POST /api/empresa`).
+- **Vitrina Pública Sincronizada (`publicEmpresaView.ts`, `api/empresa.ts`):** `GET /api/empresa` responde con `Cache-Control: no-store` y `logo_empresa_url`, mostrando el logotipo real en el avatar circular dorado con respaldo automático a iniciales solo si falla la carga de la imagen.
+- **Fase 1 Completa en Producción:** Google OAuth con upsert automático + `SUPER_ADMIN`, persistencia 100 % en Turso + Cloudflare R2, GPS opcional autorizado y pasaportes públicos QR/NFC (`/v/:id` y `/empresa/:slug`).

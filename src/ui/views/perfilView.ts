@@ -89,6 +89,13 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   const longitudActual = session.longitud ?? null;
   const ubicacionPublicaActual = Boolean(session.ubicacionPublica);
   const empresaSlugActual = session.empresaSlug ?? '';
+  const empresaInitials =
+    (fincaActual || session.nombre)
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? '')
+      .join('') || 'AP';
   const publicVitrinaUrl = empresaSlugActual
     ? buildPublicUrl(`/empresa/${encodeURIComponent(empresaSlugActual)}`)
     : '';
@@ -107,8 +114,8 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
 
   container.innerHTML = `
     <div class="space-y-6">
-      <!-- Encabezado de Vista -->
-      <section class="agro-card p-5 sm:p-6 bg-gradient-to-br from-white via-[#FCFBF8] to-[#F4EFE6]">
+      <!-- Encabezado de Vista + Logo Circular Interactivo de la Empresa -->
+      <section class="agro-card p-5 sm:p-6 bg-gradient-to-br from-white via-[#FCFBF8] to-[#F4EFE6] space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div class="min-w-0">
             <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
@@ -116,7 +123,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
               <span>Mi Perfil y Seguridad Biométrica</span>
             </span>
             <h2 class="mt-2.5 text-2xl font-bold text-[#1B4332] tracking-tight">
-              ${escapeHtml(session.nombre)}
+              ${escapeHtml(fincaActual || session.nombre)}
             </h2>
             <p class="mt-0.5 text-xs sm:text-sm text-[#5C645E] break-all">
               <span class="font-mono">${escapeHtml(session.email)}</span> · Rol <span class="font-mono font-bold text-[#7F4F24]">${escapeHtml(session.rol)}</span>
@@ -129,6 +136,65 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           }">
             ${onlineNow ? '● En Línea · Turso + R2' : '● Sin Conexión'}
           </span>
+        </div>
+
+        <!-- Avatar Circular del Logo de la Empresa + Botones Visibles Galería / Cámara -->
+        <div class="pt-4 border-t border-[#143022]/10 flex flex-col items-center text-center gap-3">
+          <button
+            type="button"
+            id="btn-perfil-logo-avatar"
+            title="Toca para subir o cambiar el logo de tu empresa"
+            class="relative group rounded-full cursor-pointer transition-transform duration-200 active:scale-[0.97]"
+          >
+            <div id="perfil-logo-preview-wrap" class="relative" style="width: 88px; height: 88px;">
+              ${
+                logoEmpresaActual
+                  ? `<img
+                      src="${escapeHtml(logoEmpresaActual)}"
+                      alt="Logo de ${escapeHtml(fincaActual || session.nombre)}"
+                      style="width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                      class="bg-white"
+                    />`
+                  : `<div
+                      style="width: 88px; height: 88px; border-radius: 50%; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                      class="bg-gradient-to-br from-[#0f3d24] to-[#2D6A4F] text-white flex items-center justify-center text-2xl font-bold tracking-wide select-none"
+                    >
+                      ${escapeHtml(empresaInitials)}
+                    </div>`
+              }
+            </div>
+            <span class="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#143022] text-white border-2 border-white flex items-center justify-center text-xs shadow-md">
+              📷
+            </span>
+          </button>
+
+          <input id="perfil-logo-gallery-input" data-perfil-logo-input type="file" accept="image/*" class="hidden" />
+          <input id="perfil-logo-camera-input" data-perfil-logo-input type="file" accept="image/*" capture="environment" class="hidden" />
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-md">
+            <button
+              type="button"
+              id="btn-perfil-logo-gallery"
+              class="agro-btn-secondary w-full text-xs active:scale-[0.98] transition-all duration-200"
+            >
+              <span>🖼️ Subir Logo (Galería)</span>
+            </button>
+            <button
+              type="button"
+              id="btn-perfil-logo-camera"
+              class="agro-btn-primary w-full text-xs active:scale-[0.98] transition-all duration-200"
+            >
+              <span>📸 Tomar Foto del Logo</span>
+            </button>
+          </div>
+
+          <p id="perfil-logo-status" class="text-[11px] font-medium text-[#556159]">
+            ${
+              logoEmpresaActual
+                ? '✔ Logo publicado en Cloudflare R2 y visible en tu vitrina pública.'
+                : 'Toca el círculo o elige un botón para subir el logo de tu finca o empresa.'
+            }
+          </p>
         </div>
       </section>
 
@@ -306,64 +372,36 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
             </div>
           </div>
 
-          <!-- Logotipo de la Finca / Empresa (R2) + Geolocalización GPS Opcional -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-            <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
-              <label class="block text-xs font-bold uppercase tracking-wide text-[#143022]">
-                Logo de la Finca / Empresa (opcional)
+          <!-- Geolocalización GPS Opcional -->
+          <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <label class="text-xs font-bold uppercase tracking-wide text-[#143022]">
+                Geolocalización GPS (opcional)
               </label>
-              <div class="flex items-center gap-3">
-                ${
-                  logoEmpresaActual
-                    ? `<img id="perfil-logo-preview" src="${escapeHtml(logoEmpresaActual)}" alt="Logo de la empresa" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 2px solid #d4af37;" class="bg-white shrink-0" />`
-                    : `<div id="perfil-logo-preview" class="w-16 h-16 rounded-full bg-[#0f3d24]/10 border-2 border-dashed border-[#0f3d24]/30 flex items-center justify-center text-xl shrink-0">🌿</div>`
-                }
-                <div class="grid grid-cols-2 gap-2 flex-1">
-                  <label class="agro-btn-secondary text-xs text-center">
-                    <span>🖼️ Galería</span>
-                    <input data-perfil-logo-input type="file" accept="image/*" class="hidden" />
-                  </label>
-                  <label class="agro-btn-primary text-xs text-center">
-                    <span>📸 Cámara</span>
-                    <input data-perfil-logo-input type="file" accept="image/*" capture="environment" class="hidden" />
-                  </label>
-                </div>
-              </div>
-              <p id="perfil-logo-status" class="text-[11px] text-[#556159]">
-                ${logoEmpresaActual ? '✔ Logo activo en Cloudflare R2 (avatar circular en vitrina).' : 'Se comprime automáticamente a WebP cuadrado y se sube a Cloudflare R2.'}
-              </p>
+              <button
+                type="button"
+                id="btn-perfil-gps"
+                class="px-3 py-1.5 rounded-xl bg-[#0f3d24]/10 hover:bg-[#0f3d24]/18 text-[#0f3d24] text-xs font-bold transition cursor-pointer"
+              >
+                📍 Capturar Ubicación GPS Actual
+              </button>
             </div>
-
-            <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <label class="text-xs font-bold uppercase tracking-wide text-[#143022]">
-                  Geolocalización GPS (opcional)
-                </label>
-                <button
-                  type="button"
-                  id="btn-perfil-gps"
-                  class="px-3 py-1.5 rounded-xl bg-[#0f3d24]/10 hover:bg-[#0f3d24]/18 text-[#0f3d24] text-xs font-bold transition cursor-pointer"
-                >
-                  📍 Capturar Ubicación GPS Actual
-                </button>
-              </div>
-              <p id="perfil-gps-status" class="text-[11px] font-mono ${latitudActual !== null && longitudActual !== null ? 'text-emerald-800' : 'text-[#556159]'}">
-                ${
-                  latitudActual !== null && longitudActual !== null
-                    ? `✔ Coordenadas: ${latitudActual.toFixed(5)}, ${longitudActual.toFixed(5)}`
-                    : 'Sin coordenadas GPS capturadas (solo se muestra tu ubicación manual).'
-                }
-              </p>
-              <label class="flex items-center gap-2 text-xs text-[#3C4B42] cursor-pointer">
-                <input
-                  type="checkbox"
-                  name="ubicacion_publica"
-                  ${ubicacionPublicaActual ? 'checked' : ''}
-                  class="rounded border-stone-300 text-emerald-700 focus:ring-emerald-700"
-                />
-                <span>Autorizar mostrar ubicación exacta en la vitrina pública</span>
-              </label>
-            </div>
+            <p id="perfil-gps-status" class="text-[11px] font-mono ${latitudActual !== null && longitudActual !== null ? 'text-emerald-800' : 'text-[#556159]'}">
+              ${
+                latitudActual !== null && longitudActual !== null
+                  ? `✔ Coordenadas: ${latitudActual.toFixed(5)}, ${longitudActual.toFixed(5)}`
+                  : 'Sin coordenadas GPS capturadas (solo se muestra tu ubicación manual).'
+              }
+            </p>
+            <label class="flex items-center gap-2 text-xs text-[#3C4B42] cursor-pointer">
+              <input
+                type="checkbox"
+                name="ubicacion_publica"
+                ${ubicacionPublicaActual ? 'checked' : ''}
+                class="rounded border-stone-300 text-emerald-700 focus:ring-emerald-700"
+              />
+              <span>Autorizar mostrar ubicación exacta en la vitrina pública</span>
+            </label>
           </div>
 
           <div class="flex justify-end">
@@ -609,13 +647,27 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   let stagedLat = latitudActual;
   let stagedLng = longitudActual;
 
-  // Subida opcional de logotipo de la empresa en Perfil (Galería / Cámara -> WebP cuadrado -> R2)
+  // Vincular botones y clic en el círculo del avatar con los inputs de galería y cámara
+  const galleryInput = container.querySelector<HTMLInputElement>('#perfil-logo-gallery-input');
+  const cameraInput = container.querySelector<HTMLInputElement>('#perfil-logo-camera-input');
+  container.querySelector('#btn-perfil-logo-avatar')?.addEventListener('click', () => {
+    galleryInput?.click();
+  });
+  container.querySelector('#btn-perfil-logo-gallery')?.addEventListener('click', () => {
+    galleryInput?.click();
+  });
+  container.querySelector('#btn-perfil-logo-camera')?.addEventListener('click', () => {
+    cameraInput?.click();
+  });
+
+  // Subida inmediata de logotipo de la empresa -> R2 -> vista previa circular -> Turso (POST /api/empresa)
   container.querySelectorAll<HTMLInputElement>('[data-perfil-logo-input]').forEach((input) => {
     input.addEventListener('change', async () => {
       const file = input.files?.[0];
       if (!file) return;
       const statusEl = container.querySelector<HTMLElement>('#perfil-logo-status');
-      if (statusEl) statusEl.textContent = 'Comprimiendo logotipo a WebP y subiendo a Cloudflare R2…';
+      const previewWrap = container.querySelector<HTMLElement>('#perfil-logo-preview-wrap');
+      if (statusEl) statusEl.textContent = 'Subiendo logo a R2…';
       try {
         const uploaded = await compressAndUploadEnterpriseLogo({
           file,
@@ -623,14 +675,53 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           entityKey: session.empresaSlug || session.email,
         });
         stagedLogoUrl = uploaded.urlR2;
-        if (statusEl) {
-          statusEl.textContent = `✔ Logotipo listo (${uploaded.sizeKb.toFixed(1)} KB WebP). Pulsa "Guardar Cambios" para publicarlo.`;
+
+        // Actualizar de inmediato la vista previa circular en pantalla
+        if (previewWrap) {
+          previewWrap.innerHTML = `
+            <img
+              src="${escapeHtml(uploaded.previewUrl)}"
+              alt="Logo actualizado"
+              style="width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+              class="bg-white"
+            />
+          `;
         }
-        pushToast('Logotipo subido a Cloudflare R2. Pulsa Guardar Cambios para aplicar.', 'success');
+
+        // Guardar de inmediato en Turso (POST /api/empresa)
+        const saveRes = await fetch('/api/empresa', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: session.email,
+            nombre: session.nombre,
+            finca: fincaActual || undefined,
+            ubicacion: ubicacionActual || undefined,
+            telefono: telefonoActual || undefined,
+            logo_empresa_url: uploaded.urlR2,
+            unidad_id: session.unidadId || appState.activeUnidadId,
+          }),
+        });
+        const savePayload = (await saveRes.json()) as { ok?: boolean; error?: string };
+        if (!saveRes.ok || !savePayload.ok) {
+          throw new Error(savePayload.error || 'El logo subió a R2 pero no se pudo guardar en Turso.');
+        }
+
+        saveActiveSession({
+          ...session,
+          logoEmpresaUrl: uploaded.urlR2,
+        });
+
+        if (statusEl) {
+          statusEl.textContent = `✔ Logo guardado en R2 y Turso (${uploaded.sizeKb.toFixed(1)} KB WebP). Ya visible en tu vitrina pública.`;
+        }
+        pushToast('Logo de empresa actualizado en tu perfil y vitrina pública.', 'success');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error subiendo logotipo.';
         if (statusEl) statusEl.textContent = `⚠️ ${msg}`;
         pushToast(msg, 'error');
+      } finally {
+        input.value = '';
       }
     });
   });

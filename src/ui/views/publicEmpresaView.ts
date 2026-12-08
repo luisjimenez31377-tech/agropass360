@@ -139,13 +139,23 @@ export async function mountPublicEmpresaView(
             <div class="p-5 sm:p-7 space-y-5">
               <div class="flex flex-col items-center text-center space-y-3">
                 ${
-                  empresa.logo_empresa_url
-                    ? `<img
-                        src="${escapeHtml(empresa.logo_empresa_url)}"
-                        alt="Logo de ${escapeHtml(empresa.finca)}"
-                        style="width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
-                        class="bg-white shrink-0"
-                      />`
+                  empresa.logo_empresa_url && /^https?:\/\//i.test(empresa.logo_empresa_url)
+                    ? `<div class="relative shrink-0" style="width: 88px; height: 88px;">
+                        <img
+                          src="${escapeHtml(empresa.logo_empresa_url)}"
+                          alt="Logo de ${escapeHtml(empresa.finca)}"
+                          style="width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                          class="bg-white"
+                          onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+                        />
+                        <div
+                          style="display: none; width: 88px; height: 88px; border-radius: 50%; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                          class="bg-gradient-to-br from-[#0f3d24] to-[#2D6A4F] text-white items-center justify-center text-2xl font-bold tracking-wide select-none"
+                          aria-label="Emblema de ${escapeHtml(empresa.finca)}"
+                        >
+                          ${escapeHtml(initials)}
+                        </div>
+                      </div>`
                     : `<div
                         style="width: 88px; height: 88px; border-radius: 50%; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
                         class="bg-gradient-to-br from-[#0f3d24] to-[#2D6A4F] text-white flex items-center justify-center text-2xl font-bold tracking-wide shrink-0 select-none"
