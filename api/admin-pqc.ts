@@ -12,6 +12,7 @@ import {
 } from './lib/pqc.js';
 import {
   enforceRateLimit,
+  getHeaderValue,
   sanitizeEmail,
   sanitizeText,
 } from './lib/security.js';
@@ -41,6 +42,8 @@ interface VercelResponseLike {
 interface AdminPqcBody {
   action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper';
   actor_email?: string;
+  email?: string;
+  usuario_id?: string;
   record_id?: string;
   record_tipo?: 'ANIMAL' | 'LOTE';
 }
@@ -70,25 +73,89 @@ async function readJsonBody(req: VercelRequestLike): Promise<AdminPqcBody> {
   return {};
 }
 
-async function isSuperAdminInTurso(client: Client, emailRaw: string): Promise<boolean> {
-  const email = emailRaw.trim().toLowerCase();
-  if (!email) return false;
+function extractIdentityFromBearer(authHeader: string): { email: string; userId: string } {
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match?.[1]) return { email: '', userId: '' };
+  const token = match[1].trim();
+  try {
+    const parts = token.split('.');
+    const payloadSegment = parts.length === 3 ? parts[1] : parts[0];
+    const decoded = Buffer.from(payloadSegment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded) as Record<string, unknown>;
+    return {
+      email: sanitizeEmail(parsed.email),
+      userId: sanitizeText(parsed.usuario_id ?? parsed.id ?? parsed.sub, 128),
+    };
+  } catch {
+    return { email: '', userId: '' };
+  }
+}
 
+async function isSuperAdminInTurso(
+  client: Client,
+  emailRaw: string,
+  userIdRaw: string,
+): Promise<{ authorized: boolean; resolvedEmail: string }> {
+  const email = sanitizeEmail(emailRaw);
+  const userId = sanitizeText(userIdRaw, 128);
   const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
-  if (email === 'luisjimenez31377@gmail.com' || (envAdmin && email === envAdmin)) {
-    return true;
+  const isKnownAdminEmail = (e: string): boolean =>
+    Boolean(e) && (e === 'luisjimenez31377@gmail.com' || (Boolean(envAdmin) && e === envAdmin));
+
+  if (!email && !userId) {
+    return { authorized: false, resolvedEmail: '' };
   }
 
   try {
     const res = await client.execute({
-      sql: `SELECT rol FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
-      args: [email],
+      sql: `SELECT id, email, rol
+            FROM usuarios
+            WHERE (LOWER(email) = LOWER(?) AND ? != '')
+               OR (id = ? AND ? != '')
+            LIMIT 1`,
+      args: [email, email, userId, userId],
     });
-    if (res.rows.length === 0) return false;
-    return String(res.rows[0].rol ?? '').toUpperCase() === 'SUPER_ADMIN';
+
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      const dbId = String(row.id ?? '');
+      const dbEmail = sanitizeEmail(row.email);
+      const dbRol = String(row.rol ?? '').trim().toUpperCase();
+
+      if (dbRol === 'SUPER_ADMIN') {
+        return { authorized: true, resolvedEmail: dbEmail || email };
+      }
+
+      if (isKnownAdminEmail(dbEmail) || isKnownAdminEmail(email)) {
+        try {
+          await client.execute({
+            sql: `UPDATE usuarios SET rol = 'SUPER_ADMIN', updated_at = ? WHERE id = ?`,
+            args: [new Date().toISOString(), dbId],
+          });
+        } catch {
+          // ignore optional role sync error
+        }
+        return { authorized: true, resolvedEmail: dbEmail || email };
+      }
+    }
   } catch {
-    return false;
+    // Fallback a validación directa de correo SUPER_ADMIN configurado
   }
+
+  if (isKnownAdminEmail(email)) {
+    try {
+      const nowIso = new Date().toISOString();
+      await client.execute({
+        sql: `UPDATE usuarios SET rol = 'SUPER_ADMIN', updated_at = ? WHERE LOWER(email) = LOWER(?)`,
+        args: [nowIso, email],
+      });
+    } catch {
+      // ignore if table/row not yet created
+    }
+    return { authorized: true, resolvedEmail: email };
+  }
+
+  return { authorized: false, resolvedEmail: email };
 }
 
 export default async function handler(
@@ -98,7 +165,10 @@ export default async function handler(
   const tStart = performance.now();
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Actor-Email');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Actor-Email, X-User-Email, X-User-Id',
+  );
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method === 'OPTIONS') {
@@ -123,11 +193,17 @@ export default async function handler(
     await ensurePqcSchemaAndAuditTable(client);
 
     const parsedUrl = req.url ? new URL(req.url, 'https://agropass360.vercel.app') : null;
-    const headerEmail = req.headers?.['x-actor-email'];
-    const queryEmail =
-      typeof req.query?.actor_email === 'string'
-        ? req.query.actor_email
-        : parsedUrl?.searchParams.get('actor_email') ?? '';
+    const headerUserEmail = getHeaderValue(req, 'x-user-email');
+    const headerActorEmail = getHeaderValue(req, 'x-actor-email');
+    const headerUserId = getHeaderValue(req, 'x-user-id');
+    const bearerIdentity = extractIdentityFromBearer(getHeaderValue(req, 'authorization'));
+
+    const getQueryParam = (key: string): string => {
+      const val = req.query?.[key];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+      if (Array.isArray(val) && val[0]) return val[0].trim();
+      return parsedUrl?.searchParams.get(key)?.trim() ?? '';
+    };
 
     let body: AdminPqcBody = {};
     if (req.method === 'POST') {
@@ -139,10 +215,21 @@ export default async function handler(
       }
     }
 
-    const actorEmail = sanitizeEmail(
-      body.actor_email ||
-        queryEmail ||
-        (typeof headerEmail === 'string' ? headerEmail : ''),
+    const rawActorEmail = sanitizeEmail(
+      body.email ||
+        body.actor_email ||
+        getQueryParam('email') ||
+        getQueryParam('actor_email') ||
+        headerUserEmail ||
+        headerActorEmail ||
+        bearerIdentity.email,
+    );
+    const rawActorUserId = sanitizeText(
+      body.usuario_id ||
+        getQueryParam('usuario_id') ||
+        headerUserId ||
+        bearerIdentity.userId,
+      128,
     );
     if (body.record_id) {
       body.record_id = sanitizeText(body.record_id, 128);
@@ -154,23 +241,24 @@ export default async function handler(
       tier: req.method === 'GET' ? 'READ' : 'WRITE',
       endpoint: '/api/admin-pqc',
       client,
-      actorHint: actorEmail,
+      actorHint: rawActorEmail || rawActorUserId,
     });
     if (!rateAllowed) {
       return;
     }
 
-    const authorized = await isSuperAdminInTurso(client, actorEmail);
-    if (!authorized) {
+    const authCheck = await isSuperAdminInTurso(client, rawActorEmail, rawActorUserId);
+    const actorEmail = authCheck.resolvedEmail || rawActorEmail;
+    if (!authCheck.authorized) {
       await logApiAuditEvent(client, {
         endpoint: '/api/admin-pqc',
         method: req.method || 'GET',
-        actor_email: actorEmail || 'anonymous',
+        actor_email: actorEmail || rawActorUserId || 'anonymous',
         status_code: 403,
         latency_ms: performance.now() - tStart,
         event_type: 'UNAUTHORIZED_ADMIN_ACCESS',
         severity: 'CRITICAL',
-        detail: `Acceso denegado (403 Forbidden) a Consola PQC para ${actorEmail || 'usuario no autenticado'}.`,
+        detail: `Acceso denegado (403 Forbidden) a Consola PQC para ${actorEmail || rawActorUserId || 'usuario no autenticado'}.`,
       });
       res.status(403).json({
         ok: false,

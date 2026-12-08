@@ -62,7 +62,34 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
     return;
   }
 
-  const actorEmail = appState.currentSession.email;
+  const session = appState.currentSession;
+  const actorEmail = (session.email || '').trim().toLowerCase();
+  const actorUserId = (session.credentialId || '').trim();
+
+  const buildAuthHeaders = (includeJson = false): Record<string, string> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-User-Email': actorEmail,
+      'X-User-Id': actorUserId,
+      'X-Actor-Email': actorEmail,
+    };
+    if (includeJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    try {
+      const storedToken =
+        localStorage.getItem('agropass360_id_token') ||
+        localStorage.getItem('agropass360_auth_token') ||
+        sessionStorage.getItem('agropass360_id_token') ||
+        '';
+      if (storedToken.trim()) {
+        headers.Authorization = `Bearer ${storedToken.trim()}`;
+      }
+    } catch {
+      // ignore storage access errors
+    }
+    return headers;
+  };
 
   container.innerHTML = `
     <div class="space-y-5">
@@ -240,17 +267,17 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
 
   const loadMonitorData = async (): Promise<void> => {
     try {
-      const res = await fetch(
-        `/api/admin-pqc?action=logs&actor_email=${encodeURIComponent(actorEmail)}`,
-        {
-          method: 'GET',
-          cache: 'no-store',
-          headers: {
-            Accept: 'application/json',
-            'X-Actor-Email': actorEmail,
-          },
-        },
-      );
+      const qs = new URLSearchParams({
+        action: 'logs',
+        email: actorEmail,
+        usuario_id: actorUserId,
+        actor_email: actorEmail,
+      });
+      const res = await fetch(`/api/admin-pqc?${qs.toString()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: buildAuthHeaders(false),
+      });
       const data = (await res.json()) as AdminPqcOverview & { error?: string };
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
@@ -348,12 +375,11 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
     try {
       const res = await fetch('/api/admin-pqc', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Actor-Email': actorEmail,
-        },
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           action: 'sign_demo',
+          email: actorEmail,
+          usuario_id: actorUserId,
           actor_email: actorEmail,
           record_tipo: record_tipo || undefined,
           record_id: record_id || undefined,
@@ -391,12 +417,11 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
     try {
       const res = await fetch('/api/admin-pqc', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Actor-Email': actorEmail,
-        },
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           action: 'simulate_replay',
+          email: actorEmail,
+          usuario_id: actorUserId,
           actor_email: actorEmail,
         }),
       });
@@ -423,12 +448,11 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
     try {
       const res = await fetch('/api/admin-pqc', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Actor-Email': actorEmail,
-        },
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           action: 'simulate_tamper',
+          email: actorEmail,
+          usuario_id: actorUserId,
           actor_email: actorEmail,
         }),
       });
