@@ -96,6 +96,9 @@ async function ensureUsuariosSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN logo_empresa_url TEXT`,
     `ALTER TABLE usuarios ADD COLUMN rol_unidad TEXT`,
     `ALTER TABLE usuarios ADD COLUMN unidad_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN latitud REAL`,
+    `ALTER TABLE usuarios ADD COLUMN longitud REAL`,
+    `ALTER TABLE usuarios ADD COLUMN ubicacion_publica INTEGER DEFAULT 0`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -246,7 +249,7 @@ export default async function handler(
     const existing = await client.execute({
       sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                    sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
-                   rol_unidad, unidad_id
+                   rol_unidad, unidad_id, latitud, longitud, ubicacion_publica
             FROM usuarios
             WHERE LOWER(email) = ?
             LIMIT 1`,
@@ -267,6 +270,9 @@ export default async function handler(
     let logoEmpresaUrl: string | null = null;
     let rolUnidad: string | null = null;
     let unidadId: string | null = null;
+    let latitud: number | null = null;
+    let longitud: number | null = null;
+    let ubicacionPublica = 0;
     let isNewUser = false;
 
     if (existing.rows.length > 0) {
@@ -284,6 +290,9 @@ export default async function handler(
       logoEmpresaUrl = row.logo_empresa_url ? String(row.logo_empresa_url).trim() : null;
       rolUnidad = row.rol_unidad ? String(row.rol_unidad).trim() : null;
       unidadId = row.unidad_id ? String(row.unidad_id).trim() : null;
+      latitud = row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null;
+      longitud = row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null;
+      ubicacionPublica = Number(row.ubicacion_publica ?? 0) === 1 ? 1 : 0;
 
       await client.execute({
         sql: `UPDATE usuarios
@@ -327,6 +336,9 @@ export default async function handler(
         logo_empresa_url: logoEmpresaUrl,
         rol_unidad: rolUnidad,
         unidad_id: unidadId,
+        latitud,
+        longitud,
+        ubicacion_publica: ubicacionPublica,
       },
     });
   } catch (err) {

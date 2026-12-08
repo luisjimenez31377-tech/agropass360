@@ -15,6 +15,10 @@ import {
   verifyFaceIdOfflineOrOnline,
 } from '../biometricModal';
 import {
+  captureCurrentGpsPosition,
+  compressAndUploadEnterpriseLogo,
+} from '../logoUploadHelper';
+import {
   hasNativeWebNfc,
   scanNfcTagAndOpen,
   sharePassportDirect,
@@ -80,6 +84,10 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   const correoContactoActual = session.correoContacto ?? session.email;
   const sitioWebActual = session.sitioWeb ?? '';
   const descripcionActual = session.descripcionEmpresa ?? '';
+  const logoEmpresaActual = session.logoEmpresaUrl ?? '';
+  const latitudActual = session.latitud ?? null;
+  const longitudActual = session.longitud ?? null;
+  const ubicacionPublicaActual = Boolean(session.ubicacionPublica);
   const empresaSlugActual = session.empresaSlug ?? '';
   const publicVitrinaUrl = empresaSlugActual
     ? buildPublicUrl(`/empresa/${encodeURIComponent(empresaSlugActual)}`)
@@ -295,6 +303,66 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
                 class="agro-input"
                 placeholder="Producción lechera, genética bovina y maíz certificado"
               />
+            </div>
+          </div>
+
+          <!-- Logotipo de la Finca / Empresa (R2) + Geolocalización GPS Opcional -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+            <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
+              <label class="block text-xs font-bold uppercase tracking-wide text-[#143022]">
+                Logo de la Finca / Empresa (opcional)
+              </label>
+              <div class="flex items-center gap-3">
+                ${
+                  logoEmpresaActual
+                    ? `<img id="perfil-logo-preview" src="${escapeHtml(logoEmpresaActual)}" alt="Logo de la empresa" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 2px solid #d4af37;" class="bg-white shrink-0" />`
+                    : `<div id="perfil-logo-preview" class="w-16 h-16 rounded-full bg-[#0f3d24]/10 border-2 border-dashed border-[#0f3d24]/30 flex items-center justify-center text-xl shrink-0">🌿</div>`
+                }
+                <div class="grid grid-cols-2 gap-2 flex-1">
+                  <label class="agro-btn-secondary text-xs text-center">
+                    <span>🖼️ Galería</span>
+                    <input data-perfil-logo-input type="file" accept="image/*" class="hidden" />
+                  </label>
+                  <label class="agro-btn-primary text-xs text-center">
+                    <span>📸 Cámara</span>
+                    <input data-perfil-logo-input type="file" accept="image/*" capture="environment" class="hidden" />
+                  </label>
+                </div>
+              </div>
+              <p id="perfil-logo-status" class="text-[11px] text-[#556159]">
+                ${logoEmpresaActual ? '✔ Logo activo en Cloudflare R2 (avatar circular en vitrina).' : 'Se comprime automáticamente a WebP cuadrado y se sube a Cloudflare R2.'}
+              </p>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <label class="text-xs font-bold uppercase tracking-wide text-[#143022]">
+                  Geolocalización GPS (opcional)
+                </label>
+                <button
+                  type="button"
+                  id="btn-perfil-gps"
+                  class="px-3 py-1.5 rounded-xl bg-[#0f3d24]/10 hover:bg-[#0f3d24]/18 text-[#0f3d24] text-xs font-bold transition cursor-pointer"
+                >
+                  📍 Capturar Ubicación GPS Actual
+                </button>
+              </div>
+              <p id="perfil-gps-status" class="text-[11px] font-mono ${latitudActual !== null && longitudActual !== null ? 'text-emerald-800' : 'text-[#556159]'}">
+                ${
+                  latitudActual !== null && longitudActual !== null
+                    ? `✔ Coordenadas: ${latitudActual.toFixed(5)}, ${longitudActual.toFixed(5)}`
+                    : 'Sin coordenadas GPS capturadas (solo se muestra tu ubicación manual).'
+                }
+              </p>
+              <label class="flex items-center gap-2 text-xs text-[#3C4B42] cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="ubicacion_publica"
+                  ${ubicacionPublicaActual ? 'checked' : ''}
+                  class="rounded border-stone-300 text-emerald-700 focus:ring-emerald-700"
+                />
+                <span>Autorizar mostrar ubicación exacta en la vitrina pública</span>
+              </label>
             </div>
           </div>
 
@@ -537,10 +605,60 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     void scanNfcTagAndOpen(setVitrinaNfcStatus);
   });
 
+  let stagedLogoUrl = logoEmpresaActual;
+  let stagedLat = latitudActual;
+  let stagedLng = longitudActual;
+
+  // Subida opcional de logotipo de la empresa en Perfil (Galería / Cámara -> WebP cuadrado -> R2)
+  container.querySelectorAll<HTMLInputElement>('[data-perfil-logo-input]').forEach((input) => {
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const statusEl = container.querySelector<HTMLElement>('#perfil-logo-status');
+      if (statusEl) statusEl.textContent = 'Comprimiendo logotipo a WebP y subiendo a Cloudflare R2…';
+      try {
+        const uploaded = await compressAndUploadEnterpriseLogo({
+          file,
+          unidadId: session.unidadId || appState.activeUnidadId || 'unidad-empresa',
+          entityKey: session.empresaSlug || session.email,
+        });
+        stagedLogoUrl = uploaded.urlR2;
+        if (statusEl) {
+          statusEl.textContent = `✔ Logotipo listo (${uploaded.sizeKb.toFixed(1)} KB WebP). Pulsa "Guardar Cambios" para publicarlo.`;
+        }
+        pushToast('Logotipo subido a Cloudflare R2. Pulsa Guardar Cambios para aplicar.', 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error subiendo logotipo.';
+        if (statusEl) statusEl.textContent = `⚠️ ${msg}`;
+        pushToast(msg, 'error');
+      }
+    });
+  });
+
+  // Captura opcional de coordenadas GPS del equipo en Perfil
+  container.querySelector('#btn-perfil-gps')?.addEventListener('click', async () => {
+    const statusEl = container.querySelector<HTMLElement>('#perfil-gps-status');
+    if (statusEl) statusEl.textContent = 'Solicitando señal GPS del dispositivo…';
+    try {
+      const pos = await captureCurrentGpsPosition();
+      stagedLat = pos.latitud;
+      stagedLng = pos.longitud;
+      if (statusEl) {
+        statusEl.textContent = `✔ Coordenadas capturadas: ${pos.latitud.toFixed(5)}, ${pos.longitud.toFixed(5)}`;
+      }
+      pushToast('Ubicación GPS capturada. Pulsa Guardar Cambios para conservarla.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo obtener ubicación GPS.';
+      if (statusEl) statusEl.textContent = msg;
+      pushToast(msg, 'info');
+    }
+  });
+
   // Guardar Cambios de Perfil y Sincronizar con Turso (POST /api/empresa)
   container.querySelector<HTMLFormElement>('#form-perfil-usuario')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
+    const formEl = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(formEl);
     const nuevoNombre = String(fd.get('nombre') || '').trim();
     const nuevaFinca = String(fd.get('finca') || '').trim();
     const nuevaUbicacion = String(fd.get('ubicacion') || '').trim();
@@ -548,6 +666,9 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     const nuevoCorreoContacto = String(fd.get('correo_contacto') || '').trim() || session.email;
     const nuevoSitioWeb = String(fd.get('sitio_web') || '').trim();
     const nuevaDescripcion = String(fd.get('descripcion_empresa') || '').trim();
+    const nuevaUbicacionPublica = Boolean(
+      formEl.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked,
+    );
 
     if (!nuevoNombre || !nuevaFinca || !nuevaUbicacion || !nuevoTelefono) {
       pushToast('Nombre, Finca, Ubicación y Teléfono son obligatorios.', 'warning');
@@ -558,7 +679,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       const nowIso = new Date().toISOString();
       let syncedSlug = session.empresaSlug;
 
-      // Sincronizar datos comerciales en Turso para actualizar/crear la vitrina pública
+      // Sincronizar datos comerciales, logo R2 y GPS en Turso
       const apiRes = await fetch('/api/empresa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -571,14 +692,18 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           correo_contacto: nuevoCorreoContacto,
           sitio_web: nuevoSitioWeb || undefined,
           descripcion_empresa: nuevaDescripcion || undefined,
+          logo_empresa_url: stagedLogoUrl || undefined,
           rol_unidad: session.rolUnidad || 'Productor / Propietario',
           unidad_id: session.unidadId || appState.activeUnidadId,
+          latitud: stagedLat,
+          longitud: stagedLng,
+          ubicacion_publica: nuevaUbicacionPublica ? 1 : 0,
         }),
       });
       const apiPayload = (await apiRes.json()) as {
         ok?: boolean;
         error?: string;
-        empresa?: { empresa_slug?: string };
+        empresa?: { empresa_slug?: string; logo_empresa_url?: string | null };
       };
       if (!apiRes.ok || !apiPayload.ok) {
         throw new Error(apiPayload.error || 'No se pudo sincronizar la empresa en Turso.');
@@ -628,6 +753,10 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         correoContacto: nuevoCorreoContacto,
         sitioWeb: nuevoSitioWeb || undefined,
         descripcionEmpresa: nuevaDescripcion || undefined,
+        logoEmpresaUrl: apiPayload.empresa?.logo_empresa_url || stagedLogoUrl || undefined,
+        latitud: stagedLat,
+        longitud: stagedLng,
+        ubicacionPublica: nuevaUbicacionPublica,
         empresaSlug: syncedSlug,
       });
       appState.activeTab = 'perfil';

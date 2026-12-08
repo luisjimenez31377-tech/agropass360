@@ -36,6 +36,9 @@ export interface ActiveSession {
   empresaSlug?: string;
   logoEmpresaUrl?: string;
   rolUnidad?: string;
+  latitud?: number | null;
+  longitud?: number | null;
+  ubicacionPublica?: boolean;
   rol: DemoRoleProfile;
   credentialId: string;
   unidadId: string;

@@ -13,6 +13,9 @@ interface PublicEmpresaData {
   descripcion_empresa: string | null;
   empresa_slug: string;
   logo_empresa_url: string | null;
+  ubicacion_publica?: number;
+  latitud?: number | null;
+  longitud?: number | null;
 }
 
 interface PublicAnimalItem {
@@ -91,6 +94,22 @@ export async function mountPublicEmpresaView(
     const telHref = empresa.telefono ? `tel:${empresa.telefono.replace(/\s+/g, '')}` : null;
     const mailHref = empresa.correo_contacto ? `mailto:${empresa.correo_contacto}` : null;
     const webHref = empresa.sitio_web ? normalizeWebsiteUrl(empresa.sitio_web) : null;
+    const hasPublicMapCoords =
+      Number(empresa.ubicacion_publica ?? 0) === 1 &&
+      typeof empresa.latitud === 'number' &&
+      Number.isFinite(empresa.latitud) &&
+      typeof empresa.longitud === 'number' &&
+      Number.isFinite(empresa.longitud);
+    const mapsHref = hasPublicMapCoords
+      ? `https://www.google.com/maps?q=${empresa.latitud},${empresa.longitud}`
+      : null;
+
+    const initials = empresa.finca
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? '')
+      .join('') || 'AP';
 
     root.innerHTML = `
       <div class="min-h-screen w-full overflow-x-hidden flex flex-col text-[#1F2421]">
@@ -114,30 +133,44 @@ export async function mountPublicEmpresaView(
         </header>
 
         <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-6 view-enter">
-          <!-- Tarjeta Comercial de Empresa -->
+          <!-- Tarjeta Comercial de Empresa (Encabezado Centrado con Avatar Circular) -->
           <section class="glass-card rounded-3xl overflow-hidden">
-            <div class="h-2 w-full bg-gradient-to-r from-[#0f3d24] via-[#2D6A4F] to-[#B85D3B]"></div>
+            <div class="h-2 w-full bg-gradient-to-r from-[#0f3d24] via-[#2D6A4F] to-[#d4af37]"></div>
             <div class="p-5 sm:p-7 space-y-5">
-              <div class="flex flex-col sm:flex-row sm:items-center gap-4">
-                <div class="shrink-0">
-                  ${
-                    empresa.logo_empresa_url
-                      ? `<img src="${escapeHtml(empresa.logo_empresa_url)}" alt="${escapeHtml(empresa.finca)}" class="w-20 h-20 rounded-2xl object-cover border border-[#0f3d24]/15 bg-white shadow-sm" />`
-                      : renderAgroPassEmblem({ sizeClass: 'w-20 h-20', roundedClass: 'rounded-2xl' })
-                  }
-                </div>
-                <div class="min-w-0 flex-1 space-y-1.5">
-                  <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-900 text-[11px] font-semibold">
+              <div class="flex flex-col items-center text-center space-y-3">
+                ${
+                  empresa.logo_empresa_url
+                    ? `<img
+                        src="${escapeHtml(empresa.logo_empresa_url)}"
+                        alt="Logo de ${escapeHtml(empresa.finca)}"
+                        style="width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                        class="bg-white shrink-0"
+                      />`
+                    : `<div
+                        style="width: 88px; height: 88px; border-radius: 50%; border: 3px solid #d4af37; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);"
+                        class="bg-gradient-to-br from-[#0f3d24] to-[#2D6A4F] text-white flex items-center justify-center text-2xl font-bold tracking-wide shrink-0 select-none"
+                        aria-label="Emblema de ${escapeHtml(empresa.finca)}"
+                      >
+                        ${escapeHtml(initials)}
+                      </div>`
+                }
+
+                <div class="space-y-1.5 max-w-2xl">
+                  <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-900 text-[11px] font-semibold">
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    <span>Unidad Productiva Verificada</span>
+                    <span>Verificado por AgroPass 360</span>
                   </div>
                   <h1 class="text-2xl sm:text-3xl font-bold text-[#143022] tracking-tight break-words">
                     ${escapeHtml(empresa.finca)}
                   </h1>
-                  <p class="text-xs sm:text-sm text-[#556159]">
+                  <p class="text-sm sm:text-base font-semibold text-[#1B4332]">
                     📍 ${escapeHtml(empresa.ubicacion || 'Venezuela')}
-                    ${empresa.propietario_nombre ? ` · ${escapeHtml(empresa.propietario_nombre)} (${escapeHtml(empresa.rol_unidad)})` : ''}
                   </p>
+                  ${
+                    empresa.propietario_nombre
+                      ? `<p class="text-xs text-[#556159]">${escapeHtml(empresa.propietario_nombre)} · ${escapeHtml(empresa.rol_unidad)}</p>`
+                      : ''
+                  }
                   ${
                     empresa.descripcion_empresa
                       ? `<p class="text-xs sm:text-sm text-[#3C4B42] pt-1 leading-relaxed">${escapeHtml(empresa.descripcion_empresa)}</p>`
@@ -146,32 +179,39 @@ export async function mountPublicEmpresaView(
                 </div>
               </div>
 
-              <!-- Botones Directos de Contacto Comercial -->
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2">
+              <!-- Botones Directos de Contacto Comercial y Mapa -->
+              <div class="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2.5 pt-1">
                 ${
                   whatsappHref
-                    ? `<a href="${escapeHtml(whatsappHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all duration-200 active:scale-[0.98]">
+                    ? `<a href="${escapeHtml(whatsappHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all duration-200 active:scale-[0.98]">
                         <span>💬</span><span>WhatsApp</span>
                       </a>`
                     : ''
                 }
                 ${
                   telHref
-                    ? `<a href="${escapeHtml(telHref)}" class="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-bold shadow-sm transition-all duration-200 active:scale-[0.98]">
+                    ? `<a href="${escapeHtml(telHref)}" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-bold shadow-sm transition-all duration-200 active:scale-[0.98]">
                         <span>📞</span><span>Llamar</span>
                       </a>`
                     : ''
                 }
                 ${
+                  mapsHref
+                    ? `<a href="${escapeHtml(mapsHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#d4af37]/20 hover:bg-[#d4af37]/30 border border-[#d4af37]/60 text-[#143022] text-xs font-bold shadow-xs transition-all duration-200 active:scale-[0.98]">
+                        <span>🗺️</span><span>Ver Ubicación en Mapa</span>
+                      </a>`
+                    : ''
+                }
+                ${
                   mailHref
-                    ? `<a href="${escapeHtml(mailHref)}" class="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-white/85 hover:bg-white border border-[#143022]/15 text-[#143022] text-xs font-bold transition-all duration-200 active:scale-[0.98]">
+                    ? `<a href="${escapeHtml(mailHref)}" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/85 hover:bg-white border border-[#143022]/15 text-[#143022] text-xs font-bold transition-all duration-200 active:scale-[0.98]">
                         <span>✉️</span><span>Correo</span>
                       </a>`
                     : ''
                 }
                 ${
                   webHref
-                    ? `<a href="${escapeHtml(webHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#F9EBE4] hover:bg-[#F3DDD1] border border-[#B85D3B]/30 text-[#9C4F32] text-xs font-bold transition-all duration-200 active:scale-[0.98]">
+                    ? `<a href="${escapeHtml(webHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F9EBE4] hover:bg-[#F3DDD1] border border-[#B85D3B]/30 text-[#9C4F32] text-xs font-bold transition-all duration-200 active:scale-[0.98]">
                         <span>🌐</span><span>Sitio Web</span>
                       </a>`
                     : ''

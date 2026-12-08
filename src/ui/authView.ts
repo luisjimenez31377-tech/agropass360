@@ -18,6 +18,10 @@ import { verifyFaceIdOfflineOrOnline } from './biometricModal';
 import { renderInstitutionalFooter } from './institutionalFooter';
 import { renderAgroPassLogo } from './logo';
 import {
+  captureCurrentGpsPosition,
+  compressAndUploadEnterpriseLogo,
+} from './logoUploadHelper';
+import {
   appState,
   bootstrapLocalEnvironment,
   escapeHtml,
@@ -263,6 +267,10 @@ export async function mountAuthView(
     correoContacto: string;
     sitioWeb: string;
     rolUnidad: string;
+    logoEmpresaUrl: string;
+    latitud: number | null;
+    longitud: number | null;
+    ubicacionPublica: boolean;
   }
 
   let activeTab: AuthModeTab = 'login';
@@ -420,6 +428,56 @@ export async function mountAuthView(
                           placeholder="instagram.com/mifinca"
                         />
                       </div>
+                    </div>
+
+                    <!-- Logo Opcional de la Finca / Empresa (R2) -->
+                    <div class="p-3 rounded-2xl bg-white/80 border border-stone-200/80 space-y-2.5">
+                      <label class="block text-xs font-semibold text-[#3C4B42]">Logo de la Finca / Empresa (opcional)</label>
+                      <div class="flex items-center gap-3">
+                        ${
+                          pendingOnboarding.logoEmpresaUrl
+                            ? `<img src="${escapeHtml(pendingOnboarding.logoEmpresaUrl)}" alt="Logo empresa" class="w-14 h-14 rounded-full object-cover border-2 border-[#d4af37] shrink-0 bg-white" />`
+                            : `<div class="w-14 h-14 rounded-full bg-[#0f3d24]/10 border-2 border-dashed border-[#0f3d24]/30 flex items-center justify-center text-lg shrink-0">🌿</div>`
+                        }
+                        <div class="grid grid-cols-2 gap-2 flex-1">
+                          <label class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-stone-300/90 text-[#143022] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-stone-50">
+                            <span>🖼️ Galería</span>
+                            <input data-onboarding-logo-input type="file" accept="image/*" class="hidden" />
+                          </label>
+                          <label class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#143022]/10 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-[#143022]/15">
+                            <span>📸 Cámara</span>
+                            <input data-onboarding-logo-input type="file" accept="image/*" capture="environment" class="hidden" />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Geolocalización GPS Opcional -->
+                    <div class="p-3 rounded-2xl bg-white/80 border border-stone-200/80 space-y-2.5">
+                      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <span class="text-xs font-semibold text-[#3C4B42]">Ubicación GPS Exacta (opcional)</span>
+                        <button
+                          type="button"
+                          id="btn-onboarding-gps"
+                          class="px-3 py-1.5 rounded-xl bg-[#0f3d24]/10 hover:bg-[#0f3d24]/18 text-[#0f3d24] text-[11px] font-bold transition cursor-pointer"
+                        >
+                          📍 Capturar Ubicación GPS Actual
+                        </button>
+                      </div>
+                      ${
+                        pendingOnboarding.latitud !== null && pendingOnboarding.longitud !== null
+                          ? `<p class="text-[11px] font-mono text-emerald-800">✔ Coordenadas capturadas: ${pendingOnboarding.latitud.toFixed(5)}, ${pendingOnboarding.longitud.toFixed(5)}</p>`
+                          : `<p class="text-[11px] text-[#556159]">Si no capturas GPS, se mostrará únicamente tu ubicación manual (Estado/Municipio).</p>`
+                      }
+                      <label class="flex items-center gap-2 text-[11px] text-[#3C4B42] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          name="ubicacion_publica"
+                          ${pendingOnboarding.ubicacionPublica ? 'checked' : ''}
+                          class="rounded border-stone-300 text-emerald-700 focus:ring-emerald-700"
+                        />
+                        <span>Autorizar mostrar ubicación exacta en la vitrina pública</span>
+                      </label>
                     </div>
 
                     <button
@@ -997,6 +1055,9 @@ export async function mountAuthView(
               logo_empresa_url?: string | null;
               rol_unidad?: string | null;
               unidad_id?: string | null;
+              latitud?: number | null;
+              longitud?: number | null;
+              ubicacion_publica?: number | null;
             };
             error?: string;
           };
@@ -1055,6 +1116,10 @@ export async function mountAuthView(
               correoContacto: payload.user.correo_contacto || verifiedEmail,
               sitioWeb: payload.user.sitio_web ?? '',
               rolUnidad: payload.user.rol_unidad || 'Productor / Propietario',
+              logoEmpresaUrl: payload.user.logo_empresa_url ?? '',
+              latitud: payload.user.latitud ?? null,
+              longitud: payload.user.longitud ?? null,
+              ubicacionPublica: Number(payload.user.ubicacion_publica ?? 0) === 1,
             };
             render();
             return;
@@ -1072,6 +1137,9 @@ export async function mountAuthView(
             empresaSlug: payload.user.empresa_slug ?? undefined,
             logoEmpresaUrl: payload.user.logo_empresa_url ?? undefined,
             rolUnidad: payload.user.rol_unidad ?? undefined,
+            latitud: payload.user.latitud ?? null,
+            longitud: payload.user.longitud ?? null,
+            ubicacionPublica: Number(payload.user.ubicacion_publica ?? 0) === 1,
             rol: verifiedRol,
             credentialId: deterministicCredId,
             unidadId: targetUnidadId,
@@ -1166,6 +1234,80 @@ export async function mountAuthView(
       }
     });
 
+    // Helper para preservar borradores del formulario de onboarding antes de re-renderizar
+    const syncOnboardingDraftFromDom = (): void => {
+      const form = root.querySelector<HTMLFormElement>('#auth-onboarding-form');
+      if (!form || !pendingOnboarding) return;
+      const fd = new FormData(form);
+      pendingOnboarding = {
+        ...pendingOnboarding,
+        finca: String(fd.get('finca') || pendingOnboarding.finca).trim(),
+        ubicacion: String(fd.get('ubicacion') || pendingOnboarding.ubicacion).trim(),
+        telefono: String(fd.get('telefono') || pendingOnboarding.telefono).trim(),
+        correoContacto: String(fd.get('correo_contacto') || pendingOnboarding.correoContacto).trim(),
+        sitioWeb: String(fd.get('sitio_web') || pendingOnboarding.sitioWeb).trim(),
+        rolUnidad: String(fd.get('rol_unidad') || pendingOnboarding.rolUnidad).trim(),
+        ubicacionPublica: form.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked ?? pendingOnboarding.ubicacionPublica,
+      };
+    };
+
+    // Subida opcional de logotipo de empresa (Galería / Cámara -> WebP cuadrado -> R2)
+    root.querySelectorAll<HTMLInputElement>('[data-onboarding-logo-input]').forEach((input) => {
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file || !pendingOnboarding) return;
+        syncOnboardingDraftFromDom();
+        busy = true;
+        feedbackKind = 'info';
+        feedbackMsg = 'Comprimiendo logotipo y subiendo a Cloudflare R2…';
+        render();
+        try {
+          const uploaded = await compressAndUploadEnterpriseLogo({
+            file,
+            unidadId: pendingOnboarding.unidadId || 'unidad-onboarding',
+            entityKey: pendingOnboarding.email,
+          });
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            logoEmpresaUrl: uploaded.urlR2,
+          };
+          busy = false;
+          feedbackKind = 'success';
+          feedbackMsg = `Logotipo subido correctamente (${uploaded.sizeKb.toFixed(1)} KB WebP).`;
+          render();
+        } catch (err) {
+          busy = false;
+          feedbackKind = 'error';
+          feedbackMsg = err instanceof Error ? err.message : 'No se pudo subir el logotipo.';
+          render();
+        }
+      });
+    });
+
+    // Captura opcional de ubicación GPS actual
+    root.querySelector('#btn-onboarding-gps')?.addEventListener('click', async () => {
+      if (!pendingOnboarding) return;
+      syncOnboardingDraftFromDom();
+      feedbackKind = 'info';
+      feedbackMsg = 'Solicitando señal GPS del dispositivo…';
+      render();
+      try {
+        const pos = await captureCurrentGpsPosition();
+        pendingOnboarding = {
+          ...pendingOnboarding,
+          latitud: pos.latitud,
+          longitud: pos.longitud,
+        };
+        feedbackKind = 'success';
+        feedbackMsg = `Coordenadas GPS capturadas (${pos.latitud.toFixed(5)}, ${pos.longitud.toFixed(5)}).`;
+        render();
+      } catch (err) {
+        feedbackKind = 'info';
+        feedbackMsg = err instanceof Error ? err.message : 'No se obtuvo señal GPS.';
+        render();
+      }
+    });
+
     // Submit Onboarding Obligatorio de Unidad de Producción / Empresa (Turso)
     root
       .querySelector<HTMLFormElement>('#auth-onboarding-form')
@@ -1173,7 +1315,8 @@ export async function mountAuthView(
         e.preventDefault();
         if (!pendingOnboarding) return;
 
-        const fd = new FormData(e.currentTarget as HTMLFormElement);
+        const formEl = e.currentTarget as HTMLFormElement;
+        const fd = new FormData(formEl);
         const finca = String(fd.get('finca') || '').trim();
         const ubicacion = String(fd.get('ubicacion') || '').trim();
         const telefono = String(fd.get('telefono') || '').trim();
@@ -1182,6 +1325,9 @@ export async function mountAuthView(
         const sitioWeb = String(fd.get('sitio_web') || '').trim();
         const rolUnidad =
           String(fd.get('rol_unidad') || '').trim() || 'Productor / Propietario';
+        const ubicacionPublica = Boolean(
+          formEl.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked,
+        );
 
         if (!finca || !ubicacion || !telefono) {
           feedbackKind = 'error';
@@ -1198,6 +1344,7 @@ export async function mountAuthView(
           correoContacto,
           sitioWeb,
           rolUnidad,
+          ubicacionPublica,
         };
         busy = true;
         feedbackKind = 'info';
@@ -1219,8 +1366,12 @@ export async function mountAuthView(
               telefono,
               correo_contacto: correoContacto,
               sitio_web: sitioWeb || undefined,
+              logo_empresa_url: pendingOnboarding.logoEmpresaUrl || undefined,
               rol_unidad: rolUnidad,
               unidad_id: unidadId,
+              latitud: pendingOnboarding.latitud,
+              longitud: pendingOnboarding.longitud,
+              ubicacion_publica: ubicacionPublica ? 1 : 0,
             }),
           });
 
@@ -1234,7 +1385,11 @@ export async function mountAuthView(
               telefono?: string;
               correo_contacto?: string;
               sitio_web?: string | null;
+              logo_empresa_url?: string | null;
               rol_unidad?: string;
+              latitud?: number | null;
+              longitud?: number | null;
+              ubicacion_publica?: number;
             };
           };
 
@@ -1250,8 +1405,12 @@ export async function mountAuthView(
             ubicacion,
             correoContacto,
             sitioWeb: sitioWeb || undefined,
+            logoEmpresaUrl: payload.empresa.logo_empresa_url || pendingOnboarding.logoEmpresaUrl || undefined,
             empresaSlug: payload.empresa.empresa_slug,
             rolUnidad,
+            latitud: pendingOnboarding.latitud,
+            longitud: pendingOnboarding.longitud,
+            ubicacionPublica,
             rol: pendingOnboarding.rol,
             credentialId: pendingOnboarding.credentialId,
             unidadId,

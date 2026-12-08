@@ -18,7 +18,7 @@ interface VercelResponseLike {
   end(body?: string): void;
 }
 
-type EntidadMultimedia = 'LOTE' | 'ANIMAL' | 'EVENTO';
+type EntidadMultimedia = 'LOTE' | 'ANIMAL' | 'EVENTO' | 'EMPRESA';
 
 interface UploadMediaRequestBody {
   evidencia_id?: string;
@@ -32,7 +32,7 @@ interface UploadMediaRequestBody {
 
 const MAX_WEBP_BYTES = 512 * 1024; // 512 KB (las fotos comprimidas WebP son ~60-80 KB)
 const SHA256_REGEX = /^[a-f0-9]{64}$/i;
-const VALID_ENTIDADES = new Set<EntidadMultimedia>(['LOTE', 'ANIMAL', 'EVENTO']);
+const VALID_ENTIDADES = new Set<EntidadMultimedia>(['LOTE', 'ANIMAL', 'EVENTO', 'EMPRESA']);
 
 function sanitizePathSegment(value: string): string {
   const cleaned = value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);

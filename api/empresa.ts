@@ -32,6 +32,9 @@ interface EmpresaUpsertBody {
   logo_empresa_url?: string;
   rol_unidad?: string;
   unidad_id?: string;
+  latitud?: number | null;
+  longitud?: number | null;
+  ubicacion_publica?: number | boolean;
 }
 
 async function safeAlter(client: Client, sql: string): Promise<void> {
@@ -79,6 +82,9 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN logo_empresa_url TEXT`,
     `ALTER TABLE usuarios ADD COLUMN rol_unidad TEXT`,
     `ALTER TABLE usuarios ADD COLUMN unidad_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN latitud REAL`,
+    `ALTER TABLE usuarios ADD COLUMN longitud REAL`,
+    `ALTER TABLE usuarios ADD COLUMN ubicacion_publica INTEGER DEFAULT 0`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -203,6 +209,12 @@ export default async function handler(
     const logoEmpresaUrl = (body.logo_empresa_url ?? '').trim() || null;
     const rolUnidad = (body.rol_unidad ?? 'Productor / Propietario').trim();
     const unidadId = (body.unidad_id ?? '').trim() || null;
+    const latitud =
+      typeof body.latitud === 'number' && Number.isFinite(body.latitud) ? body.latitud : null;
+    const longitud =
+      typeof body.longitud === 'number' && Number.isFinite(body.longitud) ? body.longitud : null;
+    const ubicacionPublica =
+      body.ubicacion_publica === true || body.ubicacion_publica === 1 ? 1 : 0;
     const nowIso = new Date().toISOString();
 
     if (!email || !finca || !ubicacion || !telefono) {
@@ -253,7 +265,11 @@ export default async function handler(
                 SET nombre = ?, finca = ?, ubicacion = ?, telefono = ?, correo_contacto = ?,
                     sitio_web = ?, descripcion_empresa = ?, empresa_slug = ?,
                     logo_empresa_url = COALESCE(?, logo_empresa_url),
-                    rol_unidad = ?, unidad_id = COALESCE(?, unidad_id), updated_at = ?
+                    rol_unidad = ?, unidad_id = COALESCE(?, unidad_id),
+                    latitud = COALESCE(?, latitud),
+                    longitud = COALESCE(?, longitud),
+                    ubicacion_publica = ?,
+                    updated_at = ?
                 WHERE id = ?`,
           args: [
             finalNombre,
@@ -267,6 +283,9 @@ export default async function handler(
             logoEmpresaUrl,
             rolUnidad,
             finalUnidadId,
+            latitud,
+            longitud,
+            ubicacionPublica,
             nowIso,
             userId,
           ],
@@ -277,8 +296,8 @@ export default async function handler(
           sql: `INSERT INTO usuarios (
             id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
             sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
-            unidad_id, created_at, updated_at
-          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            unidad_id, latitud, longitud, ubicacion_publica, created_at, updated_at
+          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             newId,
             email,
@@ -293,6 +312,9 @@ export default async function handler(
             logoEmpresaUrl,
             rolUnidad,
             unidadId,
+            latitud,
+            longitud,
+            ubicacionPublica,
             nowIso,
             nowIso,
           ],
@@ -315,6 +337,9 @@ export default async function handler(
           logo_empresa_url: logoEmpresaUrl,
           rol_unidad: rolUnidad,
           unidad_id: unidadId,
+          latitud,
+          longitud,
+          ubicacion_publica: ubicacionPublica,
         },
       });
     } catch (err) {
@@ -360,7 +385,8 @@ export default async function handler(
 
     const userRes = await client.execute({
       sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
-                   descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad, unidad_id
+                   descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
+                   unidad_id, latitud, longitud, ubicacion_publica
             FROM usuarios
             WHERE LOWER(empresa_slug) = ?
             LIMIT 1`,
@@ -374,6 +400,9 @@ export default async function handler(
 
     const row = userRes.rows[0];
     const unidadId = row.unidad_id ? String(row.unidad_id) : null;
+    const isPublicGps = Number(row.ubicacion_publica ?? 0) === 1;
+    const rawLat = row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null;
+    const rawLng = row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null;
 
     const empresaPublica = {
       finca: String(row.finca ?? 'Unidad Productiva AgroPass 360'),
@@ -386,6 +415,9 @@ export default async function handler(
       descripcion_empresa: row.descripcion_empresa ? String(row.descripcion_empresa) : null,
       empresa_slug: String(row.empresa_slug ?? slug),
       logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url) : null,
+      ubicacion_publica: isPublicGps ? 1 : 0,
+      latitud: isPublicGps && rawLat !== null && Number.isFinite(rawLat) ? rawLat : null,
+      longitud: isPublicGps && rawLng !== null && Number.isFinite(rawLng) ? rawLng : null,
     };
 
     const animales: Array<{
