@@ -1,13 +1,13 @@
 import { createClient, type Client } from '@libsql/client';
 import { randomBytes } from 'node:crypto';
-import { logApiAuditEvent } from './lib/pqc.js';
+import { logApiAuditEvent } from '../../api/lib/pqc.js';
 import {
   enforceRateLimit,
   getHeaderValue,
   sanitizeEmail,
   sanitizeOptionalText,
   sanitizeText,
-} from './lib/security.js';
+} from '../../api/lib/security.js';
 
 // ============================================================================
 // Endpoint Vercel: /api/pagos

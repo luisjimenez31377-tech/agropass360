@@ -1,4 +1,5 @@
 import { createClient, type Client } from '@libsql/client';
+import handlePagosRequest from '../src/server/pagosHandler.js';
 import {
   enforceRateLimit,
   getHeaderValue,
@@ -236,6 +237,15 @@ export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
 ): Promise<void> {
+  // Delegación interna para /api/pagos (rewrite en vercel.json -> mantiene <= 12 Serverless Functions en Vercel Hobby)
+  const isPagosRoute =
+    extractQueryParam(req, '__pagos') === '1' ||
+    Boolean(req.url && /^\/api\/pagos(\?|$|\/)/i.test(req.url));
+  if (isPagosRoute) {
+    await handlePagosRequest(req, res);
+    return;
+  }
+
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
   res.setHeader(
