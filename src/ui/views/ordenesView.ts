@@ -1,18 +1,22 @@
+import QRCode from 'qrcode';
 import {
   appState,
   buildAuthHeaders,
+  buildPublicUrl,
   escapeHtml,
   formatBs,
   formatUsd,
   isCompradorSession,
   notifyState,
   pushToast,
+  shortHash,
 } from '../state';
 import { registerOrderCreatedHandler } from '../cartAndOrders';
 
 export type OrderTrackingStep =
   | 'SOLICITADA'
   | 'ACORDADA'
+  | 'PAGO_REPORTADO'
   | 'EN_CAMINO'
   | 'ENTREGADA'
   | 'CANCELADA';
@@ -88,8 +92,39 @@ interface ReceivedSharedGuide {
   created_at: string;
 }
 
+interface CustodyAnimalRecord {
+  id: string;
+  especie: string;
+  identificador_visual: string;
+  nombre: string | null;
+  raza: string;
+  proposito: string;
+  estado_sanitario: string;
+  ultimo_hash: string;
+  seq_actual: number;
+  token_publico?: string | null;
+  custody_order_id?: string | null;
+  foto_url?: string | null;
+}
+
+interface CustodyLoteRecord {
+  id: string;
+  codigo_lote: string;
+  rubro: string;
+  variedad: string | null;
+  superficie_ha: number;
+  estado_lote: string;
+  ultimo_hash: string;
+  seq_actual: number;
+  token_publico?: string | null;
+  custody_order_id?: string | null;
+  foto_url?: string | null;
+}
+
 let cachedOrders: CommercialOrderRecord[] = [];
 let cachedReceivedGuides: ReceivedSharedGuide[] = [];
+let cachedCustodyAnimales: CustodyAnimalRecord[] = [];
+let cachedCustodyLotes: CustodyLoteRecord[] = [];
 let cachedDetailOrder: CommercialOrderRecord | null = null;
 let cachedMessages: OrderMessageRecord[] = [];
 let cachedViewerRole: 'COMPRADOR' | 'VENDEDOR' | null = null;
@@ -127,6 +162,8 @@ function getTrackingBadge(step: OrderTrackingStep, deliveryMethod: string): {
       return { label: 'Solicitada', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
     case 'ACORDADA':
       return { label: 'Acordada', cls: 'bg-blue-100 text-blue-800 border-blue-200' };
+    case 'PAGO_REPORTADO':
+      return { label: 'Pago Reportado', cls: 'bg-purple-100 text-purple-800 border-purple-200' };
     case 'EN_CAMINO':
       return {
         label: deliveryMethod === 'RETIRO_EN_FINCA' ? 'Listo para Retiro' : 'En Tránsito',
@@ -156,14 +193,20 @@ function renderCasheaStepper(step: OrderTrackingStep, deliveryMethod: string): s
     { key: 'SOLICITADA', title: 'Solicitada', subtitle: 'Pedido enviado' },
     { key: 'ACORDADA', title: 'Acordada', subtitle: 'Monto y entrega listos' },
     {
-      key: 'EN_CAMINO',
-      title: deliveryMethod === 'RETIRO_EN_FINCA' ? 'Listo para Retiro' : 'En Tránsito',
-      subtitle: deliveryMethod === 'RETIRO_EN_FINCA' ? 'Esperando en finca' : 'Flete despachado',
+      key: 'PAGO_REPORTADO',
+      title: 'Pago Reportado',
+      subtitle:
+        step === 'EN_CAMINO'
+          ? deliveryMethod === 'RETIRO_EN_FINCA'
+            ? 'Listo para retiro'
+            : 'En tránsito'
+          : 'Verificación P2P',
     },
-    { key: 'ENTREGADA', title: 'Entregada', subtitle: 'Acuerdo completado' },
+    { key: 'ENTREGADA', title: 'Entregada', subtitle: 'Custodia transferida' },
   ];
 
-  const activeIndex = steps.findIndex((s) => s.key === step);
+  const normalizedStep: OrderTrackingStep = step === 'EN_CAMINO' ? 'PAGO_REPORTADO' : step;
+  const activeIndex = steps.findIndex((s) => s.key === normalizedStep);
 
   return `
     <div class="rounded-2xl bg-white border border-stone-200/90 p-4 sm:p-5 shadow-sm">
@@ -234,11 +277,14 @@ async function fetchOrdersList(container: HTMLElement): Promise<void> {
   isFetching = true;
   try {
     const scope = isCompradorSession() ? 'buyer' : 'all';
-    const [resp, guidesResp] = await Promise.all([
+    const [resp, guidesResp, custodyResp] = await Promise.all([
       fetch(`/api/ordenes?scope=${scope}`, {
         headers: buildAuthHeaders(session),
       }),
       fetch('/api/ordenes?guides=1', {
+        headers: buildAuthHeaders(session),
+      }),
+      fetch('/api/ordenes?custody=1', {
         headers: buildAuthHeaders(session),
       }),
     ]);
@@ -250,6 +296,11 @@ async function fetchOrdersList(container: HTMLElement): Promise<void> {
     if (guidesResp.ok) {
       const gData = await guidesResp.json();
       cachedReceivedGuides = Array.isArray(gData?.received) ? gData.received : [];
+    }
+    if (custodyResp.ok) {
+      const cData = await custodyResp.json();
+      cachedCustodyAnimales = Array.isArray(cData?.animales) ? cData.animales : [];
+      cachedCustodyLotes = Array.isArray(cData?.lotes) ? cData.lotes : [];
     }
     lastLoadedSessionKey = `${session.credentialId}:${scope}`;
   } catch (err) {
@@ -362,35 +413,59 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
 
       ${
         !isTerminal
-          ? `<div class="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div class="text-xs text-[#143022]">
-                <strong>Acciones de Estado del Acuerdo:</strong>
-                <span class="text-[#5C645E] ml-1">Sin pasarelas ni comisiones; actualicen el progreso conforme coordinen entrega y pago directo.</span>
+          ? `<div class="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="text-xs text-[#143022]">
+                  <strong>Transferencia de Titularidad P2P (Estilo Binance):</strong>
+                  <span class="text-[#5C645E] ml-1">Acuerden el pago directo y liberen la custodia digital al verificar la transferencia.</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  ${
+                    viewerRole === 'COMPRADOR' &&
+                    (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA')
+                      ? `<button type="button" id="btn-buyer-mark-paid" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-extrabold shadow-sm cursor-pointer">💳 Marcar Pago Realizado</button>`
+                      : ''
+                  }
+                  ${
+                    viewerRole === 'VENDEDOR' && order.tracking_step === 'SOLICITADA'
+                      ? `<button type="button" data-step-action="ACORDADA" class="px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold cursor-pointer">✓ Confirmar Acuerdo</button>`
+                      : ''
+                  }
+                  ${
+                    viewerRole === 'VENDEDOR' &&
+                    (order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
+                      ? `<button type="button" id="btn-seller-release-passports" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-sm cursor-pointer">🔓 Confirmar Pago y Liberar Pasaporte(s)</button>`
+                      : ''
+                  }
+                  ${
+                    viewerRole === 'VENDEDOR' && (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
+                      ? `<button type="button" data-step-action="EN_CAMINO" class="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer">${order.delivery_method === 'RETIRO_EN_FINCA' ? '📦 Listo para Retiro' : '🚚 En Tránsito'}</button>`
+                      : ''
+                  }
+                  ${
+                    order.tracking_step === 'EN_CAMINO'
+                      ? `<button type="button" data-step-action="ENTREGADA" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer">🎉 Marcar Entregada</button>`
+                      : ''
+                  }
+                  ${
+                    order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA'
+                      ? `<button type="button" data-step-action="CANCELADA" class="px-3 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer">Cancelar</button>`
+                      : ''
+                  }
+                </div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                ${
-                  viewerRole === 'VENDEDOR' && order.tracking_step === 'SOLICITADA'
-                    ? `<button type="button" data-step-action="ACORDADA" class="px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold cursor-pointer">✓ Confirmar Acuerdo</button>`
-                    : ''
-                }
-                ${
-                  viewerRole === 'VENDEDOR' && (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA')
-                    ? `<button type="button" data-step-action="EN_CAMINO" class="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer">${order.delivery_method === 'RETIRO_EN_FINCA' ? '📦 Marcar Listo para Retiro' : '🚚 Marcar En Tránsito'}</button>`
-                    : ''
-                }
-                ${
-                  order.tracking_step === 'EN_CAMINO' || (viewerRole === 'VENDEDOR' && order.tracking_step === 'ACORDADA')
-                    ? `<button type="button" data-step-action="ENTREGADA" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer">🎉 Marcar Entregada</button>`
-                    : ''
-                }
-                ${
-                  order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA'
-                    ? `<button type="button" data-step-action="CANCELADA" class="px-3 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer">Cancelar</button>`
-                    : ''
-                }
-              </div>
+              ${
+                viewerRole === 'VENDEDOR' &&
+                (order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
+                  ? `<p class="text-[11px] font-medium text-emerald-950 bg-white/80 rounded-xl px-3 py-2 border border-emerald-200">
+                      ⚠️ Al pulsar <strong>Confirmar Pago y Liberar Pasaporte(s)</strong>, la titularidad/custodia P2P pasará al comprador y los ejemplares o lotes saldrán automáticamente de la vitrina pública.
+                    </p>`
+                  : ''
+              }
             </div>`
-          : ''
+          : `<div class="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 text-xs font-semibold text-emerald-900">
+              ✅ Orden completada: los pasaportes se encuentran en custodia del comprador y fueron retirados de la vitrina pública.
+            </div>`
       }
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -576,6 +651,63 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
     if (shippingPreview) shippingPreview.textContent = formatBs(val, appState.bcvRate);
   });
 
+  container.querySelector('#btn-buyer-mark-paid')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Reportando pago...';
+    try {
+      const resp = await fetch('/api/ordenes', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'buyer_mark_paid',
+          order_id: order.id,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+      pushToast('Pago reportado al productor. Esperando liberación de custodia.', 'success', 3500);
+      await fetchOrderDetail(order.id, container);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'No se pudo reportar el pago.', 'error');
+      btn.disabled = false;
+      btn.textContent = '💳 Marcar Pago Realizado';
+    }
+  });
+
+  container.querySelector('#btn-seller-release-passports')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    const confirmed = window.confirm(
+      `¿Confirmas haber recibido el pago de ${order.buyer_name}?\n\nAl liberar, los pasaportes de esta orden pasarán a custodia del comprador y serán retirados de la vitrina pública.`,
+    );
+    if (!confirmed) return;
+    btn.disabled = true;
+    btn.textContent = 'Liberando custodia P2P...';
+    try {
+      const resp = await fetch('/api/ordenes', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'seller_release_passports',
+          order_id: order.id,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+      lastLoadedSessionKey = '';
+      pushToast(
+        `🔓 Custodia liberada (${data.transferred_count ?? 0} pasaporte(s) transferidos y retirados de vitrina).`,
+        'success',
+        4500,
+      );
+      await fetchOrderDetail(order.id, container);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'No se pudo liberar la custodia.', 'error');
+      btn.disabled = false;
+      btn.textContent = '🔓 Confirmar Pago y Liberar Pasaporte(s)';
+    }
+  });
+
   container.querySelectorAll<HTMLButtonElement>('[data-step-action]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const nextStep = btn.dataset.stepAction as OrderTrackingStep;
@@ -692,6 +824,11 @@ function paintOrdenesView(container: HTMLElement): void {
   }
 
   const isBuyer = isCompradorSession();
+  const hasProPlan =
+    session.planTier === 'FINCA_PRO' ||
+    session.planTier === 'HACIENDA_ULTRA' ||
+    session.planTier === 'AGROINDUSTRIA_B2B';
+  const totalCustodyCount = cachedCustodyAnimales.length + cachedCustodyLotes.length;
   container.innerHTML = `
     <div class="max-w-5xl mx-auto space-y-5 pb-8">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -816,6 +953,104 @@ function paintOrdenesView(container: HTMLElement): void {
                   .join('')}
               </div>`
       }
+
+      <!-- Bóveda: Mis Pasaportes Adquiridos (Custodia P2P) -->
+      <section class="rounded-3xl bg-white border border-stone-200 p-5 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-display font-bold text-base sm:text-lg text-[#143022]">
+              🔐 Bóveda: Mis Pasaportes Adquiridos (Custodia)
+            </h2>
+            <p class="text-xs text-[#5C645E]">
+              Ejemplares y lotes cuya titularidad te fue liberada por el productor. Visualiza su ficha y descarga su QR.
+            </p>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 border border-emerald-200 text-[#1B4332]">
+            ${totalCustodyCount} en custodia
+          </span>
+        </div>
+
+        ${
+          totalCustodyCount === 0
+            ? `<p class="text-xs text-[#5C645E] py-4 text-center rounded-2xl bg-[#FAFCFA] border border-dashed border-stone-200">
+                Aún no tienes pasaportes adquiridos en custodia. Cuando un productor confirme tu pago y libere la orden, aparecerán aquí.
+              </p>`
+            : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${cachedCustodyAnimales
+                  .map((a) => {
+                    const title = a.nombre || a.identificador_visual;
+                    const publicHref = `/v/${encodeURIComponent(a.id)}`;
+                    return `
+                      <div class="p-4 rounded-2xl bg-[#FAFCFA] border border-stone-200 space-y-2.5">
+                        <div class="flex items-start gap-3">
+                          ${
+                            a.foto_url
+                              ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(title)}" class="w-12 h-12 rounded-xl object-cover border border-stone-200 shrink-0" />`
+                              : `<div class="w-12 h-12 rounded-xl bg-[#F9EBE4] flex items-center justify-center text-xl shrink-0">🐄</div>`
+                          }
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center flex-wrap gap-1.5">
+                              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">ADQUIRIDO · CUSTODIA</span>
+                              <span class="text-[10px] font-mono text-[#9C4F32]">${escapeHtml(a.especie)}</span>
+                            </div>
+                            <p class="font-bold text-sm text-[#143022] truncate mt-0.5">${escapeHtml(title)}</p>
+                            <p class="text-[11px] font-mono text-[#5C645E] truncate">ID: ${escapeHtml(a.identificador_visual)} · hash ${escapeHtml(shortHash(a.ultimo_hash, 6))}</p>
+                          </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                          <a href="${escapeHtml(publicHref)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold">
+                            🔍 Ver Ficha
+                          </a>
+                          <button type="button" data-custody-qr-id="${escapeHtml(a.id)}" data-custody-qr-title="${escapeHtml(title)}" class="px-3 py-1.5 rounded-xl bg-white border border-stone-300 text-xs font-bold text-[#143022] hover:bg-stone-50 cursor-pointer">
+                            📱 Código QR / Descargar
+                          </button>
+                          <button type="button" data-custody-locked="${hasProPlan ? 'pro' : 'free'}" class="px-2.5 py-1.5 rounded-xl bg-stone-100 border border-stone-200 text-[11px] font-semibold text-stone-500 cursor-not-allowed">
+                            🔒 ${hasProPlan ? 'Custodia (Solo lectura)' : 'Editar / Vitrina (Plan Pro)'}
+                          </button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+                ${cachedCustodyLotes
+                  .map((l) => {
+                    const title = `${l.rubro}${l.variedad ? ` (${l.variedad})` : ''}`;
+                    const publicHref = `/v/${encodeURIComponent(l.id)}`;
+                    return `
+                      <div class="p-4 rounded-2xl bg-[#FAFCFA] border border-stone-200 space-y-2.5">
+                        <div class="flex items-start gap-3">
+                          ${
+                            l.foto_url
+                              ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(title)}" class="w-12 h-12 rounded-xl object-cover border border-stone-200 shrink-0" />`
+                              : `<div class="w-12 h-12 rounded-xl bg-emerald-50 flex items-center justify-center text-xl shrink-0">🌾</div>`
+                          }
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center flex-wrap gap-1.5">
+                              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">ADQUIRIDO · CUSTODIA</span>
+                              <span class="text-[10px] font-mono text-emerald-800">${l.superficie_ha} ha</span>
+                            </div>
+                            <p class="font-bold text-sm text-[#143022] truncate mt-0.5">${escapeHtml(title)}</p>
+                            <p class="text-[11px] font-mono text-[#5C645E] truncate">Lote ${escapeHtml(l.codigo_lote)} · hash ${escapeHtml(shortHash(l.ultimo_hash, 6))}</p>
+                          </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                          <a href="${escapeHtml(publicHref)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold">
+                            🔍 Ver Ficha
+                          </a>
+                          <button type="button" data-custody-qr-id="${escapeHtml(l.id)}" data-custody-qr-title="${escapeHtml(title)}" class="px-3 py-1.5 rounded-xl bg-white border border-stone-300 text-xs font-bold text-[#143022] hover:bg-stone-50 cursor-pointer">
+                            📱 Código QR / Descargar
+                          </button>
+                          <button type="button" data-custody-locked="${hasProPlan ? 'pro' : 'free'}" class="px-2.5 py-1.5 rounded-xl bg-stone-100 border border-stone-200 text-[11px] font-semibold text-stone-500 cursor-not-allowed">
+                            🔒 ${hasProPlan ? 'Custodia (Solo lectura)' : 'Editar / Vitrina (Plan Pro)'}
+                          </button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </section>
     </div>
   `;
 
@@ -835,6 +1070,55 @@ function paintOrdenesView(container: HTMLElement): void {
       setSelectedOrderId(orderId);
       paintOrdenesView(container);
       void fetchOrderDetail(orderId, container);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-custody-qr-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.custodyQrId || '';
+      const title = btn.dataset.custodyQrTitle || 'Pasaporte en Custodia';
+      if (!id) return;
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(id)}`);
+      const qrDataUrl = await QRCode.toDataURL(publicUrl, {
+        errorCorrectionLevel: 'H',
+        width: 320,
+        margin: 2,
+      });
+      const modal = document.createElement('div');
+      modal.className =
+        'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/65 backdrop-blur-sm';
+      modal.innerHTML = `
+        <div class="w-full max-w-sm rounded-3xl bg-white border border-stone-200 shadow-2xl p-5 space-y-4 text-center">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900">Custodia Verificada</span>
+            <button type="button" data-close-custody-qr class="w-8 h-8 rounded-full bg-stone-100 text-sm font-bold cursor-pointer">✕</button>
+          </div>
+          <h3 class="font-bold text-base text-[#143022] truncate">${escapeHtml(title)}</h3>
+          <img src="${qrDataUrl}" alt="QR Custodia" class="w-52 h-52 mx-auto rounded-xl border border-stone-200 p-1" />
+          <a href="${qrDataUrl}" download="custodia-${escapeHtml(id.slice(0, 8))}.png" class="agro-btn-primary w-full text-xs">
+            ⬇️ Descargar QR (.png)
+          </a>
+        </div>
+      `;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal || (e.target as HTMLElement).closest('[data-close-custody-qr]')) {
+          modal.remove();
+        }
+      });
+      document.body.appendChild(modal);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-custody-locked]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.custodyLocked;
+      pushToast(
+        mode === 'pro'
+          ? 'Los pasaportes recibidos en custodia P2P conservan su trazabilidad original en modo solo lectura.'
+          : 'Activa un Plan Pro o Empresa para habilitar edición y publicación comercial en vitrina.',
+        'info',
+        3800,
+      );
     });
   });
 }
