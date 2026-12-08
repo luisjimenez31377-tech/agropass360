@@ -29,7 +29,11 @@ import { renderAdminView, setActiveAdminTab } from './views/adminView';
 import { cleanupAuditoriaResources, renderAuditoriaView } from './views/auditoriaView';
 import { renderDashboardView } from './views/dashboardView';
 import { renderFavoritosView } from './views/favoritosView';
-import { renderOrdenesView } from './views/ordenesView';
+import {
+  getOrdersPendingNotificationCount,
+  refreshOrdersNotificationBadge,
+  renderOrdenesView,
+} from './views/ordenesView';
 import { renderPerfilView } from './views/perfilView';
 import { renderPqcConsoleView } from './views/pqcConsoleView';
 import { renderRegistroView } from './views/registroView';
@@ -183,13 +187,19 @@ function updateTelemetryAndChrome(): void {
     cartBadge.classList.toggle('hidden', count <= 0);
   }
 
+  const ordersCount = getOrdersPendingNotificationCount();
+  rootContainer.querySelectorAll<HTMLElement>('[data-orders-nav-badge]').forEach((badge) => {
+    badge.textContent = String(ordersCount);
+    badge.classList.toggle('hidden', ordersCount <= 0);
+  });
+
   // Actualizar estilos de navegación (escritorio y barra inferior flotante móvil)
   rootContainer.querySelectorAll<HTMLButtonElement>('[data-shell-nav]').forEach((btn) => {
     const id = btn.dataset.shellTab as AppTab;
     const isActive = id === appState.activeTab;
     const isMobile = btn.dataset.shellNav === 'mobile';
     if (isMobile) {
-      btn.className = `flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+      btn.className = `relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
         isActive
           ? 'bg-[#1B4332] text-white shadow-sm'
           : 'text-[#556159] hover:text-[#1B4332] hover:bg-[#1B4332]/8'
@@ -546,6 +556,11 @@ export async function mountAgroPassApp(
                   >
                     <span class="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">${NAV_ICONS[item.id]}</span>
                     <span>${item.label}</span>
+                    ${
+                      item.id === 'ordenes'
+                        ? `<span data-orders-nav-badge class="hidden min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center">0</span>`
+                        : ''
+                    }
                   </button>
                 `,
               )
@@ -669,10 +684,15 @@ export async function mountAgroPassApp(
                 data-shell-tab="${item.id}"
                 data-shell-nav="mobile"
                 title="${item.title}"
-                class="flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98]"
+                class="relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition-all duration-200 active:scale-[0.98]"
               >
                 <span class="flex items-center justify-center leading-none">${NAV_ICONS[item.id]}</span>
                 <span class="truncate max-w-full leading-tight">${item.label}</span>
+                ${
+                  item.id === 'ordenes'
+                    ? `<span data-orders-nav-badge class="hidden absolute top-1 right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center">0</span>`
+                    : ''
+                }
               </button>
             `,
           )
@@ -718,7 +738,13 @@ export async function mountAgroPassApp(
   let currentRenderedRole: DemoRoleProfile | null = null;
 
   const unsubscribe = subscribeState(() => {
+    const onOrdersBadgeUpdated = (): void => {
     updateTelemetryAndChrome();
+  };
+  window.addEventListener('agropass:orders-badge-updated', onOrdersBadgeUpdated);
+
+  updateTelemetryAndChrome();
+  void refreshOrdersNotificationBadge();
     if (
       currentRenderedTab !== appState.activeTab ||
       currentRenderedRole !== appState.role
@@ -821,7 +847,13 @@ export async function mountAgroPassApp(
   };
   document.addEventListener('click', handleDocumentClick);
 
+  const onOrdersBadgeUpdated = (): void => {
+    updateTelemetryAndChrome();
+  };
+  window.addEventListener('agropass:orders-badge-updated', onOrdersBadgeUpdated);
+
   updateTelemetryAndChrome();
+  void refreshOrdersNotificationBadge();
   currentRenderedTab = appState.activeTab;
   currentRenderedRole = appState.role;
   await renderActiveView(contentEl);

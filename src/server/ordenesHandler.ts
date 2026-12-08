@@ -38,6 +38,7 @@ export type TrackingStep =
   | 'ACORDADA'
   | 'PAGO_REPORTADO'
   | 'EN_CAMINO'
+  | 'PASAPORTES_LIBERADOS'
   | 'ENTREGADA'
   | 'CANCELADA';
 
@@ -58,7 +59,9 @@ interface OrderPostBody {
     | 'send_passport_guide'
     | 'mark_guide_opened'
     | 'buyer_mark_paid'
-    | 'seller_release_passports';
+    | 'seller_release_passports'
+    | 'buyer_confirm_received';
+  payment_proof_url?: string;
   email?: string;
   actor_email?: string;
   usuario_id?: string;
@@ -213,7 +216,9 @@ async function ensureOrdersSchema(client: Client): Promise<void> {
     `ALTER TABLE commercial_orders ADD COLUMN seller_finca TEXT`,
     `ALTER TABLE commercial_orders ADD COLUMN seller_phone TEXT`,
     `ALTER TABLE commercial_orders ADD COLUMN seller_slug TEXT`,
+    `ALTER TABLE commercial_orders ADD COLUMN payment_proof_url TEXT`,
     `ALTER TABLE order_messages ADD COLUMN sender_name TEXT`,
+    `ALTER TABLE order_messages ADD COLUMN attachment_url TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_orders_buyer ON commercial_orders(buyer_id)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_seller ON commercial_orders(seller_owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_code ON commercial_orders(order_code)`,
@@ -347,6 +352,7 @@ function parseTrackingStep(raw: unknown): TrackingStep | null {
     val === 'ACORDADA' ||
     val === 'PAGO_REPORTADO' ||
     val === 'EN_CAMINO' ||
+    val === 'PASAPORTES_LIBERADOS' ||
     val === 'ENTREGADA' ||
     val === 'CANCELADA'
   ) {
@@ -360,6 +366,7 @@ const STEP_LABELS: Record<TrackingStep, string> = {
   ACORDADA: 'Monto y Envío Acordados',
   PAGO_REPORTADO: 'Pago Reportado por Comprador',
   EN_CAMINO: 'En Tránsito / Listo para Retiro',
+  PASAPORTES_LIBERADOS: 'Pasaportes Liberados (En Custodia)',
   ENTREGADA: 'Entregada',
   CANCELADA: 'Cancelada',
 };
@@ -496,7 +503,7 @@ export default async function handler(
           sql: `SELECT id, order_code, buyer_id, buyer_email, buyer_name, buyer_phone,
                        seller_owner_id, seller_finca, seller_phone, seller_slug,
                        items_json, agreed_amount_usd, shipping_cost_usd,
-                       delivery_method, delivery_address, tracking_step, created_at, updated_at
+                       delivery_method, delivery_address, payment_proof_url, tracking_step, created_at, updated_at
                 FROM commercial_orders
                 WHERE id = ? OR UPPER(order_code) = UPPER(?)
                 LIMIT 1`,
@@ -519,7 +526,7 @@ export default async function handler(
         }
 
         const msgsRes = await client.execute({
-          sql: `SELECT id, order_id, sender_id, sender_name, sender_role, message, created_at
+          sql: `SELECT id, order_id, sender_id, sender_name, sender_role, message, attachment_url, created_at
                 FROM order_messages
                 WHERE order_id = ?
                 ORDER BY created_at ASC
@@ -950,7 +957,7 @@ export default async function handler(
       }
 
       const lookup = await client.execute({
-        sql: `SELECT id, buyer_id, seller_owner_id FROM commercial_orders WHERE id = ? LIMIT 1`,
+        sql: `SELECT id, buyer_id, seller_owner_id, tracking_step FROM commercial_orders WHERE id = ? LIMIT 1`,
         args: [orderId],
       });
       if (lookup.rows.length === 0) {
@@ -958,6 +965,15 @@ export default async function handler(
         return;
       }
       const ord = lookup.rows[0];
+      const currentStep = String(ord.tracking_step ?? 'SOLICITADA');
+      if (currentStep === 'ENTREGADA' || currentStep === 'CANCELADA') {
+        res.status(409).json({
+          ok: false,
+          code: 'ORDER_CHAT_CLOSED',
+          error: 'Acuerdo finalizado y pasaportes transferidos. Chat cerrado.',
+        });
+        return;
+      }
       const isBuyer = String(ord.buyer_id) === postActor.userId;
       const isSeller = String(ord.seller_owner_id) === postActor.farmOwnerId;
       if (!isBuyer && !isSeller && !postActor.isSuperAdmin) {
@@ -1173,7 +1189,7 @@ export default async function handler(
         return;
       }
       const currentStep = String(ord.tracking_step ?? 'SOLICITADA');
-      if (currentStep === 'ENTREGADA' || currentStep === 'CANCELADA') {
+      if (currentStep === 'PASAPORTES_LIBERADOS' || currentStep === 'ENTREGADA' || currentStep === 'CANCELADA') {
         res.status(409).json({
           ok: false,
           error: `La orden ${String(ord.order_code)} ya se encuentra en estado ${currentStep}.`,
@@ -1181,25 +1197,38 @@ export default async function handler(
         return;
       }
 
+      const rawProof = typeof body.payment_proof_url === 'string' ? body.payment_proof_url.trim() : '';
+      const isValidProof =
+        rawProof.startsWith('data:image/') ||
+        rawProof.startsWith('https://') ||
+        rawProof.startsWith('http://');
+      if (!isValidProof || rawProof.length > 450_000) {
+        res.status(400).json({
+          ok: false,
+          error: 'Debes adjuntar una imagen/captura válida del comprobante de pago.',
+        });
+        return;
+      }
+
       const extraNote = sanitizeOptionalText(body.message, 300);
       const sysMsg = extraNote
-        ? `💳 ${postActor.nombre} reportó el pago directo (${extraNote}). Esperando confirmación y liberación de custodia por ${String(ord.seller_finca || 'la finca')}.`
-        : `💳 ${postActor.nombre} reportó el pago directo por esta orden. Esperando confirmación y liberación de custodia por ${String(ord.seller_finca || 'la finca')}.`;
+        ? `💳 ${postActor.nombre} reportó el pago directo (${extraNote}). Adjuntó comprobante para verificación de ${String(ord.seller_finca || 'la finca')}.`
+        : `💳 ${postActor.nombre} reportó el pago directo y adjuntó captura de comprobante. En espera de verificación por ${String(ord.seller_finca || 'la finca')}.`;
 
       const tx = await client.transaction('write');
       try {
         await tx.execute({
           sql: `UPDATE commercial_orders
-                SET tracking_step = 'PAGO_REPORTADO', updated_at = ?
+                SET tracking_step = 'PAGO_REPORTADO', payment_proof_url = ?, updated_at = ?
                 WHERE id = ?`,
-          args: [nowIso, orderId],
+          args: [rawProof, nowIso, orderId],
         });
         const msgId = `omsg-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
         await tx.execute({
           sql: `INSERT INTO order_messages (
-            id, order_id, sender_id, sender_name, sender_role, message, created_at
-          ) VALUES (?, ?, ?, ?, 'COMPRADOR', ?, ?)`,
-          args: [msgId, orderId, postActor.userId, postActor.nombre, sysMsg, nowIso],
+            id, order_id, sender_id, sender_name, sender_role, message, attachment_url, created_at
+          ) VALUES (?, ?, ?, ?, 'COMPRADOR', ?, ?, ?)`,
+          args: [msgId, orderId, postActor.userId, postActor.nombre, sysMsg, rawProof, nowIso],
         });
         await tx.commit();
       } catch (txErr) {
@@ -1262,7 +1291,7 @@ export default async function handler(
         res.status(409).json({ ok: false, error: 'No se puede liberar una orden cancelada.' });
         return;
       }
-      if (currentStep === 'ENTREGADA') {
+      if (currentStep === 'PASAPORTES_LIBERADOS' || currentStep === 'ENTREGADA') {
         res.status(409).json({ ok: false, error: 'La titularidad de esta orden ya fue liberada.' });
         return;
       }
@@ -1320,12 +1349,12 @@ export default async function handler(
 
         await tx.execute({
           sql: `UPDATE commercial_orders
-                SET tracking_step = 'ENTREGADA', updated_at = ?
+                SET tracking_step = 'PASAPORTES_LIBERADOS', updated_at = ?
                 WHERE id = ?`,
           args: [nowIso, orderId],
         });
 
-        const releaseMsg = `🔓 ${postActor.nombre} confirmó el pago y liberó la custodia de ${transferredIds.length} pasaporte(s) a ${String(ord.buyer_name)}. Retirados automáticamente de la vitrina pública.`;
+        const releaseMsg = `🔓 ${postActor.nombre} confirmó el pago y liberó la custodia de ${transferredIds.length} pasaporte(s) a ${String(ord.buyer_name)}. Retirados automáticamente de la vitrina pública. El comprador ya puede confirmar la recepción final.`;
         const msgId = `omsg-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
         await tx.execute({
           sql: `INSERT INTO order_messages (
@@ -1354,9 +1383,78 @@ export default async function handler(
       res.status(200).json({
         ok: true,
         order_id: orderId,
-        tracking_step: 'ENTREGADA',
+        tracking_step: 'PASAPORTES_LIBERADOS',
         transferred_count: transferredIds.length,
         transferred_ids: transferredIds,
+      });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. BUYER_CONFIRM_RECEIVED — Comprador confirma recepción final -> ENTREGADA
+    // ------------------------------------------------------------------------
+    if (action === 'buyer_confirm_received') {
+      const orderId = sanitizeText(body.order_id, 128);
+      if (!orderId) {
+        res.status(400).json({ ok: false, error: 'Falta `order_id`.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, order_code, buyer_id, buyer_name, tracking_step
+              FROM commercial_orders WHERE id = ? LIMIT 1`,
+        args: [orderId],
+      });
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+        return;
+      }
+      const ord = lookup.rows[0];
+      const isBuyer = String(ord.buyer_id) === postActor.userId;
+      if (!isBuyer && !postActor.isSuperAdmin) {
+        res.status(403).json({
+          ok: false,
+          code: 'BUYER_ONLY',
+          error: 'Solo el comprador titular puede confirmar la recepción final.',
+        });
+        return;
+      }
+
+      const currentStep = String(ord.tracking_step ?? 'SOLICITADA');
+      if (currentStep !== 'PASAPORTES_LIBERADOS') {
+        res.status(409).json({
+          ok: false,
+          error: 'El productor debe liberar primero los pasaportes antes de confirmar la recepción final.',
+        });
+        return;
+      }
+
+      const tx = await client.transaction('write');
+      try {
+        await tx.execute({
+          sql: `UPDATE commercial_orders
+                SET tracking_step = 'ENTREGADA', updated_at = ?
+                WHERE id = ?`,
+          args: [nowIso, orderId],
+        });
+        const closeMsg = `🎉 ${postActor.nombre} confirmó la recepción final. Acuerdo finalizado y pasaportes en custodia.`;
+        const msgId = `omsg-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
+        await tx.execute({
+          sql: `INSERT INTO order_messages (
+            id, order_id, sender_id, sender_name, sender_role, message, created_at
+          ) VALUES (?, ?, ?, ?, 'COMPRADOR', ?, ?)`,
+          args: [msgId, orderId, postActor.userId, postActor.nombre, closeMsg, nowIso],
+        });
+        await tx.commit();
+      } catch (txErr) {
+        await tx.rollback();
+        throw txErr;
+      }
+
+      res.status(200).json({
+        ok: true,
+        order_id: orderId,
+        tracking_step: 'ENTREGADA',
       });
       return;
     }

@@ -14,6 +14,7 @@ import {
   sharePassportDirect,
 } from '../shareNfcHelper';
 import { openDossierPdfModal } from '../dossierPdfHelper';
+import { mountP2pCustodySection } from '../p2pCustodySection';
 import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
 import { renderUltraUpgradeCardHtml } from '../plansSection';
 import { setSelectedOrderId } from './ordenesView';
@@ -1280,6 +1281,9 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
         </div>
       </section>
 
+      <!-- Trazabilidad de Traspasos P2P (Recibidos en Custodia / Transferidos) -->
+      <div id="dashboard-p2p-custody-host"></div>
+
       <!-- Libro Mayor Encadenado Reciente -->
       <section class="glass-card p-4 sm:p-5">
         <div class="flex items-center justify-between gap-2 mb-3.5">
@@ -1519,6 +1523,11 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       }
     });
   });
+
+  const custodyHost = container.querySelector<HTMLElement>('#dashboard-p2p-custody-host');
+  if (custodyHost) {
+    void mountP2pCustodySection(custodyHost);
+  }
 
   // Alerta de solicitudes de compra nuevas (`SOLICITADA`) para el productor
   if (session?.credentialId) {

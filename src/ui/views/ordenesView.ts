@@ -18,6 +18,7 @@ export type OrderTrackingStep =
   | 'ACORDADA'
   | 'PAGO_REPORTADO'
   | 'EN_CAMINO'
+  | 'PASAPORTES_LIBERADOS'
   | 'ENTREGADA'
   | 'CANCELADA';
 
@@ -49,6 +50,7 @@ export interface CommercialOrderRecord {
   shipping_cost_usd: number;
   delivery_method: 'RETIRO_EN_FINCA' | 'ENVIO_COORDINADO';
   delivery_address: string | null;
+  payment_proof_url?: string | null;
   tracking_step: OrderTrackingStep;
   created_at: string;
   updated_at: string;
@@ -62,7 +64,37 @@ export interface OrderMessageRecord {
   sender_name: string;
   sender_role: string;
   message: string;
+  attachment_url?: string | null;
   created_at: string;
+}
+
+async function compressPaymentProofImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('El archivo seleccionado no es una imagen válida.'));
+      img.onload = () => {
+        const maxSide = 900;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('No se pudo procesar la captura de pago.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 let activeSelectedOrderId: string | null = (() => {
@@ -131,6 +163,89 @@ let cachedViewerRole: 'COMPRADOR' | 'VENDEDOR' | null = null;
 let lastLoadedSessionKey = '';
 let isFetching = false;
 
+function seenOrdersKey(userId: string): string {
+  return `agropass360.orders_seen.v1::${userId}`;
+}
+
+function loadSeenOrdersMap(userId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(seenOrdersKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function markOrderAsSeen(orderId: string, updatedAt: string): void {
+  const userId = appState.currentSession?.credentialId;
+  if (!userId || !orderId) return;
+  try {
+    const map = loadSeenOrdersMap(userId);
+    map[orderId] = updatedAt || new Date().toISOString();
+    localStorage.setItem(seenOrdersKey(userId), JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent('agropass:orders-badge-updated'));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getOrderCardBadgeCount(ord: CommercialOrderRecord, userId: string): number {
+  const role: 'COMPRADOR' | 'VENDEDOR' =
+    ord.viewer_role || (userId === ord.buyer_id ? 'COMPRADOR' : 'VENDEDOR');
+  let count = 0;
+
+  // 1. Estados pendientes de acción
+  if (role === 'VENDEDOR' && (ord.tracking_step === 'SOLICITADA' || ord.tracking_step === 'PAGO_REPORTADO')) {
+    count += 1;
+  } else if (role === 'COMPRADOR' && ord.tracking_step === 'PASAPORTES_LIBERADOS') {
+    count += 1;
+  }
+
+  // 2. Actividad o mensajes recientes no vistos localmente
+  const seenMap = loadSeenOrdersMap(userId);
+  const seenIso = seenMap[ord.id];
+  const isClosed = ord.tracking_step === 'ENTREGADA' || ord.tracking_step === 'CANCELADA';
+  if (!isClosed && (!seenIso || Date.parse(ord.updated_at) > Date.parse(seenIso))) {
+    count += 1;
+  }
+
+  return count > 0 ? (count > 1 ? 2 : 1) : 0;
+}
+
+export function getOrdersPendingNotificationCount(): number {
+  const userId = appState.currentSession?.credentialId;
+  if (!userId) return 0;
+  let total = 0;
+  for (const ord of cachedOrders) {
+    if (getOrderCardBadgeCount(ord, userId) > 0) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+export async function refreshOrdersNotificationBadge(): Promise<number> {
+  const session = appState.currentSession;
+  if (!session?.credentialId) return 0;
+  try {
+    const scope = isCompradorSession() ? 'buyer' : 'all';
+    const resp = await fetch(`/api/ordenes?scope=${scope}`, {
+      headers: buildAuthHeaders(session),
+    });
+    if (!resp.ok) return getOrdersPendingNotificationCount();
+    const data = await resp.json();
+    if (data?.ok && Array.isArray(data.orders)) {
+      cachedOrders = data.orders;
+      window.dispatchEvent(new CustomEvent('agropass:orders-badge-updated'));
+    }
+  } catch {
+    // ignore offline/network errors
+  }
+  return getOrdersPendingNotificationCount();
+}
+
 export function setSelectedOrderId(orderId: string | null): void {
   activeSelectedOrderId = orderId;
   cachedDetailOrder = null;
@@ -169,6 +284,11 @@ function getTrackingBadge(step: OrderTrackingStep, deliveryMethod: string): {
         label: deliveryMethod === 'RETIRO_EN_FINCA' ? 'Listo para Retiro' : 'En Tránsito',
         cls: 'bg-indigo-100 text-indigo-800 border-indigo-200',
       };
+    case 'PASAPORTES_LIBERADOS':
+      return {
+        label: 'Pasaportes Liberados',
+        cls: 'bg-teal-100 text-teal-900 border-teal-300',
+      };
     case 'ENTREGADA':
       return { label: 'Entregada', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
     case 'CANCELADA':
@@ -176,7 +296,7 @@ function getTrackingBadge(step: OrderTrackingStep, deliveryMethod: string): {
   }
 }
 
-function renderCasheaStepper(step: OrderTrackingStep, deliveryMethod: string): string {
+function renderCasheaStepper(step: OrderTrackingStep, _deliveryMethod: string): string {
   if (step === 'CANCELADA') {
     return `
       <div class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 flex items-center gap-3">
@@ -191,21 +311,13 @@ function renderCasheaStepper(step: OrderTrackingStep, deliveryMethod: string): s
 
   const steps: Array<{ key: OrderTrackingStep; title: string; subtitle: string }> = [
     { key: 'SOLICITADA', title: 'Solicitada', subtitle: 'Pedido enviado' },
-    { key: 'ACORDADA', title: 'Acordada', subtitle: 'Monto y entrega listos' },
-    {
-      key: 'PAGO_REPORTADO',
-      title: 'Pago Reportado',
-      subtitle:
-        step === 'EN_CAMINO'
-          ? deliveryMethod === 'RETIRO_EN_FINCA'
-            ? 'Listo para retiro'
-            : 'En tránsito'
-          : 'Verificación P2P',
-    },
-    { key: 'ENTREGADA', title: 'Entregada', subtitle: 'Custodia transferida' },
+    { key: 'PAGO_REPORTADO', title: 'Pago Reportado', subtitle: 'Comprobante adjunto' },
+    { key: 'PASAPORTES_LIBERADOS', title: 'Liberados', subtitle: 'Custodia transferida' },
+    { key: 'ENTREGADA', title: 'Entregada', subtitle: 'Recepción final' },
   ];
 
-  const normalizedStep: OrderTrackingStep = step === 'EN_CAMINO' ? 'PAGO_REPORTADO' : step;
+  const normalizedStep: OrderTrackingStep =
+    step === 'ACORDADA' ? 'SOLICITADA' : step === 'EN_CAMINO' ? 'PAGO_REPORTADO' : step;
   const activeIndex = steps.findIndex((s) => s.key === normalizedStep);
 
   return `
@@ -303,6 +415,7 @@ async function fetchOrdersList(container: HTMLElement): Promise<void> {
       cachedCustodyLotes = Array.isArray(cData?.lotes) ? cData.lotes : [];
     }
     lastLoadedSessionKey = `${session.credentialId}:${scope}`;
+    window.dispatchEvent(new CustomEvent('agropass:orders-badge-updated'));
   } catch (err) {
     pushToast(err instanceof Error ? err.message : 'Error cargando órdenes.', 'error');
   } finally {
@@ -328,6 +441,12 @@ async function fetchOrderDetail(orderId: string, container: HTMLElement): Promis
     cachedDetailOrder = data.order;
     cachedMessages = Array.isArray(data.messages) ? data.messages : [];
     cachedViewerRole = data.viewer_role || data.order.viewer_role || 'COMPRADOR';
+    markOrderAsSeen(String(data.order.id), String(data.order.updated_at || ''));
+    const idx = cachedOrders.findIndex((o) => o.id === data.order.id);
+    if (idx >= 0) {
+      cachedOrders[idx] = { ...cachedOrders[idx], ...data.order };
+      window.dispatchEvent(new CustomEvent('agropass:orders-badge-updated'));
+    }
   } catch (err) {
     pushToast(err instanceof Error ? err.message : 'No se pudo cargar el detalle de la orden.', 'error');
     activeSelectedOrderId = null;
@@ -417,34 +536,18 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="text-xs text-[#143022]">
                   <strong>Transferencia de Titularidad P2P (Estilo Binance):</strong>
-                  <span class="text-[#5C645E] ml-1">Acuerden el pago directo y liberen la custodia digital al verificar la transferencia.</span>
+                  <span class="text-[#5C645E] ml-1">1) Comprador adjunta captura y reporta pago → 2) Productor libera pasaportes → 3) Comprador confirma recepción final.</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   ${
-                    viewerRole === 'COMPRADOR' &&
-                    (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA')
-                      ? `<button type="button" id="btn-buyer-mark-paid" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-extrabold shadow-sm cursor-pointer">💳 Marcar Pago Realizado</button>`
-                      : ''
-                  }
-                  ${
-                    viewerRole === 'VENDEDOR' && order.tracking_step === 'SOLICITADA'
-                      ? `<button type="button" data-step-action="ACORDADA" class="px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold cursor-pointer">✓ Confirmar Acuerdo</button>`
-                      : ''
-                  }
-                  ${
                     viewerRole === 'VENDEDOR' &&
-                    (order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
+                    (order.tracking_step === 'PAGO_REPORTADO' || order.tracking_step === 'ACORDADA')
                       ? `<button type="button" id="btn-seller-release-passports" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-sm cursor-pointer">🔓 Confirmar Pago y Liberar Pasaporte(s)</button>`
                       : ''
                   }
                   ${
-                    viewerRole === 'VENDEDOR' && (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
-                      ? `<button type="button" data-step-action="EN_CAMINO" class="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer">${order.delivery_method === 'RETIRO_EN_FINCA' ? '📦 Listo para Retiro' : '🚚 En Tránsito'}</button>`
-                      : ''
-                  }
-                  ${
-                    order.tracking_step === 'EN_CAMINO'
-                      ? `<button type="button" data-step-action="ENTREGADA" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer">🎉 Marcar Entregada</button>`
+                    viewerRole === 'COMPRADOR' && order.tracking_step === 'PASAPORTES_LIBERADOS'
+                      ? `<button type="button" id="btn-buyer-confirm-received" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-sm cursor-pointer">🎉 Confirmar Recepción Final</button>`
                       : ''
                   }
                   ${
@@ -454,6 +557,45 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
                   }
                 </div>
               </div>
+
+              ${
+                viewerRole === 'COMPRADOR' &&
+                (order.tracking_step === 'SOLICITADA' || order.tracking_step === 'ACORDADA')
+                  ? `<form id="form-buyer-mark-paid" class="p-3.5 rounded-2xl bg-white border border-amber-300 space-y-2.5">
+                      <label class="block text-xs font-bold text-[#143022]">
+                        Adjunta la captura / comprobante de pago (obligatorio) *
+                      </label>
+                      <div class="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <input
+                          type="file"
+                          id="input-payment-proof"
+                          accept="image/*"
+                          required
+                          class="text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#F4F8F5] file:text-[#1B4332] file:font-semibold flex-1"
+                        />
+                        <button type="submit" id="btn-buyer-mark-paid" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-extrabold shadow-sm cursor-pointer shrink-0">
+                          💳 Ya Realicé el Pago
+                        </button>
+                      </div>
+                      <img id="preview-payment-proof" alt="Vista previa comprobante" class="hidden max-h-40 rounded-xl border border-stone-200" />
+                    </form>`
+                  : ''
+              }
+
+              ${
+                order.payment_proof_url
+                  ? `<div class="p-3 rounded-xl bg-white/90 border border-emerald-200 flex items-center gap-3">
+                      <a href="${escapeHtml(order.payment_proof_url)}" target="_blank" rel="noopener noreferrer" class="shrink-0">
+                        <img src="${escapeHtml(order.payment_proof_url)}" alt="Comprobante de pago" class="w-16 h-16 rounded-xl object-cover border border-stone-200" />
+                      </a>
+                      <div class="text-xs text-[#143022]">
+                        <p class="font-bold">📎 Comprobante de pago reportado</p>
+                        <p class="text-[11px] text-[#5C645E]">Verifica la captura antes de liberar la custodia de los pasaportes.</p>
+                      </div>
+                    </div>`
+                  : ''
+              }
+
               ${
                 viewerRole === 'VENDEDOR' &&
                 (order.tracking_step === 'ACORDADA' || order.tracking_step === 'PAGO_REPORTADO')
@@ -464,7 +606,11 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
               }
             </div>`
           : `<div class="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 text-xs font-semibold text-emerald-900">
-              ✅ Orden completada: los pasaportes se encuentran en custodia del comprador y fueron retirados de la vitrina pública.
+              ${
+                order.tracking_step === 'CANCELADA'
+                  ? '⛔ Esta orden fue cancelada. El historial permanece disponible en solo lectura.'
+                  : '✅ Acuerdo finalizado y pasaportes transferidos. La custodia fue confirmada por el comprador.'
+              }
             </div>`
       }
 
@@ -522,47 +668,33 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
             </div>
           </div>
 
-          <!-- Formulario de Monto y Entrega -->
-          <form id="form-update-order-agreement" class="rounded-3xl bg-white border border-stone-200 p-5 shadow-sm space-y-4">
-            <h3 class="font-display font-bold text-[#143022] text-base">Acuerdo de Monto y Logística</h3>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Monto Acordado ($ USD)</label>
-                <input type="number" step="0.01" min="0" name="agreed_amount_usd" id="input-agreed-usd" value="${Number(order.agreed_amount_usd || 0)}" ${isTerminal ? 'disabled' : ''} class="agro-input font-mono text-sm" />
-                <p id="preview-agreed-bs" class="text-[11px] text-[#2D6A4F] font-mono mt-1">${formatBs(Number(order.agreed_amount_usd || 0), appState.bcvRate)}</p>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Costo de Envío / Flete ($ USD)</label>
-                <input type="number" step="0.01" min="0" name="shipping_cost_usd" id="input-shipping-usd" value="${Number(order.shipping_cost_usd || 0)}" ${isTerminal ? 'disabled' : ''} class="agro-input font-mono text-sm" />
-                <p id="preview-shipping-bs" class="text-[11px] text-[#5C645E] font-mono mt-1">${formatBs(Number(order.shipping_cost_usd || 0), appState.bcvRate)}</p>
+          <!-- Resumen de Precio Fijo y Logística -->
+          <div class="rounded-3xl bg-white border border-stone-200 p-5 shadow-sm space-y-3">
+            <h3 class="font-display font-bold text-[#143022] text-base">Precio Fijo del Pedido y Entrega</h3>
+            <div class="p-3.5 rounded-2xl bg-[#F4F8F5] border border-[#2D6A4F]/20 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[#5C645E]">Total Fijo Calculado (según pasaportes):</span>
+              <div class="text-right">
+                <span class="font-display font-bold text-lg text-[#143022]">
+                  ${totalAgreed > 0 ? formatUsd(totalAgreed) : 'Sin monto definido'}
+                </span>
+                ${totalAgreed > 0 ? `<span class="block text-[11px] font-mono text-[#2D6A4F]">${formatBs(totalAgreed, appState.bcvRate)}</span>` : ''}
               </div>
             </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Modalidad de Entrega</label>
-                <select name="delivery_method" ${isTerminal ? 'disabled' : ''} class="agro-input text-xs">
-                  <option value="RETIRO_EN_FINCA" ${order.delivery_method === 'RETIRO_EN_FINCA' ? 'selected' : ''}>Retiro en Finca / Agroindustria</option>
-                  <option value="ENVIO_COORDINADO" ${order.delivery_method === 'ENVIO_COORDINADO' ? 'selected' : ''}>Envío / Flete Coordinado</option>
-                </select>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span class="block text-[10px] font-semibold uppercase text-[#5C645E]">Modalidad de Entrega</span>
+                <span class="font-bold text-[#143022]">
+                  ${order.delivery_method === 'RETIRO_EN_FINCA' ? 'Retiro en Finca / Agroindustria' : 'Envío / Flete Coordinado'}
+                </span>
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Dirección o Punto de Entrega</label>
-                <input type="text" name="delivery_address" value="${escapeHtml(order.delivery_address || '')}" ${isTerminal ? 'disabled' : ''} placeholder="Ciudad, sector o finca" class="agro-input text-xs" />
+              <div class="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span class="block text-[10px] font-semibold uppercase text-[#5C645E]">Dirección / Referencia</span>
+                <span class="font-bold text-[#143022] break-words">
+                  ${escapeHtml(order.delivery_address || 'Por coordinar por chat')}
+                </span>
               </div>
             </div>
-
-            ${
-              !isTerminal
-                ? `<div class="flex justify-end">
-                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold shadow-sm transition cursor-pointer">
-                      Guardar Cambios del Acuerdo
-                    </button>
-                  </div>`
-                : ''
-            }
-          </form>
+          </div>
         </div>
 
         <!-- Canal de Comunicación Interno -->
@@ -604,6 +736,13 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
                               <span>· ${escapeHtml(msg.sender_role)}</span>
                             </div>
                             <p class="whitespace-pre-wrap leading-relaxed">${escapeHtml(msg.message)}</p>
+                            ${
+                              msg.attachment_url
+                                ? `<a href="${escapeHtml(msg.attachment_url)}" target="_blank" rel="noopener noreferrer" class="block mt-2">
+                                    <img src="${escapeHtml(msg.attachment_url)}" alt="Comprobante adjunto" class="max-h-44 rounded-xl border border-white/25" />
+                                  </a>`
+                                : ''
+                            }
                           </div>
                           <span class="text-[10px] text-[#5C645E] mt-1 px-1">${new Date(msg.created_at).toLocaleString('es-VE')}</span>
                         </div>
@@ -613,12 +752,18 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
             }
           </div>
 
-          <form id="form-send-order-message" class="p-3 bg-white border-t border-stone-200 flex items-center gap-2">
-            <input type="text" name="message" required placeholder="Escribe un mensaje a la otra parte..." class="agro-input text-xs py-2 flex-1" />
-            <button type="submit" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-bold shrink-0 cursor-pointer">
-              Enviar
-            </button>
-          </form>
+          ${
+            isTerminal
+              ? `<div class="p-3.5 bg-stone-100 border-t border-stone-200 text-center text-xs font-semibold text-[#5C645E]">
+                  🔒 Acuerdo finalizado y pasaportes transferidos. Chat cerrado.
+                </div>`
+              : `<form id="form-send-order-message" class="p-3 bg-white border-t border-stone-200 flex items-center gap-2">
+                  <input type="text" name="message" required placeholder="Escribe un mensaje a la otra parte..." class="agro-input text-xs py-2 flex-1" />
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-bold shrink-0 cursor-pointer">
+                    Enviar
+                  </button>
+                </form>`
+          }
         </div>
       </div>
     </div>
@@ -651,10 +796,48 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
     if (shippingPreview) shippingPreview.textContent = formatBs(val, appState.bcvRate);
   });
 
-  container.querySelector('#btn-buyer-mark-paid')?.addEventListener('click', async (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
-    btn.textContent = 'Reportando pago...';
+  let stagedPaymentProofDataUrl = '';
+  const proofInput = container.querySelector<HTMLInputElement>('#input-payment-proof');
+  const proofPreview = container.querySelector<HTMLImageElement>('#preview-payment-proof');
+  proofInput?.addEventListener('change', async () => {
+    const file = proofInput.files?.[0];
+    if (!file) {
+      stagedPaymentProofDataUrl = '';
+      proofPreview?.classList.add('hidden');
+      return;
+    }
+    try {
+      stagedPaymentProofDataUrl = await compressPaymentProofImage(file);
+      if (proofPreview) {
+        proofPreview.src = stagedPaymentProofDataUrl;
+        proofPreview.classList.remove('hidden');
+      }
+    } catch (err) {
+      stagedPaymentProofDataUrl = '';
+      pushToast(err instanceof Error ? err.message : 'Imagen inválida.', 'error');
+    }
+  });
+
+  container.querySelector<HTMLFormElement>('#form-buyer-mark-paid')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const file = proofInput?.files?.[0];
+    if (!stagedPaymentProofDataUrl && file) {
+      try {
+        stagedPaymentProofDataUrl = await compressPaymentProofImage(file);
+      } catch {
+        stagedPaymentProofDataUrl = '';
+      }
+    }
+    if (!stagedPaymentProofDataUrl) {
+      pushToast('Debes adjuntar una imagen/captura del comprobante de pago.', 'warning');
+      return;
+    }
+
+    const btn = container.querySelector<HTMLButtonElement>('#btn-buyer-mark-paid');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Enviando captura...';
+    }
     try {
       const resp = await fetch('/api/ordenes', {
         method: 'POST',
@@ -662,16 +845,44 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
         body: JSON.stringify({
           action: 'buyer_mark_paid',
           order_id: order.id,
+          payment_proof_url: stagedPaymentProofDataUrl,
         }),
       });
       const data = await resp.json();
       if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
-      pushToast('Pago reportado al productor. Esperando liberación de custodia.', 'success', 3500);
+      pushToast('Pago y comprobante enviados al productor.', 'success', 3500);
       await fetchOrderDetail(order.id, container);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'No se pudo reportar el pago.', 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '💳 Ya Realicé el Pago';
+      }
+    }
+  });
+
+  container.querySelector('#btn-buyer-confirm-received')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Confirmando recepción...';
+    try {
+      const resp = await fetch('/api/ordenes', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'buyer_confirm_received',
+          order_id: order.id,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+      lastLoadedSessionKey = '';
+      pushToast('🎉 Recepción final confirmada. Orden cerrada.', 'success', 4000);
+      await fetchOrderDetail(order.id, container);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'No se pudo confirmar la recepción.', 'error');
       btn.disabled = false;
-      btn.textContent = '💳 Marcar Pago Realizado';
+      btn.textContent = '🎉 Confirmar Recepción Final';
     }
   });
 
@@ -912,16 +1123,24 @@ function paintOrdenesView(container: HTMLElement): void {
                     const badge = getTrackingBadge(ord.tracking_step, ord.delivery_method);
                     const items = parseOrderItems(ord);
                     const totalUsd = Number(ord.agreed_amount_usd || 0) + Number(ord.shipping_cost_usd || 0);
+                    const cardAlertCount = getOrderCardBadgeCount(ord, session.credentialId);
                     return `
-                      <article class="rounded-3xl bg-white border border-stone-200 p-5 shadow-sm hover:border-[#1B4332]/40 transition flex flex-col justify-between gap-4">
+                      <article class="relative rounded-3xl bg-white border ${cardAlertCount > 0 ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]/30' : 'border-stone-200'} p-5 shadow-sm hover:border-[#1B4332]/40 transition flex flex-col justify-between gap-4">
                         <div class="space-y-2">
                           <div class="flex items-center justify-between gap-2">
                             <span class="font-mono font-bold text-xs text-[#1B4332] bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                               ${escapeHtml(ord.order_code)}
                             </span>
-                            <span class="px-2.5 py-1 rounded-full text-[11px] font-bold border ${badge.cls}">
-                              ${escapeHtml(badge.label)}
-                            </span>
+                            <div class="flex items-center gap-1.5">
+                              ${
+                                cardAlertCount > 0
+                                  ? `<span class="min-w-[20px] h-[20px] px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center shadow-xs" title="Actividad o acción pendiente">${cardAlertCount}</span>`
+                                  : ''
+                              }
+                              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold border ${badge.cls}">
+                                ${escapeHtml(badge.label)}
+                              </span>
+                            </div>
                           </div>
                           <h3 class="font-display font-bold text-base text-[#143022]">
                             ${

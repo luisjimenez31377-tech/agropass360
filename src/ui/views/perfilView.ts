@@ -22,6 +22,7 @@ import {
   mountInteractiveMapPicker,
   reverseGeocodeSector,
 } from '../mapPicker';
+import { mountP2pCustodySection } from '../p2pCustodySection';
 import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
 import {
   enviarPorNfc,
@@ -200,6 +201,8 @@ export async function renderPerfilView(
           </div>
         </section>
 
+        <div id="perfil-comprador-p2p-custody-host"></div>
+
         <section class="agro-card p-5 sm:p-6 space-y-4">
           <div>
             <h3 class="text-lg font-bold text-[#1B4332]">🔑 Cambiar Contraseña</h3>
@@ -224,6 +227,11 @@ export async function renderPerfilView(
         </section>
       </div>
     `;
+
+    const compCustodyHost = container.querySelector<HTMLElement>('#perfil-comprador-p2p-custody-host');
+    if (compCustodyHost) {
+      void mountP2pCustodySection(compCustodyHost);
+    }
 
     container.querySelector('#btn-comprador-activate-productive')?.addEventListener('click', () => {
       document.querySelectorAll('[data-agropass-modal="comprador-upgrade"]').forEach((el) => el.remove());
