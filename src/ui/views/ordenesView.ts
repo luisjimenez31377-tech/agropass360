@@ -74,7 +74,22 @@ let activeSelectedOrderId: string | null = (() => {
   }
   return null;
 })();
+interface ReceivedSharedGuide {
+  id: string;
+  passport_id: string;
+  passport_tipo: string;
+  passport_title: string;
+  passport_subtitle: string | null;
+  public_url: string;
+  sender_name: string;
+  sender_email: string;
+  note: string | null;
+  status: string;
+  created_at: string;
+}
+
 let cachedOrders: CommercialOrderRecord[] = [];
+let cachedReceivedGuides: ReceivedSharedGuide[] = [];
 let cachedDetailOrder: CommercialOrderRecord | null = null;
 let cachedMessages: OrderMessageRecord[] = [];
 let cachedViewerRole: 'COMPRADOR' | 'VENDEDOR' | null = null;
@@ -219,14 +234,23 @@ async function fetchOrdersList(container: HTMLElement): Promise<void> {
   isFetching = true;
   try {
     const scope = isCompradorSession() ? 'buyer' : 'all';
-    const resp = await fetch(`/api/ordenes?scope=${scope}`, {
-      headers: buildAuthHeaders(session),
-    });
+    const [resp, guidesResp] = await Promise.all([
+      fetch(`/api/ordenes?scope=${scope}`, {
+        headers: buildAuthHeaders(session),
+      }),
+      fetch('/api/ordenes?guides=1', {
+        headers: buildAuthHeaders(session),
+      }),
+    ]);
     const data = await resp.json();
     if (!resp.ok || !data?.ok) {
       throw new Error(data?.error || `HTTP ${resp.status}`);
     }
     cachedOrders = Array.isArray(data.orders) ? data.orders : [];
+    if (guidesResp.ok) {
+      const gData = await guidesResp.json();
+      cachedReceivedGuides = Array.isArray(gData?.received) ? gData.received : [];
+    }
     lastLoadedSessionKey = `${session.credentialId}:${scope}`;
   } catch (err) {
     pushToast(err instanceof Error ? err.message : 'Error cargando órdenes.', 'error');
@@ -683,6 +707,47 @@ function paintOrdenesView(container: HTMLElement): void {
           ↻ Actualizar Órdenes
         </button>
       </div>
+
+      ${
+        cachedReceivedGuides.length > 0
+          ? `<section class="rounded-3xl bg-[#F4F8F5] border border-[#2D6A4F]/25 p-4 sm:p-5 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <h2 class="font-display font-bold text-sm sm:text-base text-[#143022]">📥 Guías de Pasaportes Recibidas Directamente</h2>
+                  <p class="text-[11px] text-[#5C645E]">Compartidas contigo por otros usuarios registrados en AgroPass 360.</p>
+                </div>
+                <span class="px-2.5 py-0.5 rounded-full bg-white border border-emerald-200 text-[11px] font-bold text-[#1B4332]">${cachedReceivedGuides.length}</span>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${cachedReceivedGuides
+                  .slice(0, 6)
+                  .map(
+                    (g) => `
+                  <div class="p-3.5 rounded-2xl bg-white border ${g.status === 'UNREAD' ? 'border-[#1B4332]/40' : 'border-stone-200'} flex flex-col justify-between gap-2">
+                    <div>
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${g.status === 'UNREAD' ? 'bg-[#1B4332] text-white' : 'bg-stone-100 text-stone-600'}">
+                          ${g.status === 'UNREAD' ? 'Nueva Guía' : 'Vista'}
+                        </span>
+                        <span class="text-[10px] text-[#5C645E]">${new Date(g.created_at).toLocaleDateString('es-VE')}</span>
+                      </div>
+                      <p class="font-bold text-sm text-[#143022] mt-1 truncate">${escapeHtml(g.passport_title)}</p>
+                      <p class="text-[11px] text-[#5C645E] truncate">De: ${escapeHtml(g.sender_name)} (${escapeHtml(g.sender_email)})</p>
+                      ${g.note ? `<p class="text-[11px] italic text-[#5C645E] mt-1 truncate">“${escapeHtml(g.note)}”</p>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 pt-1">
+                      <a href="${escapeHtml(g.public_url)}" class="px-3 py-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold">
+                        🔍 Abrir Guía
+                      </a>
+                    </div>
+                  </div>
+                `,
+                  )
+                  .join('')}
+              </div>
+            </section>`
+          : ''
+      }
 
       ${
         isFetching && cachedOrders.length === 0

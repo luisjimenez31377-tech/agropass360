@@ -12,7 +12,7 @@ const app = document.querySelector<HTMLDivElement>('#app');
 
 if (app) {
   const empresaMatch = window.location.pathname.match(/^\/empresa\/([^/?#]+)\/?$/i);
-  const pasaporteMatch = window.location.pathname.match(/^\/v\/([^/?#]+)\/?$/i);
+  const pasaporteMatch = window.location.pathname.match(/^\/(?:v|pasaporte)\/([^/?#]+)\/?$/i);
 
   if (pasaporteMatch?.[1]) {
     void mountPublicPasaporteView(app, decodeURIComponent(pasaporteMatch[1]));

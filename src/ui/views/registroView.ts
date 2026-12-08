@@ -21,9 +21,11 @@ import {
 } from '../../media/imageProcessor';
 import {
   generateSignedQrDataUrl,
+  getWebNfcDiagnostics,
   isWebNfcSupported,
 } from '../../nfc/hybridReaderWriter';
 import {
+  openSharePassportGuideModal,
   scanNfcTagAndOpen,
   sharePassportDirect,
   writeUrlToNfcTag,
@@ -815,14 +817,17 @@ function renderPassportCard(): string {
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap gap-2.5 pt-2">
-            <button type="button" id="btn-share-passport" class="agro-btn-primary w-full lg:w-auto text-xs">
-              <span>📤 Enviar / Pasar Pasaporte</span>
+            <button type="button" id="btn-share-guide-modal" class="agro-btn-primary w-full lg:w-auto text-xs">
+              <span>👥 Enviar Guía a Usuario / QR</span>
+            </button>
+            <button type="button" id="btn-share-passport" class="agro-btn-secondary w-full lg:w-auto text-xs">
+              <span>📤 WhatsApp / Sistema</span>
             </button>
             <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full lg:w-auto text-xs">
-              <span>📡 Grabar en Tag / Arete NFC</span>
+              <span>📡 Grabar en Chip NFC</span>
             </button>
             <button type="button" id="btn-scan-nfc-tag" class="${nfcSupported ? 'agro-btn-amber' : 'agro-btn-secondary'} w-full lg:w-auto text-xs">
-              <span>📲 Recibir / Leer Tag NFC</span>
+              <span>📲 Leer Chip NFC</span>
             </button>
             <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary w-full lg:w-auto text-xs">
               <span>📋 Copiar Enlace</span>
@@ -832,7 +837,11 @@ function renderPassportCard(): string {
             </button>
           </div>
           <p id="passport-nfc-status" class="text-[11px] text-[#556159]">
-            Envía el pasaporte por Nearby Share / WhatsApp, grábalo en un Tag NFC o escanéalo desde otro teléfono.
+            ${
+              nfcSupported
+                ? 'Graba en un chip físico NTAG213/215 o usa «Enviar Guía a Usuario / QR» para transferir sin tag físico.'
+                : escapeHtml(getWebNfcDiagnostics().reason ?? 'Web NFC no detectado; usa «Enviar Guía a Usuario / QR».')
+            }
           </p>
         </div>
       </div>
@@ -2350,6 +2359,18 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   });
 
   // Botones de la tarjeta pasaporte emitida
+  container.querySelector('#btn-share-guide-modal')?.addEventListener('click', () => {
+    if (!issuedPassport) return;
+    void openSharePassportGuideModal({
+      passportId: issuedPassport.envelope.event.entidad_id,
+      passportTipo: issuedPassport.envelope.event.entidad_tipo === 'LOTE' ? 'LOTE' : 'ANIMAL',
+      title: issuedPassport.title,
+      subtitle: issuedPassport.subtitle,
+      publicUrl: issuedPassport.publicUrl,
+      qrDataUrl: issuedPassport.qrDataUrl,
+    });
+  });
+
   container.querySelector('#btn-share-passport')?.addEventListener('click', () => {
     if (!issuedPassport) return;
     void sharePassportDirect({
@@ -2383,7 +2404,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   container.querySelector('#btn-write-nfc-tag')?.addEventListener('click', async () => {
     if (!issuedPassport) return;
-    const ok = await writeUrlToNfcTag(issuedPassport.publicUrl, setPassportNfcStatus);
+    const ok = await writeUrlToNfcTag(issuedPassport.publicUrl, setPassportNfcStatus, issuedPassport.title);
     if (ok) {
       issuedPassport = {
         ...issuedPassport,

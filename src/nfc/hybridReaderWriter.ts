@@ -158,6 +158,7 @@ export interface StartQrScannerParams {
   qrbox?: number | { width: number; height: number };
   facingMode?: 'environment' | 'user';
   onVerified: (result: HybridVerificationResult) => void;
+  onUrlDetected?: (url: string, rawText: string) => void;
   onParseError?: (error: Error, rawText: string) => void;
 }
 
@@ -337,8 +338,99 @@ export function measureTagCapacity(payload: string): TagCapacityInfo {
 // Detección Web NFC y Verificación Unificada Offline
 // ============================================================================
 
+const DEFAULT_NFC_TIMEOUT_MS = 15_000;
+
+export interface WebNfcDiagnostics {
+  supported: boolean;
+  secureContext: boolean;
+  hasNdefReader: boolean;
+  reason: string | null;
+}
+
+export function getWebNfcDiagnostics(): WebNfcDiagnostics {
+  if (typeof window === 'undefined') {
+    return {
+      supported: false,
+      secureContext: false,
+      hasNdefReader: false,
+      reason: 'Web NFC requiere un navegador móvil compatible (Chrome en Android).',
+    };
+  }
+  const secureContext = Boolean(window.isSecureContext);
+  const hasNdefReader = 'NDEFReader' in window && typeof window.NDEFReader === 'function';
+  if (!secureContext) {
+    return {
+      supported: false,
+      secureContext: false,
+      hasNdefReader,
+      reason: 'Web NFC requiere contexto HTTPS seguro (isSecureContext). Abre AgroPass 360 vía HTTPS.',
+    };
+  }
+  if (!hasNdefReader) {
+    return {
+      supported: false,
+      secureContext: true,
+      hasNdefReader: false,
+      reason: 'Este navegador/equipo no soporta Web NFC (NDEFReader solo funciona en Chrome Android, no en iOS ni escritorio).',
+    };
+  }
+  return {
+    supported: true,
+    secureContext: true,
+    hasNdefReader: true,
+    reason: null,
+  };
+}
+
 export function isWebNfcSupported(): boolean {
-  return typeof window !== 'undefined' && 'NDEFReader' in window && typeof window.NDEFReader === 'function';
+  return getWebNfcDiagnostics().supported;
+}
+
+export function mapWebNfcError(err: unknown, timedOut = false): Error {
+  if (timedOut) {
+    return new Error(
+      'Tiempo de espera agotado (15 s): no se detectó etiqueta NFC física. Recuerda que Web NFC no transfiere directo teléfono a teléfono.',
+    );
+  }
+  if (err instanceof Error) {
+    switch (err.name) {
+      case 'NotAllowedError':
+        return new Error('Permiso NFC denegado o cancelado en el dispositivo.');
+      case 'NotSupportedError':
+        return new Error('Chip NFC no compatible o Web NFC no habilitado en este equipo/Android.');
+      case 'NetworkError':
+        return new Error('Error de comunicación RF con el chip NFC. Mantén la etiqueta inmóvil 2 segundos.');
+      case 'SecurityError':
+        return new Error('Contexto de seguridad inválido para Web NFC (verifica HTTPS/TWA).');
+      case 'InvalidStateError':
+        return new Error('Ya hay otra operación NFC en curso o el lector NFC está bloqueado.');
+      case 'AbortError':
+        return new Error('Operación NFC cancelada.');
+      default:
+        return err;
+    }
+  }
+  return new Error(String(err));
+}
+
+export function extractAgroPassUrl(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  if (/^\/(?:v|pasaporte|empresa)\/[a-zA-Z0-9._~%-]+/i.test(trimmed)) {
+    return typeof window !== 'undefined' ? `${window.location.origin}${trimmed}` : trimmed;
+  }
+  const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch?.[0]) {
+    try {
+      const parsed = new URL(urlMatch[0]);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.href;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function getPreferredTransportMode(): HybridTransportMode {
@@ -346,8 +438,9 @@ export function getPreferredTransportMode(): HybridTransportMode {
 }
 
 function createNdefReader(): NDEFReaderLike {
-  if (!isWebNfcSupported() || !window.NDEFReader) {
-    throw new Error('Web NFC (NDEFReader) no está soportado en este navegador o dispositivo.');
+  const diag = getWebNfcDiagnostics();
+  if (!diag.supported || !window.NDEFReader) {
+    throw new Error(diag.reason ?? 'Web NFC (NDEFReader) no está soportado en este navegador o dispositivo.');
   }
   return new window.NDEFReader();
 }
@@ -366,6 +459,21 @@ function extractPayloadFromNdefMessage(message: NDEFMessageData): string {
     }
   }
   throw new Error('La etiqueta NFC no contiene un pasaporte AgroPass360 válido.');
+}
+
+function extractUrlFromNdefMessage(message: NDEFMessageData): string | null {
+  for (const record of message.records) {
+    if (!record.data) continue;
+    const bytes = new Uint8Array(
+      record.data.buffer,
+      record.data.byteOffset,
+      record.data.byteLength,
+    );
+    const decoded = textDecoder.decode(bytes).trim();
+    const url = extractAgroPassUrl(decoded);
+    if (url) return url;
+  }
+  return null;
 }
 
 export async function verifyRawPayloadOffline(
@@ -400,9 +508,15 @@ export async function verifyRawPayloadOffline(
 // Operación Web NFC (NTAG213 / NTAG215 + Anti-Clonación por UID Físico)
 // ============================================================================
 
-export async function readPhysicalNfcUid(signal?: AbortSignal): Promise<string> {
+export async function readPhysicalNfcUid(signal?: AbortSignal, timeoutMs = DEFAULT_NFC_TIMEOUT_MS): Promise<string> {
   const reader = createNdefReader();
   const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   const onExternalAbort = (): void => controller.abort();
   signal?.addEventListener('abort', onExternalAbort, { once: true });
@@ -412,6 +526,7 @@ export async function readPhysicalNfcUid(signal?: AbortSignal): Promise<string> 
       const handleReading = (event: Event): void => {
         const ndefEvent = event as NDEFReadingEventLike;
         const uid = normalizeNfcUid(ndefEvent.serialNumber);
+        clearTimeout(timer);
         controller.abort();
         if (!uid) {
           reject(new Error('La etiqueta NFC no expuso un número de serie físico (UID).'));
@@ -421,8 +536,9 @@ export async function readPhysicalNfcUid(signal?: AbortSignal): Promise<string> 
       };
 
       const handleError = (): void => {
+        clearTimeout(timer);
         controller.abort();
-        reject(new Error('Error de lectura física al aproximar la etiqueta NFC.'));
+        reject(new Error('NetworkError: Error de lectura física al aproximar la etiqueta NFC.'));
       };
 
       controller.signal.addEventListener(
@@ -430,7 +546,9 @@ export async function readPhysicalNfcUid(signal?: AbortSignal): Promise<string> 
         () => {
           reader.removeEventListener('reading', handleReading);
           reader.removeEventListener('readingerror', handleError);
-          if (signal?.aborted) {
+          if (timedOut) {
+            reject(mapWebNfcError(null, true));
+          } else if (signal?.aborted) {
             reject(new Error('Lectura NFC cancelada por el usuario.'));
           }
         },
@@ -441,11 +559,13 @@ export async function readPhysicalNfcUid(signal?: AbortSignal): Promise<string> 
       reader.addEventListener('readingerror', handleError, { once: true });
 
       reader.scan({ signal: controller.signal }).catch((err: unknown) => {
+        clearTimeout(timer);
         controller.abort();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(mapWebNfcError(err, timedOut));
       });
     });
   } finally {
+    clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);
   }
 }
@@ -508,42 +628,68 @@ export async function writeSignedEventToNfc(
   };
 }
 
-export async function readAndVerifyNfcTagOnce(
+export type FlexibleNfcScanResult =
+  | { kind: 'PAYLOAD'; result: HybridVerificationResult }
+  | { kind: 'URL'; url: string; physicalNfcUid: string | null };
+
+export async function scanNfcTagFlexible(
   trustedRootPublicKeySpki: string,
   options: Omit<TrustChainVerificationOptions, 'physicalNfcUid'> & {
     signal?: AbortSignal;
+    timeoutMs?: number;
   } = {},
-): Promise<HybridVerificationResult> {
+): Promise<FlexibleNfcScanResult> {
   const reader = createNdefReader();
   const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_NFC_TIMEOUT_MS;
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   const onExternalAbort = (): void => controller.abort();
   options.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
-    return await new Promise<HybridVerificationResult>((resolve, reject) => {
+    return await new Promise<FlexibleNfcScanResult>((resolve, reject) => {
       const handleReading = (event: Event): void => {
         const ndefEvent = event as NDEFReadingEventLike;
+        clearTimeout(timer);
         controller.abort();
 
         try {
           const physicalNfcUid = normalizeNfcUid(ndefEvent.serialNumber);
-          const rawPayload = extractPayloadFromNdefMessage(ndefEvent.message);
-          verifyRawPayloadOffline(rawPayload, trustedRootPublicKeySpki, {
-            ...options,
-            transport: 'NFC',
-            physicalNfcUid,
-          })
-            .then(resolve)
-            .catch(reject);
+          try {
+            const rawPayload = extractPayloadFromNdefMessage(ndefEvent.message);
+            verifyRawPayloadOffline(rawPayload, trustedRootPublicKeySpki, {
+              ...options,
+              transport: 'NFC',
+              physicalNfcUid,
+            })
+              .then((result) => resolve({ kind: 'PAYLOAD', result }))
+              .catch((err) => reject(mapWebNfcError(err)));
+            return;
+          } catch {
+            // Intentar detectar registro NDEF de tipo URL / ruta pública AgroPass
+          }
+
+          const url = extractUrlFromNdefMessage(ndefEvent.message);
+          if (url) {
+            resolve({ kind: 'URL', url, physicalNfcUid });
+            return;
+          }
+          reject(new Error('La etiqueta NFC no contiene un pasaporte ni URL de AgroPass 360.'));
         } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
+          reject(mapWebNfcError(err));
         }
       };
 
       const handleError = (): void => {
+        clearTimeout(timer);
         controller.abort();
-        reject(new Error('No se pudo leer el contenido NDEF de la etiqueta NFC.'));
+        reject(new Error('NetworkError: No se pudo leer el contenido NDEF de la etiqueta NFC.'));
       };
 
       controller.signal.addEventListener(
@@ -551,7 +697,9 @@ export async function readAndVerifyNfcTagOnce(
         () => {
           reader.removeEventListener('reading', handleReading);
           reader.removeEventListener('readingerror', handleError);
-          if (options.signal?.aborted) {
+          if (timedOut) {
+            reject(mapWebNfcError(null, true));
+          } else if (options.signal?.aborted) {
             reject(new Error('Escaneo NFC cancelado por el usuario.'));
           }
         },
@@ -562,13 +710,29 @@ export async function readAndVerifyNfcTagOnce(
       reader.addEventListener('readingerror', handleError, { once: true });
 
       reader.scan({ signal: controller.signal }).catch((err: unknown) => {
+        clearTimeout(timer);
         controller.abort();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(mapWebNfcError(err, timedOut));
       });
     });
   } finally {
+    clearTimeout(timer);
     options.signal?.removeEventListener('abort', onExternalAbort);
   }
+}
+
+export async function readAndVerifyNfcTagOnce(
+  trustedRootPublicKeySpki: string,
+  options: Omit<TrustChainVerificationOptions, 'physicalNfcUid'> & {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  } = {},
+): Promise<HybridVerificationResult> {
+  const res = await scanNfcTagFlexible(trustedRootPublicKeySpki, options);
+  if (res.kind === 'PAYLOAD') {
+    return res.result;
+  }
+  throw new Error(`La etiqueta NFC contiene una URL pública (${res.url}) sin bloque AP360.1 offline.`);
 }
 
 export async function startNfcVerificationWatcher(params: {
@@ -687,6 +851,11 @@ export async function startQrScannerAndVerify(
       })
         .then(params.onVerified)
         .catch((err: unknown) => {
+          const detectedUrl = extractAgroPassUrl(decodedText);
+          if (detectedUrl && params.onUrlDetected) {
+            params.onUrlDetected(detectedUrl, decodedText);
+            return;
+          }
           params.onParseError?.(
             err instanceof Error ? err : new Error(String(err)),
             decodedText,

@@ -50,7 +50,7 @@ interface OrderItemInput {
 }
 
 interface OrderPostBody {
-  action?: 'create_order' | 'update_order' | 'send_message';
+  action?: 'create_order' | 'update_order' | 'send_message' | 'send_passport_guide' | 'mark_guide_opened';
   email?: string;
   actor_email?: string;
   usuario_id?: string;
@@ -68,6 +68,15 @@ interface OrderPostBody {
   shipping_cost_usd?: number | string;
   tracking_step?: string;
   message?: string;
+  // send_passport_guide / mark_guide_opened
+  recipient_email?: string;
+  passport_id?: string;
+  passport_tipo?: 'ANIMAL' | 'LOTE' | 'EMPRESA';
+  passport_title?: string;
+  passport_subtitle?: string;
+  public_url?: string;
+  note?: string;
+  guide_id?: string;
 }
 
 function cleanEnv(raw: string | undefined): string {
@@ -156,6 +165,27 @@ async function ensureOrdersSchema(client: Client): Promise<void> {
     args: [],
   });
 
+  await client.execute({
+    sql: `CREATE TABLE IF NOT EXISTS shared_passport_guides (
+      id TEXT PRIMARY KEY,
+      passport_id TEXT NOT NULL,
+      passport_tipo TEXT NOT NULL,
+      passport_title TEXT NOT NULL,
+      passport_subtitle TEXT,
+      public_url TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      sender_email TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      recipient_email TEXT NOT NULL,
+      recipient_name TEXT NOT NULL,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'UNREAD',
+      created_at TEXT NOT NULL
+    )`,
+    args: [],
+  });
+
   const alterStmts = [
     `ALTER TABLE animales ADD COLUMN price_usd REAL`,
     `ALTER TABLE animales ADD COLUMN price_unit TEXT`,
@@ -172,6 +202,8 @@ async function ensureOrdersSchema(client: Client): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_orders_seller ON commercial_orders(seller_owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_code ON commercial_orders(order_code)`,
     `CREATE INDEX IF NOT EXISTS idx_order_msgs_order ON order_messages(order_id, created_at ASC)`,
+    `CREATE INDEX IF NOT EXISTS idx_guides_recipient ON shared_passport_guides(recipient_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_guides_recipient_email ON shared_passport_guides(recipient_email, created_at DESC)`,
   ];
   for (const sql of alterStmts) {
     await safeExecute(client, sql);
@@ -366,6 +398,35 @@ export default async function handler(
     if (req.method === 'GET') {
       if (!actor.authenticated) {
         res.status(401).json({ ok: false, error: 'Inicia sesión para consultar tus órdenes.' });
+        return;
+      }
+
+      if (getQueryParam(req, 'guides') === '1') {
+        const recRes = await client.execute({
+          sql: `SELECT id, passport_id, passport_tipo, passport_title, passport_subtitle,
+                       public_url, sender_id, sender_email, sender_name,
+                       recipient_id, recipient_email, recipient_name, note, status, created_at
+                FROM shared_passport_guides
+                WHERE recipient_id = ? OR LOWER(recipient_email) = LOWER(?)
+                ORDER BY created_at DESC
+                LIMIT 40`,
+          args: [actor.userId, actor.email],
+        });
+        const sentRes = await client.execute({
+          sql: `SELECT id, passport_id, passport_tipo, passport_title, passport_subtitle,
+                       public_url, sender_id, sender_email, sender_name,
+                       recipient_id, recipient_email, recipient_name, note, status, created_at
+                FROM shared_passport_guides
+                WHERE sender_id = ? OR LOWER(sender_email) = LOWER(?)
+                ORDER BY created_at DESC
+                LIMIT 40`,
+          args: [actor.userId, actor.email],
+        });
+        res.status(200).json({
+          ok: true,
+          received: recRes.rows,
+          sent: sentRes.rows,
+        });
         return;
       }
 
@@ -873,6 +934,152 @@ export default async function handler(
           created_at: nowIso,
         },
       });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. SEND_PASSPORT_GUIDE — Envío directo de guía a usuario registrado
+    // ------------------------------------------------------------------------
+    if (action === 'send_passport_guide') {
+      const recipientEmail = sanitizeEmail(body.recipient_email);
+      const passportId = sanitizeText(body.passport_id, 140);
+      const publicUrl = sanitizeText(body.public_url, 400);
+      const rawTipo = String(body.passport_tipo ?? 'ANIMAL').trim().toUpperCase();
+      const passportTipo =
+        rawTipo === 'LOTE' || rawTipo === 'EMPRESA' ? rawTipo : 'ANIMAL';
+      const note = sanitizeOptionalText(body.note, 320);
+
+      if (!recipientEmail || !recipientEmail.includes('@')) {
+        res.status(400).json({ ok: false, error: 'Ingresa un correo electrónico válido del destinatario.' });
+        return;
+      }
+      if (!passportId || !publicUrl) {
+        res.status(400).json({ ok: false, error: 'Falta identificar el pasaporte o enlace público a enviar.' });
+        return;
+      }
+
+      const recUserRes = await client.execute({
+        sql: `SELECT id, email, nombre FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+        args: [recipientEmail],
+      });
+      if (recUserRes.rows.length === 0) {
+        res.status(404).json({
+          ok: false,
+          code: 'RECIPIENT_NOT_FOUND',
+          error: `No existe ningún usuario registrado en AgroPass 360 con el correo ${recipientEmail}.`,
+        });
+        return;
+      }
+      const recUser = recUserRes.rows[0];
+
+      let resolvedTitle = sanitizeText(body.passport_title, 180) || 'Guía / Pasaporte AgroPass 360';
+      let resolvedSubtitle = sanitizeOptionalText(body.passport_subtitle, 220);
+
+      if (passportTipo === 'ANIMAL') {
+        const aRes = await client.execute({
+          sql: `SELECT nombre, identificador_visual, especie, raza, price_usd, price_unit, show_price_public
+                FROM animales
+                WHERE id = ? OR token_publico = ?
+                LIMIT 1`,
+          args: [passportId, passportId],
+        });
+        if (aRes.rows.length > 0) {
+          const a = aRes.rows[0];
+          resolvedTitle = String(a.nombre || a.identificador_visual || resolvedTitle);
+          const priceSuffix =
+            Number(a.show_price_public ?? 0) === 1 && Number(a.price_usd ?? 0) > 0
+              ? ` · $${Number(a.price_usd).toFixed(2)} USD${a.price_unit ? ` ${String(a.price_unit)}` : ''}`
+              : ' · Precio a convenir';
+          resolvedSubtitle = `${String(a.especie || '')} · ${String(a.raza || '')}${priceSuffix}`;
+        }
+      } else if (passportTipo === 'LOTE') {
+        const lRes = await client.execute({
+          sql: `SELECT rubro, variedad, codigo_lote, superficie_ha, price_usd, price_unit, show_price_public
+                FROM lotes_cultivo
+                WHERE id = ? OR token_publico = ?
+                LIMIT 1`,
+          args: [passportId, passportId],
+        });
+        if (lRes.rows.length > 0) {
+          const l = lRes.rows[0];
+          resolvedTitle = `${String(l.rubro || 'Lote')}${l.variedad ? ` (${String(l.variedad)})` : ''}`;
+          const priceSuffix =
+            Number(l.show_price_public ?? 0) === 1 && Number(l.price_usd ?? 0) > 0
+              ? ` · $${Number(l.price_usd).toFixed(2)} USD${l.price_unit ? ` ${String(l.price_unit)}` : ''}`
+              : ' · Precio a convenir';
+          resolvedSubtitle = `Lote ${String(l.codigo_lote || '')} · ${Number(l.superficie_ha || 0)} ha${priceSuffix}`;
+        }
+      }
+
+      const guideId = `gde-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+      await client.execute({
+        sql: `INSERT INTO shared_passport_guides (
+          id, passport_id, passport_tipo, passport_title, passport_subtitle,
+          public_url, sender_id, sender_email, sender_name,
+          recipient_id, recipient_email, recipient_name, note, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNREAD', ?)`,
+        args: [
+          guideId,
+          passportId,
+          passportTipo,
+          resolvedTitle,
+          resolvedSubtitle,
+          publicUrl,
+          postActor.userId,
+          postActor.email,
+          postActor.nombre,
+          String(recUser.id),
+          String(recUser.email),
+          String(recUser.nombre || recUser.email),
+          note,
+          nowIso,
+        ],
+      });
+
+      void logApiAuditEvent(client, {
+        endpoint: '/api/ordenes',
+        method: 'POST',
+        actor_email: postActor.email,
+        status_code: 201,
+        latency_ms: Math.round(performance.now() - tStart),
+        event_type: 'PASSPORT_GUIDE_SENT',
+        severity: 'INFO',
+        detail: `${passportTipo}:${passportId} -> ${String(recUser.email)}`,
+      });
+
+      res.status(201).json({
+        ok: true,
+        guide: {
+          id: guideId,
+          passport_id: passportId,
+          passport_tipo: passportTipo,
+          passport_title: resolvedTitle,
+          passport_subtitle: resolvedSubtitle,
+          public_url: publicUrl,
+          recipient_email: String(recUser.email),
+          recipient_name: String(recUser.nombre || recUser.email),
+          created_at: nowIso,
+        },
+      });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. MARK_GUIDE_OPENED — Marcar guía recibida como abierta/leída
+    // ------------------------------------------------------------------------
+    if (action === 'mark_guide_opened') {
+      const guideId = sanitizeText(body.guide_id, 128);
+      if (!guideId) {
+        res.status(400).json({ ok: false, error: 'guide_id requerido.' });
+        return;
+      }
+      await client.execute({
+        sql: `UPDATE shared_passport_guides
+              SET status = 'OPENED'
+              WHERE id = ? AND (recipient_id = ? OR LOWER(recipient_email) = LOWER(?))`,
+        args: [guideId, postActor.userId, postActor.email],
+      });
+      res.status(200).json({ ok: true, guide_id: guideId, status: 'OPENED' });
       return;
     }
 

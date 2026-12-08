@@ -26,6 +26,7 @@ import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
 import {
   enviarPorNfc,
   isWebNfcAvailable,
+  openSharePassportGuideModal,
   recibirPorNfc,
 } from '../../lib/nfcShare';
 import {
@@ -560,19 +561,22 @@ export async function renderPerfilView(
                 id="vitrina-nfc-panel"
                 class="hidden p-3.5 rounded-2xl bg-[#F5F7F2] border border-[#DCE4DA] space-y-2.5"
               >
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button type="button" id="btn-write-vitrina-nfc" class="agro-btn-leather w-full text-xs">
-                    <span>📤 Enviar por NFC</span>
+                    <span>📡 Grabar Chip NFC</span>
                   </button>
                   <button type="button" id="btn-scan-vitrina-nfc" class="agro-btn-amber w-full text-xs">
-                    <span>📥 Recibir por NFC</span>
+                    <span>📥 Leer Chip NFC</span>
+                  </button>
+                  <button type="button" id="btn-share-vitrina-guide" class="agro-btn-primary w-full text-xs">
+                    <span>👥 Enviar a Usuario / QR</span>
                   </button>
                 </div>
                 <p id="vitrina-nfc-status" class="text-[11px] text-[#556159]">
                   ${
                     hasWebNfcApi
-                      ? 'Acerca una etiqueta NFC o teléfono receptor para enviar tu vitrina o recibir cualquier pasaporte.'
-                      : 'Si tu dispositivo no tiene Web NFC, "Enviar por NFC" abrirá el respaldo de Compartir o Copiar Enlace.'
+                      ? 'Graba tu vitrina en un chip NFC físico (NTAG213/215) o usa «Enviar a Usuario / QR» sin depender de chip.'
+                      : 'Web NFC requiere Chrome en Android con HTTPS. Usa «Enviar a Usuario / QR» para compartir al instante.'
                   }
                 </p>
               </div>
@@ -1204,6 +1208,18 @@ export async function renderPerfilView(
   // Recibir / Leer cualquier pasaporte o vitrina por NFC
   container.querySelector('#btn-scan-vitrina-nfc')?.addEventListener('click', () => {
     void recibirPorNfc(setVitrinaNfcStatus);
+  });
+
+  container.querySelector('#btn-share-vitrina-guide')?.addEventListener('click', () => {
+    if (!publicVitrinaUrl) return;
+    void openSharePassportGuideModal({
+      passportId: empresaSlugActual || session.credentialId,
+      passportTipo: 'EMPRESA',
+      title: fincaActual || session.nombre,
+      subtitle: 'Vitrina Comercial Verificada',
+      publicUrl: publicVitrinaUrl,
+      qrDataUrl: vitrinaQrDataUrl,
+    });
   });
 
   let stagedLogoUrl = logoEmpresaActual;

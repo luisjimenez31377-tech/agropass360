@@ -1,13 +1,14 @@
 import { getLocalDb } from '../../db/localDb';
 import { createEvidencePreviewUrl, verifyEvidenceIntegrity } from '../../media/imageProcessor';
 import {
+  getWebNfcDiagnostics,
   isWebNfcSupported,
-  readAndVerifyNfcTagOnce,
+  scanNfcTagFlexible,
   startQrScannerAndVerify,
   verifyRawPayloadOffline,
   type HybridVerificationResult,
 } from '../../nfc/hybridReaderWriter';
-import { appState, escapeHtml, pushToast, shortHash } from '../state';
+import { appState, buildAuthHeaders, escapeHtml, pushToast, shortHash } from '../state';
 
 let activeQrStop: (() => Promise<void>) | null = null;
 let activeNfcController: AbortController | null = null;
@@ -225,7 +226,22 @@ function renderResultCard(): string {
   `;
 }
 
+interface SharedGuideInboxItem {
+  id: string;
+  passport_id: string;
+  passport_tipo: string;
+  passport_title: string;
+  passport_subtitle: string | null;
+  public_url: string;
+  sender_name: string;
+  sender_email: string;
+  note: string | null;
+  status: string;
+  created_at: string;
+}
+
 export async function renderAuditoriaView(container: HTMLElement): Promise<void> {
+  const nfcDiag = getWebNfcDiagnostics();
   const nfcSupported = isWebNfcSupported();
   const initialPayload = appState.pendingAuditPayload;
 
@@ -255,9 +271,13 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
           >
             <span class="text-2xl">📡</span>
             <div class="text-left">
-              <div>Acercar Tag NFC</div>
+              <div>Acercar Chip / Crotal NFC</div>
               <div class="text-xs font-normal opacity-85">
-                ${nfcSupported ? 'Web NFC nativo detectado (anti-clonación UID)' : 'No detectado en este navegador (usa QR o payload)'}
+                ${
+                  nfcSupported
+                    ? 'Web NFC físico detectado (anti-clonación UID + URL)'
+                    : escapeHtml(nfcDiag.reason ?? 'No detectado en este navegador (usa QR o bandeja directa)')
+                }
               </div>
             </div>
           </button>
@@ -270,8 +290,26 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
             <span class="text-2xl">📷</span>
             <div class="text-left">
               <div id="btn-scan-qr-label">Escanear QR con Cámara</div>
-              <div class="text-xs font-normal opacity-85">Respaldo universal con html5-qrcode</div>
+              <div class="text-xs font-normal opacity-85">Lee QR offline AP360.1 o guías públicas</div>
             </div>
+          </button>
+        </div>
+
+        <!-- Estado Activo de Lectura NFC con Cancelar y Timeout 15s -->
+        <div id="audit-nfc-live-box" class="hidden mt-4 p-4 rounded-2xl bg-[#F4F8F5] border border-[#2D6A4F]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span id="audit-nfc-live-icon" class="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center text-xl animate-pulse shrink-0">📡</span>
+            <div class="min-w-0">
+              <p id="audit-nfc-live-msg" class="text-xs sm:text-sm font-bold text-[#143022]">
+                Acerque la etiqueta / crotal NFC a la parte trasera del teléfono... Esperando lectura
+              </p>
+              <p id="audit-nfc-live-sub" class="text-[11px] font-mono text-[#2D6A4F]">
+                Web NFC lee chips físicos NTAG213/215 (no transferencia teléfono-a-teléfono). Tiempo máx: 15 s
+              </p>
+            </div>
+          </div>
+          <button type="button" id="btn-cancel-audit-nfc" class="px-3.5 py-2 rounded-xl bg-white border border-stone-300 text-xs font-bold text-[#143022] hover:bg-stone-100 shrink-0 cursor-pointer">
+            Cancelar
           </button>
         </div>
 
@@ -313,6 +351,22 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
       <!-- Resultado de Auditoría -->
       <section id="audit-result-slot">
         ${renderResultCard()}
+      </section>
+
+      <!-- Bandeja Directa de Guías Compartidas por Otros Usuarios -->
+      <section id="audit-shared-guides-slot" class="agro-card p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-bold text-[#1B4332]">📥 Guías Recibidas de Otros Usuarios</h3>
+            <p class="text-xs text-[#5C645E]">Pasaportes enviados directamente a tu cuenta sin requerir chip NFC físico.</p>
+          </div>
+          <button type="button" id="btn-refresh-audit-guides" class="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-xs font-bold text-[#1B4332] hover:bg-emerald-50 cursor-pointer">
+            ↻ Actualizar
+          </button>
+        </div>
+        <div id="audit-shared-guides-list" class="text-xs text-[#5C645E]">
+          ${appState.currentSession?.credentialId ? 'Cargando guías compartidas...' : 'Inicia sesión para recibir guías directas de otros usuarios.'}
+        </div>
       </section>
     </div>
   `;
@@ -390,32 +444,110 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
     }
   });
 
+  const nfcLiveBox = container.querySelector<HTMLElement>('#audit-nfc-live-box');
+  const nfcLiveIcon = container.querySelector<HTMLElement>('#audit-nfc-live-icon');
+  const nfcLiveMsg = container.querySelector<HTMLElement>('#audit-nfc-live-msg');
+  const nfcLiveSub = container.querySelector<HTMLElement>('#audit-nfc-live-sub');
+  const btnCancelAuditNfc = container.querySelector<HTMLButtonElement>('#btn-cancel-audit-nfc');
+
+  btnCancelAuditNfc?.addEventListener('click', () => {
+    if (activeNfcController) {
+      activeNfcController.abort();
+      activeNfcController = null;
+    }
+    nfcLiveBox?.classList.add('hidden');
+    pushToast('Escaneo NFC cancelado.', 'info');
+  });
+
   container.querySelector('#btn-scan-nfc')?.addEventListener('click', async () => {
     if (!nfcSupported) {
-      pushToast('Web NFC requiere Chrome en Android con NFC activo. Usa QR o pegado rápido.', 'info');
+      const reason =
+        nfcDiag.reason ||
+        'Web NFC requiere Chrome en Android con HTTPS y NFC activo. Usa Escanear QR o Guías Recibidas.';
+      if (nfcLiveBox && nfcLiveMsg && nfcLiveSub && nfcLiveIcon) {
+        nfcLiveBox.classList.remove('hidden');
+        nfcLiveIcon.classList.remove('animate-pulse');
+        nfcLiveIcon.textContent = '⚠️';
+        nfcLiveMsg.textContent = reason;
+        nfcLiveSub.textContent = 'Respaldo activo: usa "Escanear QR con Cámara" o la bandeja de Guías Recibidas.';
+      }
+      pushToast(reason, 'warning', 4500);
       return;
     }
+
     await cleanupAuditoriaResources();
-    activeNfcController = new AbortController();
-    pushToast('Acerca la etiqueta NFC al teléfono ahora…', 'info');
+    const controller = new AbortController();
+    activeNfcController = controller;
+    let remainingSec = 15;
+    let timerId: ReturnType<typeof setInterval> | null = null;
+
+    if (nfcLiveBox && nfcLiveMsg && nfcLiveSub && nfcLiveIcon) {
+      nfcLiveBox.classList.remove('hidden');
+      nfcLiveIcon.className = 'w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center text-xl animate-pulse shrink-0';
+      nfcLiveIcon.textContent = '📡';
+      nfcLiveMsg.textContent = 'Acerque la etiqueta / crotal NFC a la parte trasera del teléfono... Esperando lectura';
+      nfcLiveSub.textContent = 'Tiempo restante: 15 s (solo chips NFC físicos, no teléfono a teléfono)';
+      timerId = setInterval(() => {
+        remainingSec -= 1;
+        if (nfcLiveSub && remainingSec >= 0) {
+          nfcLiveSub.textContent = `Tiempo restante: ${remainingSec} s · Mantén el chip NFC inmóvil detrás del teléfono`;
+        }
+      }, 1000);
+    }
+
     try {
-      const res = await readAndVerifyNfcTagOnce(appState.rootPublicKeySpki, {
-        signal: activeNfcController.signal,
+      const scanOutcome = await scanNfcTagFlexible(appState.rootPublicKeySpki, {
+        signal: controller.signal,
+        timeoutMs: 15_000,
       });
-      await inspectVerificationResult(res);
-      if (payloadInput) payloadInput.value = res.rawPayload;
-      updateResultSlot();
-      pushToast(
-        res.isClonedTag
-          ? '🚨 ALERTA: Etiqueta NFC clonada detectada.'
-          : res.verification.valid
-            ? '✅ Tag NFC auténtico verificado offline.'
-            : '⛔ Firma inválida en tag NFC.',
-        res.verification.valid && !res.isClonedTag ? 'success' : 'error',
-      );
+
+      if (timerId) clearInterval(timerId);
+
+      if (scanOutcome.kind === 'PAYLOAD') {
+        const res = scanOutcome.result;
+        await inspectVerificationResult(res);
+        if (payloadInput) payloadInput.value = res.rawPayload;
+        updateResultSlot();
+        if (nfcLiveIcon && nfcLiveMsg && nfcLiveSub) {
+          nfcLiveIcon.classList.remove('animate-pulse');
+          nfcLiveIcon.textContent = res.isClonedTag ? '🚨' : res.verification.valid ? '✅' : '⛔';
+          nfcLiveMsg.textContent = res.isClonedTag
+            ? 'ALERTA: Etiqueta NFC clonada detectada'
+            : res.verification.valid
+              ? 'Chip NFC leído y verificado correctamente (offline)'
+              : 'Chip NFC leído con firma inválida';
+          nfcLiveSub.textContent = `UID físico: ${res.physicalNfcUid ?? 'N/D'}`;
+        }
+        pushToast(
+          res.isClonedTag
+            ? '🚨 ALERTA: Etiqueta NFC clonada detectada.'
+            : res.verification.valid
+              ? '✅ Tag NFC auténtico verificado offline.'
+              : '⛔ Firma inválida en tag NFC.',
+          res.verification.valid && !res.isClonedTag ? 'success' : 'error',
+        );
+      } else {
+        if (nfcLiveIcon && nfcLiveMsg && nfcLiveSub) {
+          nfcLiveIcon.classList.remove('animate-pulse');
+          nfcLiveIcon.textContent = '✅';
+          nfcLiveMsg.textContent = 'Enlace público de pasaporte leído desde chip NFC';
+          nfcLiveSub.textContent = scanOutcome.url;
+        }
+        pushToast('Etiqueta NFC leída correctamente. Abriendo guía…', 'success');
+        window.location.assign(scanOutcome.url);
+      }
     } catch (err) {
-      pushToast(`NFC: ${err instanceof Error ? err.message : String(err)}`, 'warning');
+      if (timerId) clearInterval(timerId);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (nfcLiveIcon && nfcLiveMsg && nfcLiveSub) {
+        nfcLiveIcon.classList.remove('animate-pulse');
+        nfcLiveIcon.textContent = '⚠️';
+        nfcLiveMsg.textContent = errMsg;
+        nfcLiveSub.textContent = 'Puedes reintentar acercando un chip NTAG o usar Escanear QR / Guías Recibidas.';
+      }
+      pushToast(`NFC: ${errMsg}`, 'warning', 4500);
     } finally {
+      if (timerId) clearInterval(timerId);
       activeNfcController = null;
     }
   });
@@ -456,6 +588,13 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
             );
           })();
         },
+        onUrlDetected: (url) => {
+          void (async () => {
+            await stopCamera();
+            pushToast('Código QR de pasaporte leído correctamente. Abriendo guía…', 'success');
+            window.location.assign(url);
+          })();
+        },
         onParseError: (err) => {
           pushToast(`QR no reconocido: ${err.message}`, 'warning');
         },
@@ -469,4 +608,90 @@ export async function renderAuditoriaView(container: HTMLElement): Promise<void>
       );
     }
   });
+
+  const loadSharedGuides = async (): Promise<void> => {
+    const listEl = container.querySelector<HTMLElement>('#audit-shared-guides-list');
+    const session = appState.currentSession;
+    if (!listEl || !session?.credentialId) return;
+    try {
+      const resp = await fetch('/api/ordenes?guides=1', {
+        headers: buildAuthHeaders(session),
+      });
+      const data = (await resp.json()) as { ok?: boolean; received?: SharedGuideInboxItem[]; error?: string };
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${resp.status}`);
+      }
+      const guides = Array.isArray(data.received) ? data.received : [];
+      if (guides.length === 0) {
+        listEl.innerHTML = `<p class="text-xs text-[#5C645E] py-3">No tienes guías enviadas por otros usuarios todavía.</p>`;
+        return;
+      }
+      listEl.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          ${guides
+            .map(
+              (g) => `
+            <div class="p-3.5 rounded-2xl border ${g.status === 'UNREAD' ? 'border-[#1B4332]/40 bg-emerald-50/50' : 'border-stone-200 bg-white'} space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${g.status === 'UNREAD' ? 'bg-[#1B4332] text-white' : 'bg-stone-100 text-stone-700'}">
+                  ${g.status === 'UNREAD' ? 'Nueva Guía' : 'Vista'}
+                </span>
+                <span class="text-[10px] text-[#5C645E]">${new Date(g.created_at).toLocaleString('es-VE')}</span>
+              </div>
+              <p class="font-bold text-sm text-[#143022] truncate">${escapeHtml(g.passport_title)}</p>
+              ${g.passport_subtitle ? `<p class="text-xs text-[#5C645E] truncate">${escapeHtml(g.passport_subtitle)}</p>` : ''}
+              <p class="text-[11px] text-[#1B4332]">Enviada por: <strong>${escapeHtml(g.sender_name)}</strong> (${escapeHtml(g.sender_email)})</p>
+              ${g.note ? `<p class="text-[11px] italic text-[#5C645E] bg-white/80 p-2 rounded-lg border border-stone-200">“${escapeHtml(g.note)}”</p>` : ''}
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <a href="${escapeHtml(g.public_url)}" data-open-shared-guide="${escapeHtml(g.id)}" class="px-3 py-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold">
+                  🔍 Abrir Guía / Pasaporte
+                </a>
+                ${
+                  g.status === 'UNREAD'
+                    ? `<button type="button" data-mark-guide-read="${escapeHtml(g.id)}" class="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 text-xs font-semibold text-[#143022] cursor-pointer">
+                        ✓ Marcar vista
+                      </button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+      `;
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-mark-guide-read]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const guideId = btn.dataset.markGuideRead;
+          if (!guideId) return;
+          await fetch('/api/ordenes', {
+            method: 'POST',
+            headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ action: 'mark_guide_opened', guide_id: guideId }),
+          });
+          void loadSharedGuides();
+        });
+      });
+
+      listEl.querySelectorAll<HTMLAnchorElement>('[data-open-shared-guide]').forEach((lnk) => {
+        lnk.addEventListener('click', () => {
+          const guideId = lnk.dataset.openSharedGuide;
+          if (!guideId) return;
+          void fetch('/api/ordenes', {
+            method: 'POST',
+            headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ action: 'mark_guide_opened', guide_id: guideId }),
+          });
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<p class="text-xs text-rose-700">${escapeHtml(err instanceof Error ? err.message : 'Error cargando guías.')}</p>`;
+    }
+  };
+
+  container.querySelector('#btn-refresh-audit-guides')?.addEventListener('click', () => {
+    void loadSharedGuides();
+  });
+  void loadSharedGuides();
 }

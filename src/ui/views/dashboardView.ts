@@ -7,7 +7,7 @@ import {
   type UnidadProduccionRecord,
 } from '../../db/localDb';
 import { compressImageToWebP } from '../../media/imageProcessor';
-import { enviarPorNfc, recibirPorNfc } from '../../lib/nfcShare';
+import { enviarPorNfc, openSharePassportGuideModal, recibirPorNfc } from '../../lib/nfcShare';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
   hasNativeWebNfc,
@@ -100,8 +100,11 @@ async function openPersistentQrModal(params: {
 
         <!-- Acciones Directas -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button type="button" id="qr-modal-share" class="agro-btn-primary w-full sm:col-span-2 text-xs">
-            <span>📤 Enviar / Pasar Pasaporte</span>
+          <button type="button" id="qr-modal-share-guide" class="agro-btn-primary w-full sm:col-span-2 text-xs">
+            <span>👥 Enviar Guía a Usuario Registrado / QR</span>
+          </button>
+          <button type="button" id="qr-modal-share" class="agro-btn-secondary w-full text-xs">
+            <span>📤 WhatsApp / Sistema</span>
           </button>
           <a
             href="${qrDataUrl}"
@@ -110,7 +113,7 @@ async function openPersistentQrModal(params: {
           >
             <span>⬇️ Descargar QR (PNG)</span>
           </a>
-          <button type="button" id="qr-modal-copy" class="agro-btn-secondary w-full text-xs">
+          <button type="button" id="qr-modal-copy" class="agro-btn-secondary w-full sm:col-span-2 text-xs">
             <span>📋 Copiar Enlace</span>
           </button>
           <button
@@ -130,7 +133,11 @@ async function openPersistentQrModal(params: {
         </div>
 
         <p id="qr-modal-nfc-status" class="text-[11px] text-center text-[#556159]">
-          Escanea este QR desde otro teléfono, envíalo por Nearby Share / WhatsApp o grábalo en un Tag NFC.
+          ${
+            hasWebNfc
+              ? 'Escanea este QR desde otro teléfono, envíalo directo a un usuario registrado o grábalo en un chip NFC físico.'
+              : 'Web NFC no detectado en este navegador. Usa Enviar Guía a Usuario Registrado o el QR de alta densidad.'
+          }
         </p>
       </div>
     </div>
@@ -138,6 +145,16 @@ async function openPersistentQrModal(params: {
 
   document.body.appendChild(overlay);
   overlay.querySelector('#qr-modal-close')?.addEventListener('click', closeModal);
+
+  overlay.querySelector('#qr-modal-share-guide')?.addEventListener('click', () => {
+    void openSharePassportGuideModal({
+      passportId: params.id,
+      title: params.title,
+      subtitle: params.subtitle,
+      publicUrl,
+      qrDataUrl,
+    });
+  });
 
   overlay.querySelector('#qr-modal-share')?.addEventListener('click', () => {
     void sharePassportDirect({
@@ -1077,7 +1094,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                             </div>
                           </div>
                           <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <button
                                 type="button"
                                 data-nfc-send-url="${escapeHtml(animalPublicUrl)}"
@@ -1085,7 +1102,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                                 data-nfc-panel-key="${escapeHtml(nfcKey)}"
                                 class="agro-btn-leather w-full text-xs py-2"
                               >
-                                <span>📤 Enviar por NFC</span>
+                                <span>📡 Grabar Chip NFC</span>
                               </button>
                               <button
                                 type="button"
@@ -1093,11 +1110,22 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                                 data-nfc-panel-key="${escapeHtml(nfcKey)}"
                                 class="agro-btn-amber w-full text-xs py-2"
                               >
-                                <span>📥 Recibir por NFC</span>
+                                <span>📥 Leer Chip NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-share-guide-id="${escapeHtml(animal.id)}"
+                                data-share-guide-tipo="ANIMAL"
+                                data-share-guide-title="${escapeHtml(displayTitle)}"
+                                data-share-guide-sub="${escapeHtml(displaySub)}"
+                                data-share-guide-url="${escapeHtml(animalPublicUrl)}"
+                                class="agro-btn-primary w-full text-xs py-2"
+                              >
+                                <span>👥 Enviar a Usuario / QR</span>
                               </button>
                             </div>
                             <p data-nfc-status="${escapeHtml(nfcKey)}" class="text-[11px] text-[#556159]">
-                              Acerca una etiqueta NFC o teléfono receptor para transmitir o recibir el pasaporte al instante.
+                              Graba en chip NFC físico (NTAG213/215) o usa «Enviar a Usuario / QR» para transferir sin tag físico.
                             </p>
                           </div>
                         </div>
@@ -1207,7 +1235,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                             </div>
                           </div>
                           <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <button
                                 type="button"
                                 data-nfc-send-url="${escapeHtml(lotePublicUrl)}"
@@ -1215,7 +1243,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                                 data-nfc-panel-key="${escapeHtml(nfcKey)}"
                                 class="agro-btn-leather w-full text-xs py-2"
                               >
-                                <span>📤 Enviar por NFC</span>
+                                <span>📡 Grabar Chip NFC</span>
                               </button>
                               <button
                                 type="button"
@@ -1223,11 +1251,22 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                                 data-nfc-panel-key="${escapeHtml(nfcKey)}"
                                 class="agro-btn-amber w-full text-xs py-2"
                               >
-                                <span>📥 Recibir por NFC</span>
+                                <span>📥 Leer Chip NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-share-guide-id="${escapeHtml(lote.id)}"
+                                data-share-guide-tipo="LOTE"
+                                data-share-guide-title="${escapeHtml(displayTitle)}"
+                                data-share-guide-sub="${escapeHtml(displaySub)}"
+                                data-share-guide-url="${escapeHtml(lotePublicUrl)}"
+                                class="agro-btn-primary w-full text-xs py-2"
+                              >
+                                <span>👥 Enviar a Usuario / QR</span>
                               </button>
                             </div>
                             <p data-nfc-status="${escapeHtml(nfcKey)}" class="text-[11px] text-[#556159]">
-                              Acerca una etiqueta NFC o teléfono receptor para transmitir o recibir este lote al instante.
+                              Graba en chip NFC físico (NTAG213/215) o usa «Enviar a Usuario / QR» para transferir sin tag físico.
                             </p>
                           </div>
                         </div>
@@ -1401,6 +1440,25 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       e.preventDefault();
       const key = btn.dataset.nfcPanelKey ?? '';
       void recibirPorNfc((msg, tone) => setCardNfcStatus(key, msg, tone));
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-share-guide-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const id = btn.dataset.shareGuideId ?? '';
+      const tipo = (btn.dataset.shareGuideTipo as 'ANIMAL' | 'LOTE') || 'ANIMAL';
+      const title = btn.dataset.shareGuideTitle ?? 'Pasaporte AgroPass 360';
+      const subtitle = btn.dataset.shareGuideSub ?? '';
+      const publicUrl = btn.dataset.shareGuideUrl ?? '';
+      if (!publicUrl) return;
+      void openSharePassportGuideModal({
+        passportId: id,
+        passportTipo: tipo,
+        title,
+        subtitle,
+        publicUrl,
+      });
     });
   });
 
