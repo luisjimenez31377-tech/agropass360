@@ -1,4 +1,4 @@
-import { addToCart } from '../cartAndOrders';
+import { addToCart, getCartItemCount, openShoppingCartModal } from '../cartAndOrders';
 import { mountReadOnlyMiniMap } from '../mapPicker';
 import {
   appState,
@@ -225,8 +225,39 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
       <div id="vitrina-dynamic-body" class="agro-card p-6 text-center text-xs text-[#556159]">
         Cargando vitrina certificada desde Turso…
       </div>
+
+      <!-- Botón Flotante del Carrito (FAB) -->
+      <button
+        type="button"
+        id="vitrina-cart-fab"
+        class="${getCartItemCount() > 0 ? 'inline-flex' : 'hidden'} fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 items-center gap-2 px-4 py-3 rounded-full bg-[#1B4332] hover:bg-[#143022] text-white text-xs sm:text-sm font-extrabold shadow-[0_14px_30px_-8px_rgba(20,48,34,0.5)] border-2 border-[#D4AF37] transition-all duration-200 active:scale-[0.97] cursor-pointer"
+        aria-label="Ver Carrito Comercial"
+      >
+        <span class="text-base leading-none">🛒</span>
+        <span>Ver Carrito</span>
+        <span id="vitrina-cart-fab-count" class="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#D4AF37] text-[#143022] text-[11px] font-extrabold inline-flex items-center justify-center">
+          ${getCartItemCount()}
+        </span>
+      </button>
     </div>
   `;
+
+  const fabBtn = container.querySelector<HTMLButtonElement>('#vitrina-cart-fab');
+  const fabCountEl = container.querySelector<HTMLElement>('#vitrina-cart-fab-count');
+  const syncVitrinaFab = () => {
+    if (!fabBtn || !fabBtn.isConnected) {
+      window.removeEventListener('agropass:cart-updated', syncVitrinaFab);
+      return;
+    }
+    const cnt = getCartItemCount();
+    if (fabCountEl) fabCountEl.textContent = String(cnt);
+    fabBtn.classList.toggle('hidden', cnt <= 0);
+    fabBtn.classList.toggle('inline-flex', cnt > 0);
+  };
+  window.addEventListener('agropass:cart-updated', syncVitrinaFab);
+  fabBtn?.addEventListener('click', () => {
+    openShoppingCartModal();
+  });
 
   container.querySelector('#btn-vitrina-back-panel')?.addEventListener('click', () => {
     inspectingSlug = null;
