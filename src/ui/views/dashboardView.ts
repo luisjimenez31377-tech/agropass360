@@ -1,5 +1,12 @@
 import QRCode from 'qrcode';
-import { type AnimalRecord, type EventoTrazabilidadRecord, type LoteCultivoRecord, type UnidadProduccionRecord } from '../../db/localDb';
+import {
+  generateUUIDv7,
+  type AnimalRecord,
+  type EventoTrazabilidadRecord,
+  type LoteCultivoRecord,
+  type UnidadProduccionRecord,
+} from '../../db/localDb';
+import { compressImageToWebP } from '../../media/imageProcessor';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
   hasNativeWebNfc,
@@ -154,6 +161,317 @@ async function openPersistentQrModal(params: {
 
   overlay.querySelector('#qr-modal-nfc-scan')?.addEventListener('click', () => {
     void scanNfcTagAndOpen(setStatus);
+  });
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+type AnimalWithVisibility = AnimalRecord & { publico_vitrina?: number };
+type LoteWithVisibility = LoteCultivoRecord & { publico_vitrina?: number };
+
+function openEditRecordModal(params: {
+  tipo: 'ANIMAL' | 'LOTE';
+  animal?: AnimalWithVisibility;
+  lote?: LoteWithVisibility;
+  onSaved: () => void;
+}): void {
+  document.querySelectorAll('[data-agropass-modal="edit-record"]').forEach((el) => el.remove());
+
+  const session = appState.currentSession;
+  const isAnimal = params.tipo === 'ANIMAL' && Boolean(params.animal);
+  const a = params.animal;
+  const l = params.lote;
+  const recordId = isAnimal ? a!.id : l!.id;
+  const currentPublico = isAnimal
+    ? Number(a!.publico_vitrina ?? 1) === 1
+    : Number(l!.publico_vitrina ?? 1) === 1;
+
+  let stagedPhotoFile: File | null = null;
+
+  const overlay = document.createElement('div');
+  overlay.setAttribute('data-agropass-modal', 'edit-record');
+  overlay.className =
+    'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/65 backdrop-blur-sm overflow-y-auto overlay-enter';
+
+  const closeModal = (): void => {
+    document.removeEventListener('keydown', onEscape);
+    overlay.remove();
+  };
+  const onEscape = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') closeModal();
+  };
+  document.addEventListener('keydown', onEscape);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal();
+  });
+
+  overlay.innerHTML = `
+    <div class="relative z-10 w-full max-w-lg glass-card !bg-white/96 rounded-3xl shadow-2xl overflow-hidden my-auto modal-enter">
+      <div class="h-1.5 w-full bg-gradient-to-r from-[#0f3d24] via-[#2D6A4F] to-[#B85D3B]"></div>
+      <div class="p-5 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-900">
+              Editar ${isAnimal ? 'Ejemplar / Lote Pecuario' : 'Lote Agrícola'}
+            </span>
+            <h3 class="mt-2 text-lg font-bold text-[#143022] truncate">
+              ${escapeHtml(isAnimal ? (a!.nombre || a!.identificador_visual) : l!.rubro)}
+            </h3>
+            <p class="text-[11px] text-[#556159]">El código QR y enlace público conservarán el mismo identificador.</p>
+          </div>
+          <button type="button" id="edit-modal-close" aria-label="Cerrar" class="inline-flex items-center justify-center shrink-0 w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 text-sm font-bold text-[#1F2421] cursor-pointer">
+            ✕
+          </button>
+        </div>
+
+        <form id="edit-record-form" class="space-y-3.5">
+          ${
+            isAnimal
+              ? `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Nombre / Referencia</label>
+                <input name="nombre" type="text" value="${escapeHtml(a!.nombre ?? '')}" class="agro-input" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Identificador Visual *</label>
+                <input name="identificador_visual" type="text" required value="${escapeHtml(a!.identificador_visual)}" class="agro-input font-mono" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Raza / Línea Genética *</label>
+                <input name="raza" type="text" required value="${escapeHtml(a!.raza)}" class="agro-input" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Peso Actual (kg)</label>
+                <input name="peso_actual_kg" type="number" step="0.1" min="0" value="${a!.peso_actual_kg ?? ''}" class="agro-input font-mono" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Estado Sanitario / Operativo</label>
+                <select name="estado_sanitario" class="agro-input">
+                  <option value="APTO" ${a!.estado_sanitario === 'APTO' ? 'selected' : ''}>Activo / APTO</option>
+                  <option value="EN_RETIRO" ${a!.estado_sanitario === 'EN_RETIRO' ? 'selected' : ''}>En Reposo / Retiro Sanitario</option>
+                  <option value="CUARENTENA" ${a!.estado_sanitario === 'CUARENTENA' ? 'selected' : ''}>Inactivo / Cuarentena</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Días de Retiro</label>
+                <input name="dias_retiro" type="number" min="0" value="0" class="agro-input font-mono" />
+              </div>
+            </div>
+          `
+              : `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Código de Lote *</label>
+                <input name="codigo_lote" type="text" required value="${escapeHtml(l!.codigo_lote)}" class="agro-input font-mono" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Rubro Agrícola *</label>
+                <input name="rubro" type="text" required value="${escapeHtml(l!.rubro)}" class="agro-input" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Variedad / Híbrido</label>
+                <input name="variedad" type="text" value="${escapeHtml(l!.variedad ?? '')}" class="agro-input" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Superficie (ha) *</label>
+                <input name="superficie_ha" type="number" step="0.1" min="0.1" required value="${l!.superficie_ha}" class="agro-input font-mono" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Estado del Lote</label>
+                <select name="estado_lote" class="agro-input">
+                  <option value="ACTIVO" ${l!.estado_lote === 'ACTIVO' ? 'selected' : ''}>Activo</option>
+                  <option value="COSECHADO" ${l!.estado_lote === 'COSECHADO' ? 'selected' : ''}>Cosechado / En Reposo</option>
+                  <option value="DESPACHADO" ${l!.estado_lote === 'DESPACHADO' ? 'selected' : ''}>Despachado / Inactivo</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#556159] mb-1">Fecha Estimada Cosecha</label>
+                <input name="fecha_cosecha_estimada" type="date" value="${escapeHtml(l!.fecha_cosecha_estimada ?? '')}" class="agro-input font-mono" />
+              </div>
+            </div>
+          `
+          }
+
+          <!-- Visibilidad en Vitrina Pública -->
+          <label class="flex items-center gap-2 p-3 rounded-xl bg-white/75 border border-stone-200/80 text-xs font-semibold text-[#143022] cursor-pointer">
+            <input type="checkbox" name="publico_vitrina" ${currentPublico ? 'checked' : ''} class="rounded border-stone-300 text-emerald-700" />
+            <span>Mostrar este registro en mi vitrina pública de empresa</span>
+          </label>
+
+          <!-- Nueva Vacuna / Tratamiento / Insumo Opcional -->
+          <div class="p-3.5 rounded-2xl bg-[#F5F7F2] border border-[#DCE4DA] space-y-2.5">
+            <p class="text-xs font-bold text-[#143022]">+ Registrar Nueva ${isAnimal ? 'Vacuna / Tratamiento' : 'Aplicación / Insumo'} (opcional)</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select name="ev_categoria" class="agro-input text-xs">
+                <option value="VACUNA">VACUNA</option>
+                <option value="DESPARASITACION">DESPARASITACIÓN</option>
+                <option value="INSUMO" ${!isAnimal ? 'selected' : ''}>INSUMO / FERTILIZACIÓN</option>
+                <option value="COSECHA">COSECHA</option>
+                <option value="MOVILIZACION">MOVILIZACIÓN</option>
+              </select>
+              <input name="ev_producto" type="text" class="agro-input text-xs" placeholder="Producto / Vacuna" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input name="ev_dosis" type="text" class="agro-input text-xs" placeholder="Dosis (ej. 2 ml)" />
+              <input name="ev_descripcion" type="text" class="agro-input text-xs" placeholder="Observación clínica / productiva" />
+            </div>
+          </div>
+
+          <!-- Actualizar Fotografía en R2 (Galería / Cámara) -->
+          <div class="p-3.5 rounded-2xl bg-white/75 border border-stone-200/80 space-y-2">
+            <p class="text-xs font-bold text-[#143022]">Actualizar Fotografía en Cloudflare R2 (opcional)</p>
+            <input id="edit-photo-gallery" data-edit-photo type="file" accept="image/*" class="hidden" />
+            <input id="edit-photo-camera" data-edit-photo type="file" accept="image/*" capture="environment" class="hidden" />
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" id="btn-edit-photo-gallery" class="agro-btn-secondary text-xs">🖼️ Galería</button>
+              <button type="button" id="btn-edit-photo-camera" class="agro-btn-primary text-xs">📸 Cámara</button>
+            </div>
+            <p id="edit-photo-status" class="text-[11px] text-[#556159]">Sin nueva foto seleccionada.</p>
+          </div>
+
+          <div class="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+            <button type="button" id="edit-modal-cancel" class="agro-btn-secondary w-full sm:w-auto text-xs">Cancelar</button>
+            <button type="submit" id="edit-modal-submit" class="agro-btn-primary w-full sm:w-auto text-xs">💾 Guardar Cambios en Turso</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  overlay.querySelector('#edit-modal-close')?.addEventListener('click', closeModal);
+  overlay.querySelector('#edit-modal-cancel')?.addEventListener('click', closeModal);
+
+  const gInput = overlay.querySelector<HTMLInputElement>('#edit-photo-gallery');
+  const cInput = overlay.querySelector<HTMLInputElement>('#edit-photo-camera');
+  overlay.querySelector('#btn-edit-photo-gallery')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    gInput?.click();
+  });
+  overlay.querySelector('#btn-edit-photo-camera')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    cInput?.click();
+  });
+  overlay.querySelectorAll<HTMLInputElement>('[data-edit-photo]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      stagedPhotoFile = f;
+      const st = overlay.querySelector<HTMLElement>('#edit-photo-status');
+      if (st) st.textContent = `✔ Foto lista para subir a R2: ${f.name}`;
+    });
+  });
+
+  overlay.querySelector<HTMLFormElement>('#edit-record-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formEl = e.currentTarget as HTMLFormElement;
+    const submitBtn = overlay.querySelector<HTMLButtonElement>('#edit-modal-submit');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Guardando en Turso…';
+    }
+
+    try {
+      const fd = new FormData(formEl);
+      const publicoVitrina = Boolean(
+        formEl.querySelector<HTMLInputElement>('input[name="publico_vitrina"]')?.checked,
+      );
+      const evDesc = String(fd.get('ev_descripcion') || '').trim();
+      const evProd = String(fd.get('ev_producto') || '').trim();
+      const evDosis = String(fd.get('ev_dosis') || '').trim();
+      const evCat = String(fd.get('ev_categoria') || 'VACUNA').trim();
+
+      const updates: Record<string, unknown> = isAnimal
+        ? {
+            nombre: String(fd.get('nombre') || '').trim() || null,
+            identificador_visual: String(fd.get('identificador_visual') || '').trim(),
+            raza: String(fd.get('raza') || '').trim(),
+            peso_actual_kg: String(fd.get('peso_actual_kg') || '').trim()
+              ? Number.parseFloat(String(fd.get('peso_actual_kg')))
+              : null,
+            estado_sanitario: String(fd.get('estado_sanitario') || 'APTO'),
+            dias_retiro: Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0),
+            publico_vitrina: publicoVitrina ? 1 : 0,
+          }
+        : {
+            codigo_lote: String(fd.get('codigo_lote') || '').trim(),
+            rubro: String(fd.get('rubro') || '').trim(),
+            variedad: String(fd.get('variedad') || '').trim() || null,
+            superficie_ha: Number.parseFloat(String(fd.get('superficie_ha') || '1')) || 1,
+            estado_lote: String(fd.get('estado_lote') || 'ACTIVO'),
+            fecha_cosecha_estimada: String(fd.get('fecha_cosecha_estimada') || '').trim() || null,
+            publico_vitrina: publicoVitrina ? 1 : 0,
+          };
+
+      const res = await fetch('/api/pasaporte', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tipo: params.tipo,
+          id: recordId,
+          actor_email: session?.email ?? '',
+          actor_rol: session?.rol ?? 'PRODUCTOR',
+          updates,
+          nuevo_evento:
+            evDesc || evProd
+              ? {
+                  categoria_evento: evCat,
+                  descripcion: evDesc,
+                  producto_aplicado: evProd || null,
+                  dosis: evDosis || null,
+                  dias_retiro: isAnimal
+                    ? Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0)
+                    : 0,
+                }
+              : null,
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; unidad_id?: string; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'No se pudo actualizar el registro en Turso.');
+      }
+
+      if (stagedPhotoFile) {
+        const compressed = await compressImageToWebP(stagedPhotoFile);
+        const dataBase64 = await blobToBase64(compressed.blob);
+        const upRes = await fetch('/api/upload-media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            evidencia_id: generateUUIDv7(),
+            unidad_id: payload.unidad_id || (isAnimal ? a!.unidad_id : l!.unidad_id),
+            entidad_tipo: params.tipo,
+            entidad_id: recordId,
+            foto_sha256: compressed.foto_sha256,
+            content_type: 'image/webp',
+            data_base64: dataBase64,
+          }),
+        });
+        const upPayload = (await upRes.json()) as { ok?: boolean; error?: string };
+        if (!upRes.ok || !upPayload.ok) {
+          throw new Error(upPayload.error || 'Datos guardados, pero falló la subida de foto a R2.');
+        }
+      }
+
+      closeModal();
+      pushToast('Registro actualizado en Turso. Su QR público refleja los cambios al instante.', 'success');
+      params.onSaved();
+    } catch (err) {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '💾 Guardar Cambios en Turso';
+      }
+      pushToast(err instanceof Error ? err.message : 'Error actualizando registro.', 'error');
+    }
   });
 }
 
@@ -432,7 +750,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               ID: ${escapeHtml(animal.identificador_visual)} · ${escapeHtml(animal.modalidad_registro)} · seq #${animal.seq_actual}
                             </p>
                           </div>
-                          <div class="flex items-center flex-wrap gap-2 shrink-0">
+                          <div class="flex items-center flex-wrap gap-1.5 shrink-0">
                             <span class="text-[10px] font-bold px-2.5 py-1 rounded-full ${statusClass}">
                               ${escapeHtml(animal.estado_sanitario)}
                             </span>
@@ -444,6 +762,23 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                             >
                               <span>📱 Ver QR / NFC</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-edit-tipo="ANIMAL"
+                              data-edit-id="${escapeHtml(animal.id)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>✏️ Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-delete-tipo="ANIMAL"
+                              data-delete-id="${escapeHtml(animal.id)}"
+                              data-delete-label="${escapeHtml(displayTitle)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>🗑️ Eliminar</span>
                             </button>
                           </div>
                         </div>
@@ -483,7 +818,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               ${escapeHtml(lote.codigo_lote)} · ${lote.superficie_ha} ha · hash ${escapeHtml(shortHash(lote.ultimo_hash, 6))}
                             </p>
                           </div>
-                          <div class="flex items-center flex-wrap gap-2 shrink-0">
+                          <div class="flex items-center flex-wrap gap-1.5 shrink-0">
                             <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/14 text-emerald-900">
                               ${escapeHtml(lote.estado_lote)}
                             </span>
@@ -495,6 +830,23 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                             >
                               <span>📱 Ver QR / NFC</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-edit-tipo="LOTE"
+                              data-edit-id="${escapeHtml(lote.id)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>✏️ Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-delete-tipo="LOTE"
+                              data-delete-id="${escapeHtml(lote.id)}"
+                              data-delete-label="${escapeHtml(displayTitle)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>🗑️ Eliminar</span>
                             </button>
                           </div>
                         </div>
@@ -615,6 +967,67 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
         title: btn.dataset.openQrTitle ?? 'Pasaporte AgroPass 360',
         subtitle: btn.dataset.openQrSubtitle ?? '',
       });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-edit-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editId ?? '';
+      const tipo = btn.dataset.editTipo as 'ANIMAL' | 'LOTE';
+      if (!id || !tipo) return;
+      if (tipo === 'ANIMAL') {
+        const found = animales.find((item) => item.id === id) as AnimalWithVisibility | undefined;
+        if (!found) return;
+        openEditRecordModal({
+          tipo: 'ANIMAL',
+          animal: found,
+          onSaved: () => void renderDashboardView(container),
+        });
+      } else {
+        const found = lotes.find((item) => item.id === id) as LoteWithVisibility | undefined;
+        if (!found) return;
+        openEditRecordModal({
+          tipo: 'LOTE',
+          lote: found,
+          onSaved: () => void renderDashboardView(container),
+        });
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-delete-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.deleteId ?? '';
+      const tipo = btn.dataset.deleteTipo as 'ANIMAL' | 'LOTE';
+      if (!id || !tipo) return;
+
+      const confirmed = window.confirm(
+        '¿Eliminar definitivamente este registro y su pasaporte público?',
+      );
+      if (!confirmed) return;
+
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/pasaporte', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tipo,
+            id,
+            actor_email: session?.email ?? '',
+            actor_rol: session?.rol ?? 'PRODUCTOR',
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'No se pudo eliminar el registro en Turso.');
+        }
+        pushToast('Registro y pasaporte público eliminados definitivamente de Turso.', 'success');
+        void renderDashboardView(container);
+      } catch (err) {
+        btn.disabled = false;
+        pushToast(err instanceof Error ? err.message : 'Error eliminando registro.', 'error');
+      }
     });
   });
 }
