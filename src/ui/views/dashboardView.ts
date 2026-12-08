@@ -16,6 +16,7 @@ import {
 import { openDossierPdfModal } from '../dossierPdfHelper';
 import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
 import { renderUltraUpgradeCardHtml } from '../plansSection';
+import { setSelectedOrderId } from './ordenesView';
 import {
   appState,
   buildAuthHeaders,
@@ -762,6 +763,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
             </div>`
           : ''
       }
+      <div id="dashboard-seller-order-alert" class="hidden"></div>
       <!-- Cabecera de Unidad Productiva -->
       <section class="glass-card rounded-3xl p-4 sm:p-6 relative overflow-hidden">
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -1517,6 +1519,52 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       }
     });
   });
+
+  // Alerta de solicitudes de compra nuevas (`SOLICITADA`) para el productor
+  if (session?.credentialId) {
+    void (async () => {
+      try {
+        const ordRes = await fetch('/api/ordenes?scope=seller', {
+          headers: buildAuthHeaders(session),
+        });
+        if (!ordRes.ok) return;
+        const ordData = (await ordRes.json()) as {
+          ok?: boolean;
+          orders?: Array<{ id: string; order_code?: string; buyer_name?: string; tracking_step?: string }>;
+        };
+        if (!ordData?.ok || !Array.isArray(ordData.orders)) return;
+        const pending = ordData.orders.filter((o) => o.tracking_step === 'SOLICITADA');
+        const alertEl = container.querySelector<HTMLElement>('#dashboard-seller-order-alert');
+        if (!alertEl || pending.length === 0 || !container.isConnected) return;
+        const firstOrder = pending[0];
+        alertEl.className =
+          'rounded-2xl p-4 bg-gradient-to-r from-[#1B4332] to-[#2D6A4F] text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+        alertEl.innerHTML = `
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-10 h-10 rounded-xl bg-[#D4AF37] text-[#143022] flex items-center justify-center text-lg font-bold shrink-0">🛒</span>
+            <div class="min-w-0">
+              <p class="text-xs sm:text-sm font-bold leading-snug">
+                Tienes ${pending.length} solicitud(es) de compra nueva(s) de un posible consumidor
+              </p>
+              <p class="text-[11px] text-emerald-100/85 truncate">
+                ${firstOrder.order_code ? `${escapeHtml(firstOrder.order_code)} · ` : ''}${escapeHtml(firstOrder.buyer_name || 'Comprador AgroPass')} espera tu respuesta para coordinar acuerdo.
+              </p>
+            </div>
+          </div>
+          <button type="button" id="btn-dashboard-open-pending-order" class="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B89428] text-[#143022] text-xs font-extrabold shrink-0 cursor-pointer transition">
+            Ver solicitud →
+          </button>
+        `;
+        alertEl.querySelector('#btn-dashboard-open-pending-order')?.addEventListener('click', () => {
+          setSelectedOrderId(pending.length === 1 ? firstOrder.id : firstOrder.id);
+          appState.activeTab = 'ordenes';
+          notifyState();
+        });
+      } catch {
+        // Silencioso si no hay red
+      }
+    })();
+  }
 
   container.querySelectorAll<HTMLButtonElement>('[data-toggle-price-id]').forEach((btn) => {
     btn.addEventListener('click', async () => {
