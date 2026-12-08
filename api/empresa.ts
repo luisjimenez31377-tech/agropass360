@@ -114,6 +114,9 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
     `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
     `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN subscription_cycle TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN subscription_expires_at TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN promo_months_used INTEGER DEFAULT 0`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -884,7 +887,8 @@ export default async function handler(
         sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto, sitio_web,
                      descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
                      unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
-                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+                     subscription_cycle, subscription_expires_at, COALESCE(promo_months_used, 0) AS promo_months_used
               FROM usuarios
               WHERE LOWER(email) = ?
               LIMIT 1`,
@@ -930,6 +934,9 @@ export default async function handler(
           codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario) : null,
           rif: row.rif ? String(row.rif) : null,
           sector_industrial: row.sector_industrial ? String(row.sector_industrial) : null,
+          subscription_cycle: row.subscription_cycle ? String(row.subscription_cycle) : null,
+          subscription_expires_at: row.subscription_expires_at ? String(row.subscription_expires_at) : null,
+          promo_months_used: Number(row.promo_months_used ?? 0) || 0,
         },
       });
       return;

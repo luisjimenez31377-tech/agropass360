@@ -24,6 +24,7 @@ import {
 } from '../../db/localDb';
 import {
   appState,
+  buildAuthHeaders,
   escapeHtml,
   ESTADOS_VENEZUELA,
   formatBs,
@@ -33,7 +34,52 @@ import {
   refreshTelemetry,
 } from '../state';
 
-type AdminSubTab = 'monetizacion' | 'unidades' | 'animales' | 'cultivos' | 'usuarios' | 'accesos';
+type AdminSubTab =
+  | 'monetizacion'
+  | 'pagos'
+  | 'unidades'
+  | 'animales'
+  | 'cultivos'
+  | 'usuarios'
+  | 'accesos';
+
+interface AdminPaymentMethodRow {
+  id: string;
+  type: 'BANK_TRANSFER' | 'BINANCE_USDT';
+  label: string;
+  bank_name: string | null;
+  account_holder: string | null;
+  id_document: string | null;
+  account_number_or_phone: string | null;
+  binance_id_or_email: string | null;
+  wallet_address: string | null;
+  network: string | null;
+  instructions: string | null;
+  is_active: number;
+  updated_at: string;
+}
+
+interface AdminSubscriptionPaymentRow {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  user_finca: string | null;
+  plan_tier: string;
+  billing_cycle: string;
+  base_amount_usd: number;
+  discount_applied_usd: number;
+  final_amount_usd: number;
+  payment_method_id: string;
+  payment_method_label: string | null;
+  payment_method_type: string | null;
+  reference_code: string;
+  receipt_url: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  admin_notes: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+}
 
 interface AccessLogRow {
   id: string;
@@ -54,6 +100,45 @@ let accessLogsError = '';
 let accessFilterIp = '';
 let accessFilterEmail = '';
 let accessFilterEvent = 'ALL';
+
+let adminPaymentMethods: AdminPaymentMethodRow[] = [];
+let adminPayments: AdminSubscriptionPaymentRow[] = [];
+let adminPaymentsLoaded = false;
+let adminPaymentsLoading = false;
+let adminPaymentsError = '';
+let adminPaymentStatusFilter: 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' = 'ALL';
+let editingMethodId: string | null = null;
+let methodFormType: 'BANK_TRANSFER' | 'BINANCE_USDT' = 'BANK_TRANSFER';
+
+async function fetchAdminPaymentsOverview(): Promise<void> {
+  const session = appState.currentSession;
+  if (!session) return;
+  adminPaymentsLoading = true;
+  adminPaymentsError = '';
+  try {
+    const res = await fetch('/api/pagos?action=admin_overview', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: buildAuthHeaders(session, { Accept: 'application/json' }),
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      payment_methods?: AdminPaymentMethodRow[];
+      payments?: AdminSubscriptionPaymentRow[];
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || 'No se pudieron cargar las pasarelas y pagos.');
+    }
+    adminPaymentMethods = payload.payment_methods ?? [];
+    adminPayments = payload.payments ?? [];
+    adminPaymentsLoaded = true;
+  } catch (err) {
+    adminPaymentsError = err instanceof Error ? err.message : String(err);
+  } finally {
+    adminPaymentsLoading = false;
+  }
+}
 
 function summarizeUserAgent(ua: string): string {
   if (!ua || ua === 'unknown') return 'Desconocido';
@@ -134,6 +219,9 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
   if (activeAdminTab === 'accesos' && !accessLogsLoaded && !accessLogsLoading) {
     await fetchAccessLogsFromTurso();
   }
+  if (activeAdminTab === 'pagos' && !adminPaymentsLoaded && !adminPaymentsLoading) {
+    await fetchAdminPaymentsOverview();
+  }
 
   const db = await getLocalDb();
   const [unidades, animales, lotes, credenciales, planes, monetizacionRaw] = await Promise.all([
@@ -181,6 +269,13 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
 
         <div class="mt-5 flex flex-wrap gap-2">
           ${tabBtn('monetizacion', '💳 Planes & BCV', sortedPlanes.length)}
+          ${tabBtn(
+            'pagos',
+            '🏦 Métodos de Pago y Suscripciones',
+            adminPaymentsLoaded
+              ? adminPayments.filter((p) => p.status === 'PENDING').length
+              : undefined,
+          )}
           ${tabBtn('unidades', '🏡 Unidades', unidades.length)}
           ${tabBtn('animales', '🐄 Animales', animales.length)}
           ${tabBtn('cultivos', '🌾 Cultivos', lotes.length)}
@@ -607,6 +702,273 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                   : ''
       }
       ${
+        activeAdminTab === 'pagos'
+          ? (() => {
+              const editingMethod = editingMethodId
+                ? adminPaymentMethods.find((m) => m.id === editingMethodId) ?? null
+                : null;
+              const activeFormType: 'BANK_TRANSFER' | 'BINANCE_USDT' =
+                editingMethod?.type ?? methodFormType;
+              const filteredPayments = adminPayments.filter((p) =>
+                adminPaymentStatusFilter === 'ALL' ? true : p.status === adminPaymentStatusFilter,
+              );
+
+              const statusPill = (st: string): string => {
+                if (st === 'APPROVED') {
+                  return `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-900 border border-emerald-500/30">✔ APPROVED</span>`;
+                }
+                if (st === 'REJECTED') {
+                  return `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">✖ REJECTED</span>`;
+                }
+                return `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">⏳ PENDING</span>`;
+              };
+
+              return `
+                <section class="space-y-5">
+                  ${
+                    adminPaymentsError
+                      ? `<div class="rounded-2xl p-4 bg-red-50 border border-red-200 text-xs font-semibold text-red-800">⚠️ ${escapeHtml(adminPaymentsError)}</div>`
+                      : ''
+                  }
+
+                  <!-- Bloque 1: Configurador de Pasarelas (Banco y Binance USDT) -->
+                  <div class="agro-card p-5 sm:p-6 space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div>
+                        <h3 class="text-lg font-bold text-[#1B4332]">🏦 Configurador de Pasarelas de Pago</h3>
+                        <p class="text-xs text-[#5C645E]">
+                          Crea, edita o activa/desactiva cuentas de Transferencia Bancaria y USDT vía Binance visibles en el checkout.
+                        </p>
+                      </div>
+                      <button type="button" id="btn-refresh-admin-payments" class="agro-btn-secondary text-xs self-start sm:self-center">
+                        <span>${adminPaymentsLoading ? 'Cargando…' : '🔄 Actualizar'}</span>
+                      </button>
+                    </div>
+
+                    <!-- Lista de pasarelas configuradas -->
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      ${adminPaymentMethods
+                        .map(
+                          (m) => `
+                            <div class="p-4 rounded-2xl border ${m.is_active === 1 ? 'bg-white border-emerald-500/35' : 'bg-stone-50 border-stone-200 opacity-75'} space-y-2">
+                              <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                  <span class="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full ${
+                                    m.type === 'BINANCE_USDT'
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-emerald-500/12 text-emerald-900'
+                                  }">
+                                    ${m.type === 'BINANCE_USDT' ? '🟡 BINANCE USDT' : '🏦 BANCO'}
+                                  </span>
+                                  <p class="mt-1 text-sm font-bold text-[#143022] truncate">${escapeHtml(m.label)}</p>
+                                </div>
+                                <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                                  m.is_active === 1 ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
+                                }">${m.is_active === 1 ? 'ACTIVA' : 'INACTIVA'}</span>
+                              </div>
+                              <div class="text-[11px] text-[#556159] space-y-0.5 font-mono">
+                                ${
+                                  m.type === 'BANK_TRANSFER'
+                                    ? `
+                                      ${m.bank_name ? `<p>Banco: <strong>${escapeHtml(m.bank_name)}</strong></p>` : ''}
+                                      ${m.account_holder ? `<p>Titular: ${escapeHtml(m.account_holder)}</p>` : ''}
+                                      ${m.id_document ? `<p>RIF/CI: ${escapeHtml(m.id_document)}</p>` : ''}
+                                      ${m.account_number_or_phone ? `<p>Cuenta/Tlf: <strong>${escapeHtml(m.account_number_or_phone)}</strong></p>` : ''}
+                                    `
+                                    : `
+                                      ${m.binance_id_or_email ? `<p>Pay ID/Email: <strong>${escapeHtml(m.binance_id_or_email)}</strong></p>` : ''}
+                                      ${m.wallet_address ? `<p class="break-all">Wallet: ${escapeHtml(m.wallet_address)}</p>` : ''}
+                                      ${m.network ? `<p>Red: <strong>${escapeHtml(m.network)}</strong></p>` : ''}
+                                    `
+                                }
+                              </div>
+                              <div class="flex flex-wrap gap-2 pt-2 border-t border-stone-200/70">
+                                <button type="button" data-edit-pm="${escapeHtml(m.id)}" class="agro-btn-secondary text-[11px] py-1 px-2.5">✏️ Editar</button>
+                                <button type="button" data-toggle-pm="${escapeHtml(m.id)}" data-pm-next="${m.is_active === 1 ? '0' : '1'}" class="agro-btn-secondary text-[11px] py-1 px-2.5">
+                                  ${m.is_active === 1 ? 'Desactivar' : 'Activar'}
+                                </button>
+                                <button type="button" data-delete-pm="${escapeHtml(m.id)}" class="text-[11px] font-bold text-red-700 hover:underline px-2 py-1 cursor-pointer">Eliminar</button>
+                              </div>
+                            </div>
+                          `,
+                        )
+                        .join('')}
+                    </div>
+
+                    <!-- Formulario Crear / Editar Pasarela -->
+                    <form id="form-admin-payment-method" class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <p class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+                          ${editingMethod ? `Editando pasarela: ${escapeHtml(editingMethod.label)}` : '+ Nueva Pasarela de Pago'}
+                        </p>
+                        ${
+                          editingMethod
+                            ? `<button type="button" id="btn-cancel-edit-pm" class="text-xs font-semibold text-[#9C4F32] hover:underline cursor-pointer">Cancelar edición</button>`
+                            : ''
+                        }
+                      </div>
+                      <input type="hidden" name="id" value="${escapeHtml(editingMethod?.id ?? '')}" />
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label class="block text-xs font-semibold text-[#5C645E] mb-1">Tipo de Pasarela *</label>
+                          <select id="select-pm-type" name="type" class="agro-input text-xs font-semibold">
+                            <option value="BANK_TRANSFER" ${activeFormType === 'BANK_TRANSFER' ? 'selected' : ''}>🏦 Transferencia / Pago Móvil Bancario</option>
+                            <option value="BINANCE_USDT" ${activeFormType === 'BINANCE_USDT' ? 'selected' : ''}>🟡 USDT vía Binance</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label class="block text-xs font-semibold text-[#5C645E] mb-1">Etiqueta visible al usuario *</label>
+                          <input name="label" type="text" required value="${escapeHtml(editingMethod?.label ?? '')}" class="agro-input text-xs" placeholder="${activeFormType === 'BINANCE_USDT' ? 'USDT vía Binance Pay / BEP20' : 'Transferencia / Pago Móvil BDV'}" />
+                        </div>
+                      </div>
+
+                      ${
+                        activeFormType === 'BANK_TRANSFER'
+                          ? `
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Banco</label>
+                            <input name="bank_name" type="text" value="${escapeHtml(editingMethod?.bank_name ?? '')}" class="agro-input text-xs" placeholder="Ej. Banco de Venezuela / Banesco" />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Titular de la Cuenta</label>
+                            <input name="account_holder" type="text" value="${escapeHtml(editingMethod?.account_holder ?? '')}" class="agro-input text-xs" placeholder="Ej. AgroPass 360 C.A." />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Cédula / RIF</label>
+                            <input name="id_document" type="text" value="${escapeHtml(editingMethod?.id_document ?? '')}" class="agro-input text-xs font-mono" placeholder="Ej. J-50000000-0" />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Número de Cuenta / Teléfono Pago Móvil</label>
+                            <input name="account_number_or_phone" type="text" value="${escapeHtml(editingMethod?.account_number_or_phone ?? '')}" class="agro-input text-xs font-mono" placeholder="Ej. 0412-555-0192 / 0102-..." />
+                          </div>
+                        </div>
+                      `
+                          : `
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Binance Pay ID / Correo</label>
+                            <input name="binance_id_or_email" type="text" value="${escapeHtml(editingMethod?.binance_id_or_email ?? '')}" class="agro-input text-xs font-mono" placeholder="agropass360@gmail.com" />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Dirección Wallet USDT</label>
+                            <input name="wallet_address" type="text" value="${escapeHtml(editingMethod?.wallet_address ?? '')}" class="agro-input text-xs font-mono" placeholder="0x... o T..." />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Red (BEP20 / TRC20)</label>
+                            <input name="network" type="text" value="${escapeHtml(editingMethod?.network ?? 'BEP20 (BSC) / TRC20')}" class="agro-input text-xs font-mono" placeholder="BEP20 / TRC20" />
+                          </div>
+                        </div>
+                      `
+                      }
+
+                      <div>
+                        <label class="block text-xs font-semibold text-[#5C645E] mb-1">Instrucciones adicionales</label>
+                        <input name="instructions" type="text" value="${escapeHtml(editingMethod?.instructions ?? '')}" class="agro-input text-xs" placeholder="Notas para el usuario al reportar su pago..." />
+                      </div>
+                      <div class="flex justify-end">
+                        <button type="submit" class="agro-btn-primary text-xs">
+                          💾 ${editingMethod ? 'Guardar Cambios de Pasarela' : 'Crear Pasarela'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <!-- Bloque 2: Bandeja de Pagos Reportados -->
+                  <div class="agro-card p-5 sm:p-6 space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <h3 class="text-lg font-bold text-[#1B4332]">📥 Bandeja de Pagos Reportados</h3>
+                        <p class="text-xs text-[#5C645E]">
+                          Valida comprobantes y aprueba para activar automáticamente el plan, vencimiento y meses promocionales.
+                        </p>
+                      </div>
+                      <select id="filter-admin-payment-status" class="agro-input text-xs font-semibold w-full sm:w-auto">
+                        <option value="ALL" ${adminPaymentStatusFilter === 'ALL' ? 'selected' : ''}>Todos (${adminPayments.length})</option>
+                        <option value="PENDING" ${adminPaymentStatusFilter === 'PENDING' ? 'selected' : ''}>⏳ Pendientes (${adminPayments.filter((p) => p.status === 'PENDING').length})</option>
+                        <option value="APPROVED" ${adminPaymentStatusFilter === 'APPROVED' ? 'selected' : ''}>✔ Aprobados (${adminPayments.filter((p) => p.status === 'APPROVED').length})</option>
+                        <option value="REJECTED" ${adminPaymentStatusFilter === 'REJECTED' ? 'selected' : ''}>✖ Rechazados (${adminPayments.filter((p) => p.status === 'REJECTED').length})</option>
+                      </select>
+                    </div>
+
+                    ${
+                      filteredPayments.length === 0
+                        ? `<p class="text-xs text-[#5C645E] py-6 text-center rounded-2xl bg-[#FCFBF8] border border-dashed border-[#D5CEC0]">
+                            No hay pagos reportados en este estado todavía.
+                          </p>`
+                        : `<div class="space-y-3">
+                            ${filteredPayments
+                              .map(
+                                (p) => `
+                                  <div class="p-4 rounded-2xl bg-white border border-[#E2DDD2] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                                    <div class="flex items-start gap-3 min-w-0 flex-1">
+                                      ${
+                                        p.receipt_url
+                                          ? `<a href="${escapeHtml(p.receipt_url)}" target="_blank" rel="noopener noreferrer" title="Ver comprobante completo" class="shrink-0 block w-16 h-16 rounded-xl overflow-hidden border border-stone-300 bg-stone-100">
+                                              <img src="${escapeHtml(p.receipt_url)}" alt="Comprobante" class="w-full h-full object-cover" />
+                                            </a>`
+                                          : `<div class="shrink-0 w-16 h-16 rounded-xl bg-stone-100 border border-stone-200 flex items-center justify-center text-xs text-stone-500">Sin img</div>`
+                                      }
+                                      <div class="min-w-0 space-y-1">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                          ${statusPill(p.status)}
+                                          <span class="font-mono text-xs font-bold text-[#143022]">${escapeHtml(p.plan_tier)} · ${escapeHtml(p.billing_cycle)}</span>
+                                          <span class="font-mono text-xs font-extrabold text-emerald-800">$${Number(p.final_amount_usd).toFixed(2)} USD</span>
+                                          ${
+                                            Number(p.discount_applied_usd) > 0
+                                              ? `<span class="text-[10px] font-mono text-[#7F4F24]">(Desc. -$${Number(p.discount_applied_usd).toFixed(2)})</span>`
+                                              : ''
+                                          }
+                                        </div>
+                                        <p class="text-xs font-semibold text-[#1F2421] truncate">
+                                          ${escapeHtml(p.user_name || p.user_email)} ${p.user_finca ? `· ${escapeHtml(p.user_finca)}` : ''} (<span class="font-mono">${escapeHtml(p.user_email)}</span>)
+                                        </p>
+                                        <p class="text-[11px] font-mono text-[#5C645E]">
+                                          Ref/TXID: <strong class="text-[#143022]">${escapeHtml(p.reference_code)}</strong> · ${escapeHtml(p.payment_method_label || p.payment_method_id)} · ${escapeHtml(p.created_at.slice(0, 16).replace('T', ' '))}
+                                        </p>
+                                        ${
+                                          p.admin_notes
+                                            ? `<p class="text-[11px] text-[#9C4F32] font-medium">Nota admin: ${escapeHtml(p.admin_notes)}</p>`
+                                            : ''
+                                        }
+                                      </div>
+                                    </div>
+
+                                    ${
+                                      p.status === 'PENDING'
+                                        ? `
+                                      <div class="flex flex-wrap gap-2 shrink-0">
+                                        <button
+                                          type="button"
+                                          data-approve-payment="${escapeHtml(p.id)}"
+                                          class="agro-btn-primary text-xs py-2 px-3.5"
+                                        >
+                                          ✔ Aprobar Pago
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-reject-payment="${escapeHtml(p.id)}"
+                                          class="px-3.5 py-2 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-bold cursor-pointer"
+                                        >
+                                          ✖ Rechazar
+                                        </button>
+                                      </div>
+                                    `
+                                        : ''
+                                    }
+                                  </div>
+                                `,
+                              )
+                              .join('')}
+                          </div>`
+                    }
+                  </div>
+                </section>
+              `;
+            })()
+          : ''
+      }
+      ${
         activeAdminTab === 'accesos'
           ? (() => {
               const filteredLogs = accessLogsCache.filter((log) => {
@@ -767,6 +1129,175 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
 
   container.querySelector('#btn-apply-access-filters')?.addEventListener('click', applyAccessFilters);
   container.querySelector('#filter-access-event')?.addEventListener('change', applyAccessFilters);
+
+  // Métodos de Pago y Suscripciones (SUPER_ADMIN)
+  container.querySelector('#btn-refresh-admin-payments')?.addEventListener('click', async () => {
+    await fetchAdminPaymentsOverview();
+    void renderAdminView(container);
+  });
+
+  container.querySelector('#filter-admin-payment-status')?.addEventListener('change', (e) => {
+    adminPaymentStatusFilter = (e.currentTarget as HTMLSelectElement).value as typeof adminPaymentStatusFilter;
+    void renderAdminView(container);
+  });
+
+  container.querySelector('#select-pm-type')?.addEventListener('change', (e) => {
+    methodFormType = (e.currentTarget as HTMLSelectElement).value as 'BANK_TRANSFER' | 'BINANCE_USDT';
+    editingMethodId = null;
+    void renderAdminView(container);
+  });
+
+  container.querySelector('#btn-cancel-edit-pm')?.addEventListener('click', () => {
+    editingMethodId = null;
+    void renderAdminView(container);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-edit-pm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editPm ?? null;
+      const found = adminPaymentMethods.find((m) => m.id === id);
+      if (!found) return;
+      editingMethodId = found.id;
+      methodFormType = found.type;
+      void renderAdminView(container);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-toggle-pm]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.togglePm;
+      const nextActive = btn.dataset.pmNext === '1' ? 1 : 0;
+      if (!id) return;
+      try {
+        const res = await fetch('/api/pagos', {
+          method: 'POST',
+          headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ action: 'toggle_method', id, is_active: nextActive }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error cambiando estado.');
+        pushToast(nextActive === 1 ? 'Pasarela activada.' : 'Pasarela desactivada.', 'success');
+        await fetchAdminPaymentsOverview();
+        void renderAdminView(container);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-delete-pm]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.deletePm;
+      if (!id || !window.confirm('¿Eliminar esta pasarela de pago?')) return;
+      try {
+        const res = await fetch('/api/pagos', {
+          method: 'POST',
+          headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ action: 'delete_method', id }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error eliminando pasarela.');
+        if (editingMethodId === id) editingMethodId = null;
+        pushToast('Pasarela eliminada.', 'info');
+        await fetchAdminPaymentsOverview();
+        void renderAdminView(container);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
+
+  container.querySelector<HTMLFormElement>('#form-admin-payment-method')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget as HTMLFormElement);
+    try {
+      const res = await fetch('/api/pagos', {
+        method: 'POST',
+        headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'save_method',
+          id: String(fd.get('id') || '').trim() || undefined,
+          type: String(fd.get('type') || 'BANK_TRANSFER'),
+          label: String(fd.get('label') || '').trim(),
+          bank_name: String(fd.get('bank_name') || '').trim() || undefined,
+          account_holder: String(fd.get('account_holder') || '').trim() || undefined,
+          id_document: String(fd.get('id_document') || '').trim() || undefined,
+          account_number_or_phone: String(fd.get('account_number_or_phone') || '').trim() || undefined,
+          binance_id_or_email: String(fd.get('binance_id_or_email') || '').trim() || undefined,
+          wallet_address: String(fd.get('wallet_address') || '').trim() || undefined,
+          network: String(fd.get('network') || '').trim() || undefined,
+          instructions: String(fd.get('instructions') || '').trim() || undefined,
+          is_active: 1,
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) throw new Error(payload.error || 'No se pudo guardar la pasarela.');
+      editingMethodId = null;
+      pushToast('Pasarela guardada en Turso.', 'success');
+      await fetchAdminPaymentsOverview();
+      void renderAdminView(container);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-approve-payment]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const paymentId = btn.dataset.approvePayment;
+      if (!paymentId) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/pagos', {
+          method: 'POST',
+          headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'review_payment',
+            payment_id: paymentId,
+            decision: 'APPROVED',
+            admin_notes: 'Comprobante verificado y suscripción activada.',
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error aprobando pago.');
+        pushToast('✔ Pago aprobado y suscripción activada automáticamente.', 'success');
+        await fetchAdminPaymentsOverview();
+        void renderAdminView(container);
+      } catch (err) {
+        btn.disabled = false;
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-reject-payment]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const paymentId = btn.dataset.rejectPayment;
+      if (!paymentId) return;
+      const reason = window.prompt('Motivo del rechazo del comprobante (visible para auditoría):', 'Referencia no localizada');
+      if (reason === null) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/pagos', {
+          method: 'POST',
+          headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'review_payment',
+            payment_id: paymentId,
+            decision: 'REJECTED',
+            admin_notes: reason.trim() || 'Rechazado por validación bancaria.',
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error rechazando pago.');
+        pushToast('Pago marcado como rechazado.', 'warning');
+        await fetchAdminPaymentsOverview();
+        void renderAdminView(container);
+      } catch (err) {
+        btn.disabled = false;
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
 
   // Interruptor monetizacion_activa
   container.querySelector('#btn-toggle-monetizacion')?.addEventListener('click', async () => {

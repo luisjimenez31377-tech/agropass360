@@ -33,6 +33,7 @@ export type AppTab =
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 export type EntityType = 'FINCA' | 'AGROINDUSTRIA' | 'COMPRADOR';
 export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B' | 'GRATIS_COMPRADOR';
+export type BillingCycle = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
 
 export interface ActiveSession {
   email: string;
@@ -51,6 +52,9 @@ export interface ActiveSession {
   ubicacionPublica?: boolean;
   entityType?: EntityType;
   planTier?: PlanTier;
+  subscriptionCycle?: BillingCycle | null;
+  subscriptionExpiresAt?: string | null;
+  promoMonthsUsed?: number;
   codigoSanitario?: string;
   rif?: string;
   sectorIndustrial?: string;
@@ -182,6 +186,9 @@ export async function hydrateSessionProfileFromTurso(
         codigo_sanitario?: string | null;
         rif?: string | null;
         sector_industrial?: string | null;
+        subscription_cycle?: BillingCycle | null;
+        subscription_expires_at?: string | null;
+        promo_months_used?: number | null;
       } | null;
     };
 
@@ -223,6 +230,12 @@ export async function hydrateSessionProfileFromTurso(
           : active.ubicacionPublica,
       entityType: e.entity_type ?? active.entityType,
       planTier: e.plan_tier ?? active.planTier,
+      subscriptionCycle: e.subscription_cycle ?? active.subscriptionCycle ?? null,
+      subscriptionExpiresAt: e.subscription_expires_at ?? active.subscriptionExpiresAt ?? null,
+      promoMonthsUsed:
+        typeof e.promo_months_used === 'number'
+          ? e.promo_months_used
+          : (active.promoMonthsUsed ?? 0),
       codigoSanitario: e.codigo_sanitario ?? active.codigoSanitario,
       rif: e.rif ?? active.rif,
       sectorIndustrial: e.sector_industrial ?? active.sectorIndustrial,

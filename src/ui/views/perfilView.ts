@@ -22,6 +22,7 @@ import {
   mountInteractiveMapPicker,
   reverseGeocodeSector,
 } from '../mapPicker';
+import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
 import {
   enviarPorNfc,
   isWebNfcAvailable,
@@ -36,9 +37,11 @@ import {
   getPlanLabel,
   renderConditionalPlansHtml,
   SECTOR_INDUSTRIAL_OPTIONS,
+  type PendingPaymentBannerInfo,
 } from '../plansSection';
 import {
   appState,
+  buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
   hydrateSessionProfileFromTurso,
@@ -47,6 +50,7 @@ import {
   pushToast,
   shortHash,
   updateActiveSession,
+  type BillingCycle,
   type EntityType,
   type PlanTier,
 } from '../state';
@@ -56,6 +60,9 @@ const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
 let lastProfileFeedback = '';
 let lastFpTestResult: { ok: boolean; text: string } | null = null;
 let lastFaceTestResult: { ok: boolean; text: string } | null = null;
+let selectedPerfilBillingCycle: BillingCycle = 'MONTHLY';
+let cachedPendingPayment: PendingPaymentBannerInfo | null = null;
+let cachedPromoMonthsUsed = 0;
 
 function syncLocalAccountName(email: string, nombre: string): void {
   try {
@@ -278,6 +285,32 @@ export async function renderPerfilView(
   const faceRecord = enrolled.find((r) => r.modality === 'FACE_ID') ?? null;
   const hasAnyBiometrics = Boolean(fpRecord || faceRecord);
   const onlineNow = isEffectivelyOnline();
+
+  // Consultar estado de pagos reportados y meses promo usados en Turso
+  cachedPromoMonthsUsed = session.promoMonthsUsed ?? cachedPromoMonthsUsed;
+  if (!options?.skipHydrate && onlineNow) {
+    try {
+      const payRes = await fetch('/api/pagos?action=my_payments', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: buildAuthHeaders(session, { Accept: 'application/json' }),
+      });
+      const payData = (await payRes.json()) as {
+        ok?: boolean;
+        promo_months_used?: number;
+        payments?: PendingPaymentBannerInfo[];
+      };
+      if (payRes.ok && payData.ok) {
+        if (typeof payData.promo_months_used === 'number') {
+          cachedPromoMonthsUsed = payData.promo_months_used;
+        }
+        cachedPendingPayment =
+          (payData.payments ?? []).find((p) => p.status === 'PENDING') ?? null;
+      }
+    } catch {
+      // ignore offline/dev error
+    }
+  }
   const telefonoActual = session.telefono ?? savedPhone ?? '';
   const fincaActual = session.finca ?? unidad?.nombre ?? '';
   const ubicacionActual = session.ubicacion ?? unidad?.municipio ?? '';
@@ -540,6 +573,10 @@ export async function renderPerfilView(
           entityType: entityTypeActual,
           selectedPlan: planTierActual,
           mode: 'perfil',
+          billingCycle: selectedPerfilBillingCycle,
+          promoMonthsUsed: cachedPromoMonthsUsed,
+          pendingPayment: cachedPendingPayment,
+          subscriptionExpiresAt: session.subscriptionExpiresAt ?? null,
         })}
       </section>
 
@@ -1187,7 +1224,33 @@ export async function renderPerfilView(
     }
   });
 
-  // Selección / Activación Controlada MVP de Plan Condicional (Turso -> POST /api/empresa)
+  // Selector de Ciclo de Facturación (Mensual / Trimestral / Anual)
+  container.querySelectorAll<HTMLButtonElement>('[data-billing-cycle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextCycle = btn.dataset.billingCycle as BillingCycle;
+      if (nextCycle !== 'MONTHLY' && nextCycle !== 'QUARTERLY' && nextCycle !== 'ANNUAL') return;
+      selectedPerfilBillingCycle = nextCycle;
+      void renderPerfilView(container, { skipHydrate: true });
+    });
+  });
+
+  // Botón "Suscribirme" en Planes Pagos (FINCA_PRO / AGROINDUSTRIA_B2B) -> Abre Checkout Bancario / Binance
+  container.querySelectorAll<HTMLButtonElement>('[data-subscribe-plan]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetPlan = btn.dataset.subscribePlan;
+      if (targetPlan !== 'FINCA_PRO' && targetPlan !== 'AGROINDUSTRIA_B2B') return;
+      void openPaymentCheckoutModal({
+        planTier: targetPlan,
+        billingCycle: selectedPerfilBillingCycle,
+        promoMonthsUsed: cachedPromoMonthsUsed,
+        onSubmitted: () => {
+          void renderPerfilView(container, { skipHydrate: false });
+        },
+      });
+    });
+  });
+
+  // Selección gratuita de Plan Semilla ($0) sin pasarela
   container.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const nextPlan = btn.dataset.selectPlan as PlanTier;
