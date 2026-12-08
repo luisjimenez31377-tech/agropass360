@@ -10,6 +10,11 @@ import {
   signHybridPqc,
   verifyHybridPqc,
 } from './lib/pqc.js';
+import {
+  enforceRateLimit,
+  sanitizeEmail,
+  sanitizeText,
+} from './lib/security.js';
 
 // ============================================================================
 // Endpoint Protegido SUPER_ADMIN: /api/admin-pqc
@@ -134,13 +139,26 @@ export default async function handler(
       }
     }
 
-    const actorEmail = (
+    const actorEmail = sanitizeEmail(
       body.actor_email ||
-      queryEmail ||
-      (typeof headerEmail === 'string' ? headerEmail : '')
-    )
-      .trim()
-      .toLowerCase();
+        queryEmail ||
+        (typeof headerEmail === 'string' ? headerEmail : ''),
+    );
+    if (body.record_id) {
+      body.record_id = sanitizeText(body.record_id, 128);
+    }
+
+    const rateAllowed = await enforceRateLimit({
+      req,
+      res,
+      tier: req.method === 'GET' ? 'READ' : 'WRITE',
+      endpoint: '/api/admin-pqc',
+      client,
+      actorHint: actorEmail,
+    });
+    if (!rateAllowed) {
+      return;
+    }
 
     const authorized = await isSuperAdminInTurso(client, actorEmail);
     if (!authorized) {

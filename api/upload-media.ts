@@ -1,5 +1,13 @@
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createClient } from '@libsql/client';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  detectImageMagicMime,
+  enforceRateLimit,
+  extensionForMime,
+  MAX_IMAGE_UPLOAD_BYTES,
+  sanitizeText,
+} from './lib/security.js';
 
 // ============================================================================
 // Tipos Serverless Compatibles con Vercel Node.js Runtime
@@ -7,6 +15,8 @@ import { createClient } from '@libsql/client';
 
 interface VercelRequestLike {
   method?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
   on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
@@ -30,7 +40,6 @@ interface UploadMediaRequestBody {
   data_base64?: string;
 }
 
-const MAX_WEBP_BYTES = 512 * 1024; // 512 KB (las fotos comprimidas WebP son ~60-80 KB)
 const SHA256_REGEX = /^[a-f0-9]{64}$/i;
 const VALID_ENTIDADES = new Set<EntidadMultimedia>(['LOTE', 'ANIMAL', 'EVENTO', 'EMPRESA']);
 
@@ -76,6 +85,7 @@ async function persistEvidenceInTurso(params: {
   unidadId: string;
   entidadTipo: EntidadMultimedia;
   entidadId: string;
+  formato: string;
   pesoBytes: number;
   fotoSha256: string;
   urlR2: string;
@@ -96,15 +106,17 @@ async function persistEvidenceInTurso(params: {
       sql: `INSERT INTO evidencias_multimedia (
         id, unidad_id, entidad_tipo, entidad_id, formato,
         peso_bytes, foto_sha256, url_r2, estado_subida, created_at
-      ) VALUES (?, ?, ?, ?, 'image/webp', ?, ?, ?, 'SYNCED_R2', ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED_R2', ?)
       ON CONFLICT(id) DO UPDATE SET
         url_r2 = excluded.url_r2,
+        formato = excluded.formato,
         estado_subida = 'SYNCED_R2'`,
       args: [
         params.id,
         params.unidadId,
         params.entidadTipo,
         params.entidadId,
+        params.formato,
         params.pesoBytes,
         params.fotoSha256,
         params.urlR2,
@@ -141,6 +153,25 @@ export default async function handler(
     return;
   }
 
+  // Rate limiting de escritura (máx. 20 subidas/min por IP)
+  const tursoUrlForLog = (process.env.TURSO_DATABASE_URL ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  const tursoTokenForLog = (process.env.TURSO_AUTH_TOKEN ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  const auditClient = tursoUrlForLog
+    ? createClient({ url: tursoUrlForLog, authToken: tursoTokenForLog || undefined })
+    : null;
+
+  const rateAllowed = await enforceRateLimit({
+    req,
+    res,
+    tier: 'WRITE',
+    endpoint: '/api/upload-media',
+    client: auditClient,
+  });
+  auditClient?.close();
+  if (!rateAllowed) {
+    return;
+  }
+
   let body: UploadMediaRequestBody;
   try {
     body = await parseJsonBody(req);
@@ -149,16 +180,16 @@ export default async function handler(
     return;
   }
 
-  const evidenciaId = body.evidencia_id?.trim() || '';
-  const unidadId = body.unidad_id?.trim() || 'local';
+  const evidenciaId = sanitizeText(body.evidencia_id, 128);
+  const unidadId = sanitizeText(body.unidad_id, 128) || 'local';
   const entidadTipo = body.entidad_tipo;
-  const entidadId = body.entidad_id?.trim() || '';
-  const expectedSha256 = body.foto_sha256?.trim().toLowerCase() || '';
-  const contentType = body.content_type?.trim() || 'image/webp';
+  const entidadId = sanitizeText(body.entidad_id, 128);
+  const expectedSha256 = sanitizeText(body.foto_sha256, 64).toLowerCase();
+  const contentType = sanitizeText(body.content_type, 64).toLowerCase() || 'image/webp';
   const rawBase64 = body.data_base64?.trim() || '';
 
   if (!entidadTipo || !VALID_ENTIDADES.has(entidadTipo)) {
-    res.status(400).json({ ok: false, error: 'Campo `entidad_tipo` inválido (LOTE | ANIMAL | EVENTO).' });
+    res.status(400).json({ ok: false, error: 'Campo `entidad_tipo` inválido (LOTE | ANIMAL | EVENTO | EMPRESA).' });
     return;
   }
   if (!entidadId || !SHA256_REGEX.test(expectedSha256) || !rawBase64) {
@@ -168,18 +199,33 @@ export default async function handler(
     });
     return;
   }
-  if (contentType !== 'image/webp') {
-    res.status(400).json({ ok: false, error: 'Solo se permiten imágenes comprimidas `image/webp`.' });
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(contentType)) {
+    res.status(415).json({
+      ok: false,
+      code: 'UNSUPPORTED_MEDIA_TYPE',
+      error: 'Tipo de archivo no permitido (415). Solo se aceptan `image/webp`, `image/jpeg` e `image/png`.',
+    });
     return;
   }
 
   const base64Clean = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
   const binaryBuffer = Buffer.from(base64Clean, 'base64');
 
-  if (binaryBuffer.byteLength === 0 || binaryBuffer.byteLength > MAX_WEBP_BYTES) {
+  if (binaryBuffer.byteLength === 0 || binaryBuffer.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
     res.status(413).json({
       ok: false,
-      error: `Tamaño de imagen inválido (${binaryBuffer.byteLength} bytes; máx ${MAX_WEBP_BYTES}).`,
+      error: `Tamaño de imagen inválido (${binaryBuffer.byteLength} bytes; máximo permitido 2 MB).`,
+    });
+    return;
+  }
+
+  // Validación estricta de magic bytes para impedir archivos disfrazados
+  const detectedMime = detectImageMagicMime(binaryBuffer);
+  if (!detectedMime || !ALLOWED_IMAGE_MIME_TYPES.has(detectedMime)) {
+    res.status(415).json({
+      ok: false,
+      code: 'UNSUPPORTED_MEDIA_TYPE',
+      error: 'Firma binaria del archivo inválida (415). El contenido no corresponde a una imagen WebP, JPEG o PNG válida.',
     });
     return;
   }
@@ -204,7 +250,8 @@ export default async function handler(
 
   const safeEntidadId = sanitizePathSegment(entidadId);
   const safeEvidenciaId = sanitizePathSegment(evidenciaId || expectedSha256.slice(0, 16));
-  const objectKey = `evidencias/${entidadTipo.toLowerCase()}/${safeEntidadId}/${expectedSha256}.webp`;
+  const ext = extensionForMime(detectedMime);
+  const objectKey = `evidencias/${entidadTipo.toLowerCase()}/${safeEntidadId}/${expectedSha256}.${ext}`;
 
   // Modo simulación local si las credenciales R2 no están definidas en el entorno
   if (!accountId || !accessKeyId || !secretAccessKey || !publicBaseUrl) {
@@ -240,7 +287,7 @@ export default async function handler(
         Bucket: bucketName,
         Key: objectKey,
         Body: binaryBuffer,
-        ContentType: 'image/webp',
+        ContentType: detectedMime,
         CacheControl: 'public, max-age=31536000, immutable',
         Metadata: {
           foto_sha256: expectedSha256,
@@ -258,6 +305,7 @@ export default async function handler(
           unidadId,
           entidadTipo,
           entidadId,
+          formato: detectedMime,
           pesoBytes: binaryBuffer.byteLength,
           fotoSha256: expectedSha256,
           urlR2: urlNube,

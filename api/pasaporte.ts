@@ -9,6 +9,14 @@ import {
   signHybridPqc,
   verifyHybridPqc,
 } from './lib/pqc.js';
+import {
+  enforceRateLimit,
+  getHeaderValue,
+  sanitizeEmail,
+  sanitizeOptionalText,
+  sanitizeText,
+  verifyStrictResourceOwnership,
+} from './lib/security.js';
 
 // ============================================================================
 // Endpoint Vercel:
@@ -22,6 +30,7 @@ interface VercelRequestLike {
   method?: string;
   url?: string;
   query?: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
   on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
@@ -307,6 +316,7 @@ interface PasaportePutBody {
   tipo?: 'ANIMAL' | 'LOTE';
   id?: string;
   actor_email?: string;
+  actor_user_id?: string;
   actor_rol?: string;
   updates?: {
     nombre?: string | null;
@@ -337,6 +347,7 @@ interface PasaporteDeleteBody {
   tipo?: 'ANIMAL' | 'LOTE';
   id?: string;
   actor_email?: string;
+  actor_user_id?: string;
   actor_rol?: string;
 }
 
@@ -344,41 +355,6 @@ async function computeSha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function verifyOwnershipOrAdmin(
-  client: Client,
-  actorEmailRaw: string | undefined,
-  actorRolRaw: string | undefined,
-  entityUnidadId: string | null,
-): Promise<boolean> {
-  const email = (actorEmailRaw ?? '').trim().toLowerCase();
-  const rol = (actorRolRaw ?? '').trim().toUpperCase();
-  const envAdmin = (process.env.SUPER_ADMIN_EMAIL ?? '').trim().replace(/^["']|["']$/g, '').toLowerCase();
-
-  if (rol === 'SUPER_ADMIN' || email === 'luisjimenez31377@gmail.com' || (envAdmin && email === envAdmin)) {
-    return true;
-  }
-  if (!email) {
-    return false;
-  }
-
-  try {
-    const res = await client.execute({
-      sql: `SELECT rol, unidad_id FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
-      args: [email],
-    });
-    if (res.rows.length === 0) {
-      return false;
-    }
-    const dbRol = String(res.rows[0].rol ?? '').toUpperCase();
-    const dbUnidadId = res.rows[0].unidad_id ? String(res.rows[0].unidad_id) : null;
-    if (dbRol === 'SUPER_ADMIN') return true;
-    if (!entityUnidadId || !dbUnidadId) return true;
-    return dbUnidadId === entityUnidadId;
-  } catch {
-    return false;
-  }
 }
 
 async function readJsonBody<T = PasaportePostBody>(req: VercelRequestLike): Promise<T> {
@@ -498,6 +474,19 @@ export default async function handler(
   try {
     await ensurePasaporteSchema(client);
 
+    // Rate limiting por IP/sesión (60/min lectura pública, 20/min escritura)
+    const rateAllowed = await enforceRateLimit({
+      req,
+      res,
+      tier: req.method === 'GET' ? 'READ' : 'WRITE',
+      endpoint: '/api/pasaporte',
+      client,
+      actorHint: getHeaderValue(req, 'x-actor-email'),
+    });
+    if (!rateAllowed) {
+      return;
+    }
+
     // ========================================================================
     // POST /api/pasaporte — Persistencia obligatoria en Turso antes del QR
     // ========================================================================
@@ -514,11 +503,12 @@ export default async function handler(
       const expiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
       // 1. Resolver / garantizar fila padre en `usuarios`
-      const reqEmail = (body.usuario?.email ?? '').trim().toLowerCase();
-      const reqUserId = (body.usuario?.id ?? body.evento?.credential_id ?? '').trim();
+      const reqEmail = sanitizeEmail(body.usuario?.email);
+      const reqUserId = sanitizeText(body.usuario?.id ?? body.evento?.credential_id, 128);
       const reqUserName =
-        (body.usuario?.nombre ?? body.unidad?.propietario_nombre ?? 'Productor AgroPass 360').trim();
-      const reqUserRol = (body.usuario?.rol ?? 'PRODUCTOR').trim().toUpperCase();
+        sanitizeText(body.usuario?.nombre ?? body.unidad?.propietario_nombre, 160) ||
+        'Productor AgroPass 360';
+      const reqUserRol = sanitizeText(body.usuario?.rol ?? 'PRODUCTOR', 32).toUpperCase();
       const dbRol =
         reqUserRol === 'SUPER_ADMIN' || reqUserRol === 'INSPECTOR' || reqUserRol === 'VETERINARIO'
           ? reqUserRol
@@ -648,19 +638,29 @@ export default async function handler(
       if (body.tipo === 'ANIMAL' && body.animal) {
         const tSignStart = performance.now();
         const a = body.animal;
+        const cleanId = sanitizeText(a.id, 128);
+        const cleanEspecie = sanitizeText(a.especie, 40) || 'BOVINO';
+        const cleanModalidad = sanitizeText(a.modalidad_registro || 'INDIVIDUAL', 40) || 'INDIVIDUAL';
+        const cleanIdentificador = sanitizeText(a.identificador_visual, 80);
+        const cleanNombre = sanitizeOptionalText(a.nombre, 160);
+        const cleanRaza = sanitizeText(a.raza, 120);
+        const cleanSexo = sanitizeOptionalText(a.sexo, 20);
+        const cleanFechaNac = sanitizeOptionalText(a.fecha_nacimiento, 32);
+        const cleanProposito = sanitizeText(a.proposito, 60) || 'CRIA';
+        const cleanEstado = sanitizeText(a.estado_sanitario || 'APTO', 40) || 'APTO';
         const publicoVitrina = a.publico_vitrina === 0 ? 0 : 1;
-        const tokenPublico = (a.token_publico || a.id).trim();
+        const tokenPublico = sanitizeText(a.token_publico || cleanId, 128);
         const nonceUnico = generateUniqueNonce();
         const canonical = buildCanonicalAnimalPayload({
-          id: a.id,
+          id: cleanId,
           unidad_id: resolvedUnidadId,
-          especie: a.especie,
-          identificador_visual: a.identificador_visual,
-          nombre: a.nombre ?? null,
-          raza: a.raza,
-          proposito: a.proposito,
+          especie: cleanEspecie,
+          identificador_visual: cleanIdentificador,
+          nombre: cleanNombre,
+          raza: cleanRaza,
+          proposito: cleanProposito,
           peso_actual_kg: a.peso_actual_kg ?? null,
-          estado_sanitario: a.estado_sanitario || 'APTO',
+          estado_sanitario: cleanEstado,
           nonce_unico: nonceUnico,
         });
         const pqc = signHybridPqc(canonical);
@@ -698,22 +698,22 @@ export default async function handler(
             nonce_unico = excluded.nonce_unico,
             updated_at = excluded.updated_at`,
           args: [
-            a.id,
+            cleanId,
             resolvedUnidadId,
-            a.especie,
-            a.modalidad_registro || 'INDIVIDUAL',
-            a.identificador_visual,
-            a.nfc_uid ?? null,
-            a.nombre ?? null,
-            a.raza,
-            a.sexo ?? null,
-            a.fecha_nacimiento ?? null,
-            a.proposito,
+            cleanEspecie,
+            cleanModalidad,
+            cleanIdentificador,
+            sanitizeOptionalText(a.nfc_uid, 64),
+            cleanNombre,
+            cleanRaza,
+            cleanSexo,
+            cleanFechaNac,
+            cleanProposito,
             a.peso_actual_kg ?? null,
-            a.metadatos_especie ?? null,
-            a.estado_sanitario || 'APTO',
-            a.fecha_fin_retiro ?? null,
-            a.ultimo_hash,
+            sanitizeOptionalText(a.metadatos_especie, 1000),
+            cleanEstado,
+            sanitizeOptionalText(a.fecha_fin_retiro, 32),
+            sanitizeText(a.ultimo_hash, 128),
             a.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
@@ -736,21 +736,21 @@ export default async function handler(
               dosis, dias_retiro, firma_hardware, fecha_evento, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
-              ev.event_id,
+              sanitizeText(ev.event_id, 128),
               resolvedUnidadId,
               resolvedCredentialId,
               ev.entidad_tipo,
-              a.id,
+              cleanId,
               ev.seq,
-              ev.prev_hash,
-              ev.event_hash,
-              ev.categoria_evento,
-              ev.descripcion,
-              ev.producto_aplicado ?? null,
-              ev.dosis ?? null,
+              sanitizeText(ev.prev_hash, 128),
+              sanitizeText(ev.event_hash, 128),
+              sanitizeText(ev.categoria_evento, 40),
+              sanitizeText(ev.descripcion, 400),
+              sanitizeOptionalText(ev.producto_aplicado, 160),
+              sanitizeOptionalText(ev.dosis, 100),
               ev.dias_retiro ?? 0,
-              ev.firma_hardware,
-              ev.fecha_evento,
+              sanitizeText(ev.firma_hardware, 256),
+              sanitizeText(ev.fecha_evento, 40),
               ev.created_at || nowIso,
             ],
           });
@@ -764,13 +764,13 @@ export default async function handler(
           latency_ms: performance.now() - tSignStart,
           event_type: 'PQC_PASSPORT_ISSUED_ANIMAL',
           severity: 'SUCCESS',
-          detail: `Animal ${a.nombre || a.identificador_visual} firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
+          detail: `Animal ${cleanNombre || cleanIdentificador} firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
         });
 
         res.status(200).json({
           ok: true,
           persistedInTurso: true,
-          id: a.id,
+          id: cleanId,
           unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
@@ -783,18 +783,25 @@ export default async function handler(
       if (body.tipo === 'LOTE' && body.lote) {
         const tSignStart = performance.now();
         const l = body.lote;
+        const cleanLoteId = sanitizeText(l.id, 128);
+        const cleanCodigo = sanitizeText(l.codigo_lote, 80);
+        const cleanRubro = sanitizeText(l.rubro, 160);
+        const cleanVariedad = sanitizeOptionalText(l.variedad, 140);
+        const cleanFechaSiembra = sanitizeText(l.fecha_siembra, 32);
+        const cleanFechaCosecha = sanitizeOptionalText(l.fecha_cosecha_estimada, 32);
+        const cleanEstadoLote = sanitizeText(l.estado_lote || 'ACTIVO', 40) || 'ACTIVO';
         const publicoVitrina = l.publico_vitrina === 0 ? 0 : 1;
-        const tokenPublico = (l.token_publico || l.id).trim();
+        const tokenPublico = sanitizeText(l.token_publico || cleanLoteId, 128);
         const nonceUnico = generateUniqueNonce();
         const canonical = buildCanonicalLotePayload({
-          id: l.id,
+          id: cleanLoteId,
           unidad_id: resolvedUnidadId,
-          codigo_lote: l.codigo_lote,
-          rubro: l.rubro,
-          variedad: l.variedad ?? null,
+          codigo_lote: cleanCodigo,
+          rubro: cleanRubro,
+          variedad: cleanVariedad,
           superficie_ha: l.superficie_ha,
-          fecha_siembra: l.fecha_siembra,
-          estado_lote: l.estado_lote || 'ACTIVO',
+          fecha_siembra: cleanFechaSiembra,
+          estado_lote: cleanEstadoLote,
           nonce_unico: nonceUnico,
         });
         const pqc = signHybridPqc(canonical);
@@ -826,17 +833,17 @@ export default async function handler(
             nonce_unico = excluded.nonce_unico,
             updated_at = excluded.updated_at`,
           args: [
-            l.id,
+            cleanLoteId,
             resolvedUnidadId,
-            l.codigo_lote,
-            l.nfc_uid ?? null,
-            l.rubro,
-            l.variedad ?? null,
+            cleanCodigo,
+            sanitizeOptionalText(l.nfc_uid, 64),
+            cleanRubro,
+            cleanVariedad,
             l.superficie_ha,
-            l.fecha_siembra,
-            l.fecha_cosecha_estimada ?? null,
-            l.estado_lote || 'ACTIVO',
-            l.ultimo_hash,
+            cleanFechaSiembra,
+            cleanFechaCosecha,
+            cleanEstadoLote,
+            sanitizeText(l.ultimo_hash, 128),
             l.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
@@ -859,21 +866,21 @@ export default async function handler(
               dosis, dias_retiro, firma_hardware, fecha_evento, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
-              ev.event_id,
+              sanitizeText(ev.event_id, 128),
               resolvedUnidadId,
               resolvedCredentialId,
               ev.entidad_tipo,
-              l.id,
+              cleanLoteId,
               ev.seq,
-              ev.prev_hash,
-              ev.event_hash,
-              ev.categoria_evento,
-              ev.descripcion,
-              ev.producto_aplicado ?? null,
-              ev.dosis ?? null,
+              sanitizeText(ev.prev_hash, 128),
+              sanitizeText(ev.event_hash, 128),
+              sanitizeText(ev.categoria_evento, 40),
+              sanitizeText(ev.descripcion, 400),
+              sanitizeOptionalText(ev.producto_aplicado, 160),
+              sanitizeOptionalText(ev.dosis, 100),
               ev.dias_retiro ?? 0,
-              ev.firma_hardware,
-              ev.fecha_evento,
+              sanitizeText(ev.firma_hardware, 256),
+              sanitizeText(ev.fecha_evento, 40),
               ev.created_at || nowIso,
             ],
           });
@@ -887,13 +894,13 @@ export default async function handler(
           latency_ms: performance.now() - tSignStart,
           event_type: 'PQC_PASSPORT_ISSUED_LOTE',
           severity: 'SUCCESS',
-          detail: `Lote ${l.rubro} (${l.codigo_lote}) firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
+          detail: `Lote ${cleanRubro} (${cleanCodigo}) firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
         });
 
         res.status(200).json({
           ok: true,
           persistedInTurso: true,
-          id: l.id,
+          id: cleanLoteId,
           unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
@@ -912,21 +919,21 @@ export default async function handler(
             dosis, dias_retiro, firma_hardware, fecha_evento, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
-            ev.event_id,
+            sanitizeText(ev.event_id, 128),
             resolvedUnidadId,
             resolvedCredentialId,
             ev.entidad_tipo,
-            ev.entidad_id,
+            sanitizeText(ev.entidad_id, 128),
             ev.seq,
-            ev.prev_hash,
-            ev.event_hash,
-            ev.categoria_evento,
-            ev.descripcion,
-            ev.producto_aplicado ?? null,
-            ev.dosis ?? null,
+            sanitizeText(ev.prev_hash, 128),
+            sanitizeText(ev.event_hash, 128),
+            sanitizeText(ev.categoria_evento, 40),
+            sanitizeText(ev.descripcion, 400),
+            sanitizeOptionalText(ev.producto_aplicado, 160),
+            sanitizeOptionalText(ev.dosis, 100),
             ev.dias_retiro ?? 0,
-            ev.firma_hardware,
-            ev.fecha_evento,
+            sanitizeText(ev.firma_hardware, 256),
+            sanitizeText(ev.fecha_evento, 40),
             ev.created_at || nowIso,
           ],
         });
@@ -1007,23 +1014,33 @@ export default async function handler(
         }
         const row = existingRes.rows[0];
         const unidadId = String(row.unidad_id);
-        const allowed = await verifyOwnershipOrAdmin(
+        const ownership = await verifyStrictResourceOwnership({
           client,
-          body.actor_email,
-          body.actor_rol,
-          unidadId,
-        );
-        if (!allowed) {
-          res.status(403).json({ ok: false, error: 'No tienes permiso para editar este registro.' });
+          endpoint: '/api/pasaporte',
+          method: 'PUT',
+          actorEmail: body.actor_email || getHeaderValue(req, 'x-actor-email'),
+          actorUserId: body.actor_user_id,
+          actorRol: body.actor_rol,
+          targetUnidadId: unidadId,
+          resourceDesc: `ANIMAL ${id}`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para editar este registro (Anti-IDOR).',
+          });
           return;
         }
 
         const newNombre =
-          updates.nombre !== undefined ? (updates.nombre?.trim() || null) : (row.nombre ? String(row.nombre) : null);
+          updates.nombre !== undefined
+            ? sanitizeOptionalText(updates.nombre, 160)
+            : (row.nombre ? String(row.nombre) : null);
         const newIdentificador =
-          updates.identificador_visual?.trim() || String(row.identificador_visual);
-        const newRaza = updates.raza?.trim() || String(row.raza);
-        const newProposito = updates.proposito?.trim() || String(row.proposito);
+          sanitizeText(updates.identificador_visual, 80) || String(row.identificador_visual);
+        const newRaza = sanitizeText(updates.raza, 120) || String(row.raza);
+        const newProposito = sanitizeText(updates.proposito, 60) || String(row.proposito);
         const newPeso =
           updates.peso_actual_kg !== undefined
             ? updates.peso_actual_kg
@@ -1052,13 +1069,13 @@ export default async function handler(
         let nextHash = String(row.ultimo_hash ?? '');
         let nextSeq = Number(row.seq_actual ?? 1);
 
-        const evDesc = (body.nuevo_evento?.descripcion ?? '').trim();
-        const evProd = (body.nuevo_evento?.producto_aplicado ?? '').trim() || null;
+        const evDesc = sanitizeText(body.nuevo_evento?.descripcion, 400);
+        const evProd = sanitizeOptionalText(body.nuevo_evento?.producto_aplicado, 160);
         if (evDesc || evProd) {
           nextSeq += 1;
           const prevHash = nextHash || '0'.repeat(64);
           const eventId = `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-          const cat = (body.nuevo_evento?.categoria_evento ?? (evProd ? 'VACUNA' : 'INSUMO')).trim();
+          const cat = sanitizeText(body.nuevo_evento?.categoria_evento ?? (evProd ? 'VACUNA' : 'INSUMO'), 40);
           const finalDesc = evDesc || `Aplicación de ${evProd}`;
           nextHash = await computeSha256Hex(`${eventId}|${id}|${nextSeq}|${prevHash}|${cat}|${finalDesc}|${nowIso}`);
           const credId = `cred-web-${(body.actor_email || 'owner').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20)}`;
@@ -1175,22 +1192,30 @@ export default async function handler(
       }
       const row = existingRes.rows[0];
       const unidadId = String(row.unidad_id);
-      const allowed = await verifyOwnershipOrAdmin(
+      const ownershipLote = await verifyStrictResourceOwnership({
         client,
-        body.actor_email,
-        body.actor_rol,
-        unidadId,
-      );
-      if (!allowed) {
-        res.status(403).json({ ok: false, error: 'No tienes permiso para editar este lote.' });
+        endpoint: '/api/pasaporte',
+        method: 'PUT',
+        actorEmail: body.actor_email || getHeaderValue(req, 'x-actor-email'),
+        actorUserId: body.actor_user_id,
+        actorRol: body.actor_rol,
+        targetUnidadId: unidadId,
+        resourceDesc: `LOTE ${id}`,
+      });
+      if (!ownershipLote.allowed) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No tienes permiso para editar este lote (Anti-IDOR).',
+        });
         return;
       }
 
-      const newCodigo = updates.codigo_lote?.trim() || String(row.codigo_lote);
-      const newRubro = updates.rubro?.trim() || String(row.rubro);
+      const newCodigo = sanitizeText(updates.codigo_lote, 80) || String(row.codigo_lote);
+      const newRubro = sanitizeText(updates.rubro, 160) || String(row.rubro);
       const newVariedad =
         updates.variedad !== undefined
-          ? (updates.variedad?.trim() || null)
+          ? sanitizeOptionalText(updates.variedad, 140)
           : (row.variedad ? String(row.variedad) : null);
       const newSuperficie =
         typeof updates.superficie_ha === 'number' && Number.isFinite(updates.superficie_ha)
@@ -1364,9 +1389,22 @@ export default async function handler(
       }
 
       const unidadId = existingRes.rows[0].unidad_id ? String(existingRes.rows[0].unidad_id) : null;
-      const allowed = await verifyOwnershipOrAdmin(client, actorEmail, actorRol, unidadId);
-      if (!allowed) {
-        res.status(403).json({ ok: false, error: 'No tienes permiso para eliminar este registro.' });
+      const ownershipDel = await verifyStrictResourceOwnership({
+        client,
+        endpoint: '/api/pasaporte',
+        method: 'DELETE',
+        actorEmail: actorEmail || getHeaderValue(req, 'x-actor-email'),
+        actorUserId: body.actor_user_id,
+        actorRol,
+        targetUnidadId: unidadId,
+        resourceDesc: `${tipo} ${id}`,
+      });
+      if (!ownershipDel.allowed) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No tienes permiso para eliminar este registro (Anti-IDOR).',
+        });
         return;
       }
 

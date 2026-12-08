@@ -1,4 +1,13 @@
 import { createClient, type Client } from '@libsql/client';
+import {
+  enforceRateLimit,
+  getHeaderValue,
+  sanitizeEmail,
+  sanitizeOptionalText,
+  sanitizeText,
+  sanitizeUrl,
+  verifyStrictResourceOwnership,
+} from './lib/security.js';
 
 // ============================================================================
 // Endpoint Vercel: GET /api/empresa?slug=<slug> (y rewrite /api/empresa/:slug)
@@ -9,6 +18,7 @@ interface VercelRequestLike {
   method?: string;
   url?: string;
   query?: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
   on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
@@ -22,6 +32,8 @@ interface VercelResponseLike {
 
 interface EmpresaUpsertBody {
   email?: string;
+  actor_email?: string;
+  usuario_id?: string;
   nombre?: string;
   finca?: string;
   ubicacion?: string;
@@ -199,17 +211,19 @@ export default async function handler(
       return;
     }
 
-    const email = (body.email ?? '').trim().toLowerCase();
-    const nombre = (body.nombre ?? '').trim();
-    const finca = (body.finca ?? '').trim();
-    const ubicacion = (body.ubicacion ?? '').trim();
-    const telefono = (body.telefono ?? '').trim();
-    const correoContacto = (body.correo_contacto ?? email).trim();
-    const sitioWeb = (body.sitio_web ?? '').trim() || null;
-    const descripcionEmpresa = (body.descripcion_empresa ?? '').trim() || null;
-    const logoEmpresaUrl = (body.logo_empresa_url ?? '').trim() || null;
-    const rolUnidad = (body.rol_unidad ?? 'Productor / Propietario').trim();
-    const unidadId = (body.unidad_id ?? '').trim() || null;
+    const email = sanitizeEmail(body.email);
+    const actorEmail = sanitizeEmail(body.actor_email || getHeaderValue(req, 'x-actor-email') || email);
+    const actorUserId = sanitizeText(body.usuario_id, 128);
+    const nombre = sanitizeText(body.nombre, 160);
+    const finca = sanitizeText(body.finca, 180);
+    const ubicacion = sanitizeText(body.ubicacion, 180);
+    const telefono = sanitizeText(body.telefono, 60);
+    const correoContacto = sanitizeEmail(body.correo_contacto ?? email);
+    const sitioWeb = sanitizeUrl(body.sitio_web, 300);
+    const descripcionEmpresa = sanitizeOptionalText(body.descripcion_empresa, 800);
+    const logoEmpresaUrl = sanitizeUrl(body.logo_empresa_url, 600);
+    const rolUnidad = sanitizeText(body.rol_unidad ?? 'Productor / Propietario', 100) || 'Productor / Propietario';
+    const unidadId = sanitizeOptionalText(body.unidad_id, 128);
     const latitud =
       typeof body.latitud === 'number' && Number.isFinite(body.latitud) ? body.latitud : null;
     const longitud =
@@ -233,6 +247,34 @@ export default async function handler(
       });
       try {
         await ensureEmpresaSchema(logoClient);
+        const allowedRate = await enforceRateLimit({
+          req,
+          res,
+          tier: 'WRITE',
+          endpoint: '/api/empresa',
+          client: logoClient,
+          actorHint: actorEmail,
+        });
+        if (!allowedRate) return;
+
+        const ownership = await verifyStrictResourceOwnership({
+          client: logoClient,
+          endpoint: '/api/empresa',
+          method: 'POST',
+          actorEmail,
+          actorUserId,
+          targetOwnerEmail: email,
+          resourceDesc: `logo de empresa (${email})`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes autorización para modificar el logotipo de otra empresa.',
+          });
+          return;
+        }
+
         await logoClient.execute({
           sql: `UPDATE usuarios SET logo_empresa_url = ?, updated_at = ? WHERE LOWER(email) = ?`,
           args: [logoEmpresaUrl, nowIso, email],
@@ -277,10 +319,71 @@ export default async function handler(
     try {
       await ensureEmpresaSchema(client);
 
+      const allowedRate = await enforceRateLimit({
+        req,
+        res,
+        tier: 'WRITE',
+        endpoint: '/api/empresa',
+        client,
+        actorHint: actorEmail,
+      });
+      if (!allowedRate) return;
+
       const existing = await client.execute({
         sql: `SELECT id, nombre, rol, empresa_slug, unidad_id FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
         args: [email],
       });
+
+      // Validación estricta Anti-IDOR al actualizar una empresa existente o asociar una unidad_id
+      if (existing.rows.length > 0) {
+        const ownership = await verifyStrictResourceOwnership({
+          client,
+          endpoint: '/api/empresa',
+          method: 'POST',
+          actorEmail,
+          actorUserId,
+          targetOwnerEmail: email,
+          resourceDesc: `perfil de empresa (${email})`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para modificar el perfil comercial de otra cuenta.',
+          });
+          return;
+        }
+      }
+
+      if (unidadId) {
+        const unitOwner = await client.execute({
+          sql: `SELECT email FROM usuarios WHERE unidad_id = ? LIMIT 1`,
+          args: [unidadId],
+        });
+        if (unitOwner.rows.length > 0) {
+          const ownerEmail = String(unitOwner.rows[0].email ?? '').trim().toLowerCase();
+          if (ownerEmail && ownerEmail !== email) {
+            const ownership = await verifyStrictResourceOwnership({
+              client,
+              endpoint: '/api/empresa',
+              method: 'POST',
+              actorEmail,
+              actorUserId,
+              targetOwnerEmail: ownerEmail,
+              targetUnidadId: unidadId,
+              resourceDesc: `unidad productiva ${unidadId}`,
+            });
+            if (!ownership.allowed) {
+              res.status(403).json({
+                ok: false,
+                code: 'IDOR_FORBIDDEN',
+                error: 'Esta unidad de producción pertenece a otro propietario.',
+              });
+              return;
+            }
+          }
+        }
+      }
 
       const existingSlug =
         existing.rows.length > 0 && existing.rows[0].empresa_slug
@@ -418,6 +521,15 @@ export default async function handler(
 
   try {
     await ensureEmpresaSchema(client);
+
+    const allowedRead = await enforceRateLimit({
+      req,
+      res,
+      tier: 'READ',
+      endpoint: '/api/empresa',
+      client,
+    });
+    if (!allowedRead) return;
 
     const userRes = await client.execute({
       sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,

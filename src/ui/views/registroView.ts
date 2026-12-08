@@ -316,6 +316,45 @@ function restoreRegistroDraft(form: HTMLFormElement): void {
   }
 }
 
+let pendingDemoPreset: 'pecuario' | 'agricola' | null = null;
+
+function applyDemoPresetToForm(form: HTMLFormElement, preset: 'pecuario' | 'agricola'): void {
+  const setVal = (selector: string, val: string): void => {
+    const el = form.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector);
+    if (el) el.value = val;
+  };
+
+  const today = new Date();
+  const todayIso = today.toISOString().slice(0, 10);
+
+  if (preset === 'pecuario') {
+    setVal('[name="identificador_visual"]', 'VE-CAR-2026-01');
+    setVal('[name="nombre"]', 'Toro Reproductor Brahman Rojo · Hacienda Santa Rosa (Carabobo)');
+    setVal('[name="raza"]', 'Brahman Rojo');
+    setVal('[name="proposito"]', 'CRIA');
+    setVal('[name="sexo"]', 'M');
+    setVal('[name="peso_actual_kg"]', '680');
+    setVal('[name="fecha_nacimiento"]', '2023-06-15');
+    setVal('[data-meta-key="potrero"]', 'Potrero Norte · Hacienda Santa Rosa');
+    setVal('[data-meta-key="hierro"]', 'HSR-VE-CAR');
+    setVal('[name="producto_aplicado"]', 'Fiebre Aftosa + Rabia Bovina');
+    setVal('[name="dosis"]', '5 ml subcutáneo');
+    setVal('[name="dias_retiro"]', '0');
+  } else {
+    const harvestDate = new Date(today.getTime() + 90 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    setVal('[name="codigo_lote"]', 'CAC-2026-09');
+    setVal('[name="rubro"]', 'Lote Cacao Porcelana · Finca El Mirador (Puerto Cabello)');
+    setVal('[name="variedad"]', 'Criollo Porcelana');
+    setVal('[name="superficie_ha"]', '8.5');
+    setVal('[name="fecha_siembra"]', todayIso);
+    setVal('[name="fecha_cosecha_estimada"]', harvestDate);
+    setVal('[name="agroinsumos"]', 'Control Biológico Trichoderma · Retiro 0 días');
+  }
+  saveRegistroDraft(form);
+}
+
 function clearRegistroDraft(): void {
   try {
     sessionStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -526,7 +565,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           : ''
       }
       <section class="agro-card p-4 sm:p-6">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
           <div class="min-w-0">
             <span class="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
               Emisión Offline con Firma Hardware
@@ -544,6 +583,30 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             <button type="button" data-subtab="evento" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
               activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">💉 Evento</button>
+          </div>
+        </div>
+
+        <!-- Modo Demo Guiado en Vivo (Discreto para presentación) -->
+        <div class="mb-5 px-3.5 py-2.5 rounded-2xl bg-[#1B4332]/[0.04] border border-[#1B4332]/12 flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[11px] font-semibold text-[#1B4332] flex items-center gap-1.5">
+            <span>✨</span>
+            <span>Autocompletar Caso Demo:</span>
+          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="btn-demo-pecuario"
+              class="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-white hover:bg-[#9C4F32] hover:text-white border border-[#9C4F32]/30 text-[#9C4F32] transition-all duration-200 active:scale-[0.98] cursor-pointer"
+            >
+              🐄 Toro Brahman Rojo (Carabobo)
+            </button>
+            <button
+              type="button"
+              id="btn-demo-agricola"
+              class="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-white hover:bg-[#1B4332] hover:text-white border border-[#1B4332]/30 text-[#1B4332] transition-all duration-200 active:scale-[0.98] cursor-pointer"
+            >
+              🌾 Cacao Porcelana (Puerto Cabello)
+            </button>
           </div>
         </div>
 
@@ -864,7 +927,13 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     container.querySelector<HTMLFormElement>('#form-evento');
 
   if (activeFormEl) {
-    restoreRegistroDraft(activeFormEl);
+    if (pendingDemoPreset) {
+      const presetToApply = pendingDemoPreset;
+      pendingDemoPreset = null;
+      applyDemoPresetToForm(activeFormEl, presetToApply);
+    } else {
+      restoreRegistroDraft(activeFormEl);
+    }
     activeFormEl.addEventListener('input', () => saveRegistroDraft(activeFormEl));
     activeFormEl.addEventListener('change', (ev) => {
       const target = ev.target as HTMLInputElement | null;
@@ -872,6 +941,37 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       saveRegistroDraft(activeFormEl);
     });
   }
+
+  // Botones Modo Demo Guiado en Vivo
+  container.querySelector('#btn-demo-pecuario')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (activeSubTab === 'pecuario' && selectedSpecies === 'BOVINO' && selectedModalidad === 'INDIVIDUAL' && activeFormEl) {
+      applyDemoPresetToForm(activeFormEl, 'pecuario');
+      pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
+    } else {
+      activeSubTab = 'pecuario';
+      selectedSpecies = 'BOVINO';
+      selectedModalidad = 'INDIVIDUAL';
+      pendingDemoPreset = 'pecuario';
+      clearStagedPhoto();
+      pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
+      void renderRegistroView(container);
+    }
+  });
+
+  container.querySelector('#btn-demo-agricola')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (activeSubTab === 'cultivos' && activeFormEl) {
+      applyDemoPresetToForm(activeFormEl, 'agricola');
+      pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
+    } else {
+      activeSubTab = 'cultivos';
+      pendingDemoPreset = 'agricola';
+      clearStagedPhoto();
+      pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
+      void renderRegistroView(container);
+    }
+  });
 
   // Sub-tabs
   container.querySelectorAll<HTMLButtonElement>('[data-subtab]').forEach((btn) => {
