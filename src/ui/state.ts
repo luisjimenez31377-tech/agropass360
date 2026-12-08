@@ -77,10 +77,57 @@ export function getActiveSession(): ActiveSession | null {
   }
 }
 
+export function buildAuthHeaders(
+  session?: ActiveSession | null,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const active = session ?? appState.currentSession ?? getActiveSession();
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (!active) return headers;
+
+  headers['X-User-Email'] = active.email;
+  headers['X-Actor-Email'] = active.email;
+  if (active.credentialId) {
+    headers['X-User-Id'] = active.credentialId;
+  }
+  if (active.nombre) {
+    headers['X-User-Name'] = active.nombre;
+  }
+  try {
+    const tokenPayload = JSON.stringify({
+      email: active.email,
+      usuario_id: active.credentialId,
+      username: active.nombre,
+    });
+    const encoded = btoa(unescape(encodeURIComponent(tokenPayload)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    headers['Authorization'] = `Bearer ${encoded}`;
+  } catch {
+    // fallback to header-based identity
+  }
+  return headers;
+}
+
 export function saveActiveSession(
   session: ActiveSession,
   options?: { preserveTab?: boolean },
 ): void {
+  const prevEmail = (appState.currentSession?.email ?? getActiveSession()?.email ?? '')
+    .trim()
+    .toLowerCase();
+  const nextEmail = session.email.trim().toLowerCase();
+  if (prevEmail && prevEmail !== nextEmail) {
+    try {
+      sessionStorage.clear();
+    } catch {
+      // ignore
+    }
+    appState.activeUnidadId = session.unidadId || '';
+    appState.pendingAuditPayload = '';
+    appState.lastSyncResult = null;
+  }
   localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
   applySessionToState(session, options);
 }
@@ -188,12 +235,31 @@ export async function hydrateSessionProfileFromTurso(
 export function clearActiveSession(): void {
   localStorage.removeItem(SESSION_STORAGE_KEY);
   try {
+    // Limpiar cualquier clave temporal de sesión o caché de perfil/dashboard sin borrar cuentas demo locales
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k.startsWith('agropass360_cache_') ||
+        k.startsWith('agropass360_profile_') ||
+        k.startsWith('agropass360_dashboard_') ||
+        k.startsWith('agropass360_draft_')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
     sessionStorage.clear();
   } catch {
     // ignore storage errors
   }
   appState.currentSession = null;
   appState.role = 'PRODUCTOR';
+  appState.activeCredentialId = '';
+  appState.activeUnidadId = '';
+  appState.pendingAuditPayload = '';
+  appState.lastSyncResult = null;
   appState.activeTab = 'panel';
   notifyState();
 }

@@ -285,6 +285,10 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
   }
 
   const alterStatements = [
+    `ALTER TABLE unidades_produccion ADD COLUMN owner_id TEXT`,
+    `ALTER TABLE animales ADD COLUMN owner_id TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN owner_id TEXT`,
+    `ALTER TABLE eventos_trazabilidad ADD COLUMN owner_id TEXT`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE animales ADD COLUMN token_publico TEXT`,
     `ALTER TABLE animales ADD COLUMN hash_sha3_256 TEXT`,
@@ -299,10 +303,79 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
     `ALTER TABLE lotes_cultivo ADD COLUMN firma_mldsa65 TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN pqc_algoritmo TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN nonce_unico TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_unidades_owner_id ON unidades_produccion(owner_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_animales_owner_id ON animales(owner_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_lotes_owner_id ON lotes_cultivo(owner_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_eventos_owner_id ON eventos_trazabilidad(owner_id)`,
   ];
 
   for (const sql of alterStatements) {
     await safeExecute(client, sql);
+  }
+
+  // Migración segura de propiedad (idempotente):
+  // 1) Vincular registros antiguos con el usuario dueño de su `unidad_id`
+  // 2) Asignar registros huérfanos sin `owner_id` únicamente a la cuenta SUPER_ADMIN principal
+  try {
+    const envAdminEmail = (process.env.SUPER_ADMIN_EMAIL ?? '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .trim()
+      .toLowerCase();
+    const adminRes = await client.execute({
+      sql: `SELECT id FROM usuarios
+            WHERE LOWER(email) = 'luisjimenez31377@gmail.com'
+               OR (LOWER(email) = LOWER(?) AND ? != '')
+               OR UPPER(rol) = 'SUPER_ADMIN'
+            ORDER BY CASE WHEN LOWER(email) = 'luisjimenez31377@gmail.com' THEN 0 ELSE 1 END
+            LIMIT 1`,
+      args: [envAdminEmail, envAdminEmail],
+    });
+    const primaryAdminId =
+      adminRes.rows.length > 0 && adminRes.rows[0].id
+        ? String(adminRes.rows[0].id)
+        : 'cred-super-admin-001';
+
+    const backfillByUnit: string[] = [
+      `UPDATE unidades_produccion
+       SET owner_id = (SELECT u.id FROM usuarios u WHERE u.unidad_id = unidades_produccion.id LIMIT 1)
+       WHERE (owner_id IS NULL OR TRIM(owner_id) = '')
+         AND EXISTS (SELECT 1 FROM usuarios u WHERE u.unidad_id = unidades_produccion.id)`,
+      `UPDATE animales
+       SET owner_id = (SELECT u.id FROM usuarios u WHERE u.unidad_id = animales.unidad_id LIMIT 1)
+       WHERE (owner_id IS NULL OR TRIM(owner_id) = '')
+         AND EXISTS (SELECT 1 FROM usuarios u WHERE u.unidad_id = animales.unidad_id)`,
+      `UPDATE lotes_cultivo
+       SET owner_id = (SELECT u.id FROM usuarios u WHERE u.unidad_id = lotes_cultivo.unidad_id LIMIT 1)
+       WHERE (owner_id IS NULL OR TRIM(owner_id) = '')
+         AND EXISTS (SELECT 1 FROM usuarios u WHERE u.unidad_id = lotes_cultivo.unidad_id)`,
+      `UPDATE eventos_trazabilidad
+       SET owner_id = (SELECT u.id FROM usuarios u WHERE u.unidad_id = eventos_trazabilidad.unidad_id LIMIT 1)
+       WHERE (owner_id IS NULL OR TRIM(owner_id) = '')
+         AND EXISTS (SELECT 1 FROM usuarios u WHERE u.unidad_id = eventos_trazabilidad.unidad_id)`,
+    ];
+    for (const sql of backfillByUnit) {
+      await safeExecute(client, sql);
+    }
+
+    const orphanTables = [
+      'unidades_produccion',
+      'animales',
+      'lotes_cultivo',
+      'eventos_trazabilidad',
+    ];
+    for (const tbl of orphanTables) {
+      try {
+        await client.execute({
+          sql: `UPDATE ${tbl} SET owner_id = ? WHERE owner_id IS NULL OR TRIM(owner_id) = ''`,
+          args: [primaryAdminId],
+        });
+      } catch {
+        // ignore if table empty
+      }
+    }
+  } catch {
+    // No bloquear operación si falla backfill opcional
   }
 
   try {
@@ -310,6 +383,112 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
   } catch {
     // Ignorar errores idempotentes de migración PQC
   }
+}
+
+interface ResolvedAuthenticatedActor {
+  authenticated: boolean;
+  ownerId: string;
+  email: string;
+  rol: string;
+  isSuperAdmin: boolean;
+  unidadId: string | null;
+}
+
+function extractBearerIdentity(authHeader: string): { email: string; userId: string } {
+  const m = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!m?.[1]) return { email: '', userId: '' };
+  try {
+    const parts = m[1].trim().split('.');
+    const seg = parts.length === 3 ? parts[1] : parts[0];
+    const parsed = JSON.parse(Buffer.from(seg, 'base64url').toString('utf8')) as Record<string, unknown>;
+    return {
+      email: sanitizeEmail(parsed.email),
+      userId: sanitizeText(parsed.usuario_id ?? parsed.id ?? parsed.sub, 128),
+    };
+  } catch {
+    return { email: '', userId: '' };
+  }
+}
+
+async function resolveAuthenticatedActor(
+  client: Client,
+  req: VercelRequestLike,
+  hints?: { email?: string; userId?: string },
+): Promise<ResolvedAuthenticatedActor> {
+  const bearer = extractBearerIdentity(getHeaderValue(req, 'authorization'));
+  const email = sanitizeEmail(
+    bearer.email ||
+      getHeaderValue(req, 'x-user-email') ||
+      getHeaderValue(req, 'x-actor-email') ||
+      hints?.email,
+  );
+  const userIdHint = sanitizeText(
+    bearer.userId || getHeaderValue(req, 'x-user-id') || hints?.userId,
+    128,
+  );
+
+  if (!email && !userIdHint) {
+    return {
+      authenticated: false,
+      ownerId: '',
+      email: '',
+      rol: 'PRODUCTOR',
+      isSuperAdmin: false,
+      unidadId: null,
+    };
+  }
+
+  const envAdmin = (process.env.SUPER_ADMIN_EMAIL ?? '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim()
+    .toLowerCase();
+
+  try {
+    const res = await client.execute({
+      sql: `SELECT id, email, rol, unidad_id
+            FROM usuarios
+            WHERE (LOWER(email) = LOWER(?) AND ? != '')
+               OR (id = ? AND ? != '')
+            LIMIT 1`,
+      args: [email, email, userIdHint, userIdHint],
+    });
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      const dbId = String(row.id);
+      const dbEmail = sanitizeEmail(row.email);
+      const dbRol = String(row.rol ?? 'PRODUCTOR').trim().toUpperCase();
+      const isSuperAdmin =
+        dbRol === 'SUPER_ADMIN' ||
+        dbEmail === 'luisjimenez31377@gmail.com' ||
+        (Boolean(envAdmin) && dbEmail === envAdmin);
+      return {
+        authenticated: true,
+        ownerId: dbId,
+        email: dbEmail || email,
+        rol: isSuperAdmin ? 'SUPER_ADMIN' : dbRol,
+        isSuperAdmin,
+        unidadId: row.unidad_id ? String(row.unidad_id) : null,
+      };
+    }
+  } catch {
+    // fallback below
+  }
+
+  const isSuperAdminFallback =
+    email === 'luisjimenez31377@gmail.com' ||
+    email === 'luistech' ||
+    userIdHint === 'cred-super-admin-001' ||
+    (Boolean(envAdmin) && email === envAdmin);
+
+  return {
+    authenticated: true,
+    ownerId: userIdHint || `user-${email}`,
+    email,
+    rol: isSuperAdminFallback ? 'SUPER_ADMIN' : 'PRODUCTOR',
+    isSuperAdmin: isSuperAdminFallback,
+    unidadId: null,
+  };
 }
 
 interface PasaportePutBody {
@@ -446,8 +625,11 @@ export default async function handler(
   res: VercelResponseLike,
 ): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-User-Email, X-Actor-Email, X-User-Id, X-User-Name',
+  );
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method === 'OPTIONS') {
@@ -502,9 +684,21 @@ export default async function handler(
       const nowIso = new Date().toISOString();
       const expiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-      // 1. Resolver / garantizar fila padre en `usuarios`
-      const reqEmail = sanitizeEmail(body.usuario?.email);
-      const reqUserId = sanitizeText(body.usuario?.id ?? body.evento?.credential_id, 128);
+      // 1. Resolver / garantizar fila padre en `usuarios` (y validar `owner_id` autenticado)
+      const postActor = await resolveAuthenticatedActor(client, req, {
+        email: body.usuario?.email,
+        userId: body.usuario?.id ?? body.evento?.credential_id,
+      });
+      const reqEmail = sanitizeEmail(postActor.email || body.usuario?.email);
+      const reqUserId = sanitizeText(postActor.ownerId || body.usuario?.id || body.evento?.credential_id, 128);
+      if (!reqEmail && !reqUserId) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED_OWNER_REQUIRED',
+          error: 'Sesión autenticada requerida para registrar o firmar pasaportes.',
+        });
+        return;
+      }
       const reqUserName =
         sanitizeText(body.usuario?.nombre ?? body.unidad?.propietario_nombre, 160) ||
         'Productor AgroPass 360';
@@ -586,10 +780,11 @@ export default async function handler(
 
         await client.execute({
           sql: `INSERT OR IGNORE INTO unidades_produccion (
-            id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, owner_id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             resolvedUnidadId,
+            resolvedUserId,
             unitName,
             unitEstado,
             unitMunicipio,
@@ -665,16 +860,35 @@ export default async function handler(
         });
         const pqc = signHybridPqc(canonical);
 
+        const existingOwnerCheck = await client.execute({
+          sql: `SELECT owner_id FROM animales WHERE id = ? LIMIT 1`,
+          args: [cleanId],
+        });
+        if (
+          existingOwnerCheck.rows.length > 0 &&
+          existingOwnerCheck.rows[0].owner_id &&
+          String(existingOwnerCheck.rows[0].owner_id) !== resolvedUserId &&
+          !postActor.isSuperAdmin
+        ) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para sobrescribir un pasaporte que pertenece a otro usuario.',
+          });
+          return;
+        }
+
         await client.execute({
           sql: `INSERT INTO animales (
-            id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+            id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
             nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
             metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
+            owner_id = COALESCE(animales.owner_id, excluded.owner_id),
             especie = excluded.especie,
             modalidad_registro = excluded.modalidad_registro,
             identificador_visual = excluded.identificador_visual,
@@ -699,6 +913,7 @@ export default async function handler(
             updated_at = excluded.updated_at`,
           args: [
             cleanId,
+            resolvedUserId,
             resolvedUnidadId,
             cleanEspecie,
             cleanModalidad,
@@ -731,12 +946,13 @@ export default async function handler(
           const ev = body.evento;
           await client.execute({
             sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
-              event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+              event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
               prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
               dosis, dias_retiro, firma_hardware, fecha_evento, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               sanitizeText(ev.event_id, 128),
+              resolvedUserId,
               resolvedUnidadId,
               resolvedCredentialId,
               ev.entidad_tipo,
@@ -806,15 +1022,34 @@ export default async function handler(
         });
         const pqc = signHybridPqc(canonical);
 
+        const existingLoteOwnerCheck = await client.execute({
+          sql: `SELECT owner_id FROM lotes_cultivo WHERE id = ? LIMIT 1`,
+          args: [cleanLoteId],
+        });
+        if (
+          existingLoteOwnerCheck.rows.length > 0 &&
+          existingLoteOwnerCheck.rows[0].owner_id &&
+          String(existingLoteOwnerCheck.rows[0].owner_id) !== resolvedUserId &&
+          !postActor.isSuperAdmin
+        ) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para sobrescribir un lote que pertenece a otro usuario.',
+          });
+          return;
+        }
+
         await client.execute({
           sql: `INSERT INTO lotes_cultivo (
-            id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+            id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
             fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
+            owner_id = COALESCE(lotes_cultivo.owner_id, excluded.owner_id),
             codigo_lote = excluded.codigo_lote,
             rubro = excluded.rubro,
             variedad = excluded.variedad,
@@ -834,6 +1069,7 @@ export default async function handler(
             updated_at = excluded.updated_at`,
           args: [
             cleanLoteId,
+            resolvedUserId,
             resolvedUnidadId,
             cleanCodigo,
             sanitizeOptionalText(l.nfc_uid, 64),
@@ -861,12 +1097,13 @@ export default async function handler(
           const ev = body.evento;
           await client.execute({
             sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
-              event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+              event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
               prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
               dosis, dias_retiro, firma_hardware, fecha_evento, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               sanitizeText(ev.event_id, 128),
+              resolvedUserId,
               resolvedUnidadId,
               resolvedCredentialId,
               ev.entidad_tipo,
@@ -978,14 +1215,27 @@ export default async function handler(
     }
 
     // ========================================================================
-    // PUT /api/pasaporte — Editar animal/lote y/o agregar vacuna/evento
+    // PUT / PATCH /api/pasaporte — Editar animal/lote con aislamiento `owner_id`
     // ========================================================================
-    if (req.method === 'PUT') {
+    if (req.method === 'PUT' || req.method === 'PATCH') {
       let body: PasaportePutBody;
       try {
         body = await readJsonBody<PasaportePutBody>(req);
       } catch (err) {
         res.status(400).json({ ok: false, error: `JSON inválido: ${formatErrorMessage(err)}` });
+        return;
+      }
+
+      const actor = await resolveAuthenticatedActor(client, req, {
+        email: body.actor_email,
+        userId: body.actor_user_id,
+      });
+      if (!actor.authenticated || !actor.ownerId) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: 'Debes iniciar sesión para editar pasaportes.',
+        });
         return;
       }
 
@@ -1002,7 +1252,7 @@ export default async function handler(
 
       if (tipo === 'ANIMAL') {
         const existingRes = await client.execute({
-          sql: `SELECT id, unidad_id, especie, nombre, identificador_visual, raza, proposito, peso_actual_kg,
+          sql: `SELECT id, owner_id, unidad_id, especie, nombre, identificador_visual, raza, proposito, peso_actual_kg,
                        estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
                        publico_vitrina, token_publico, nonce_unico
                 FROM animales WHERE id = ? LIMIT 1`,
@@ -1014,13 +1264,22 @@ export default async function handler(
         }
         const row = existingRes.rows[0];
         const unidadId = String(row.unidad_id);
+        const recordOwnerId = row.owner_id ? String(row.owner_id) : '';
+        if (!actor.isSuperAdmin && recordOwnerId !== actor.ownerId) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes permiso para editar este pasaporte (no pertenece a tu cuenta).',
+          });
+          return;
+        }
         const ownership = await verifyStrictResourceOwnership({
           client,
           endpoint: '/api/pasaporte',
-          method: 'PUT',
-          actorEmail: body.actor_email || getHeaderValue(req, 'x-actor-email'),
-          actorUserId: body.actor_user_id,
-          actorRol: body.actor_rol,
+          method: req.method,
+          actorEmail: actor.email,
+          actorUserId: actor.ownerId,
+          actorRol: actor.rol,
           targetUnidadId: unidadId,
           resourceDesc: `ANIMAL ${id}`,
         });
@@ -1128,34 +1387,72 @@ export default async function handler(
         });
         const pqcUpdated = signHybridPqc(canonicalUpdated);
 
-        await client.execute({
-          sql: `UPDATE animales
-                SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
-                    peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
-                    publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
-                    hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
-                    pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
-                WHERE id = ?`,
-          args: [
-            newNombre,
-            newIdentificador,
-            newRaza,
-            newProposito,
-            newPeso,
-            newEstado,
-            newFechaRetiro,
-            newPublico,
-            nextHash,
-            nextSeq,
-            pqcUpdated.hash_sha3_256,
-            pqcUpdated.firma_ed25519,
-            pqcUpdated.firma_mldsa65,
-            pqcUpdated.pqc_algoritmo,
-            newNonce,
-            nowIso,
-            id,
-          ],
-        });
+        const updateAnimalRes = actor.isSuperAdmin
+          ? await client.execute({
+              sql: `UPDATE animales
+                    SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
+                        peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
+                        publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
+                        hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                        pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
+                    WHERE id = ?`,
+              args: [
+                newNombre,
+                newIdentificador,
+                newRaza,
+                newProposito,
+                newPeso,
+                newEstado,
+                newFechaRetiro,
+                newPublico,
+                nextHash,
+                nextSeq,
+                pqcUpdated.hash_sha3_256,
+                pqcUpdated.firma_ed25519,
+                pqcUpdated.firma_mldsa65,
+                pqcUpdated.pqc_algoritmo,
+                newNonce,
+                nowIso,
+                id,
+              ],
+            })
+          : await client.execute({
+              sql: `UPDATE animales
+                    SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
+                        peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
+                        publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
+                        hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                        pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
+                    WHERE id = ? AND owner_id = ?`,
+              args: [
+                newNombre,
+                newIdentificador,
+                newRaza,
+                newProposito,
+                newPeso,
+                newEstado,
+                newFechaRetiro,
+                newPublico,
+                nextHash,
+                nextSeq,
+                pqcUpdated.hash_sha3_256,
+                pqcUpdated.firma_ed25519,
+                pqcUpdated.firma_mldsa65,
+                pqcUpdated.pqc_algoritmo,
+                newNonce,
+                nowIso,
+                id,
+                actor.ownerId,
+              ],
+            });
+        if (updateAnimalRes.rowsAffected === 0) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No autorizado: el pasaporte no pertenece al usuario autenticado.',
+          });
+          return;
+        }
 
         await logApiAuditEvent(client, {
           endpoint: '/api/pasaporte',
@@ -1178,9 +1475,9 @@ export default async function handler(
         return;
       }
 
-      // PUT para LOTE
+      // PUT / PATCH para LOTE
       const existingRes = await client.execute({
-        sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
+        sql: `SELECT id, owner_id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
                      fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash, seq_actual,
                      publico_vitrina, token_publico, nonce_unico
               FROM lotes_cultivo WHERE id = ? LIMIT 1`,
@@ -1192,13 +1489,22 @@ export default async function handler(
       }
       const row = existingRes.rows[0];
       const unidadId = String(row.unidad_id);
+      const loteOwnerId = row.owner_id ? String(row.owner_id) : '';
+      if (!actor.isSuperAdmin && loteOwnerId !== actor.ownerId) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No tienes permiso para editar este lote (no pertenece a tu cuenta).',
+        });
+        return;
+      }
       const ownershipLote = await verifyStrictResourceOwnership({
         client,
         endpoint: '/api/pasaporte',
-        method: 'PUT',
-        actorEmail: body.actor_email || getHeaderValue(req, 'x-actor-email'),
-        actorUserId: body.actor_user_id,
-        actorRol: body.actor_rol,
+        method: req.method,
+        actorEmail: actor.email,
+        actorUserId: actor.ownerId,
+        actorRol: actor.rol,
         targetUnidadId: unidadId,
         resourceDesc: `LOTE ${id}`,
       });
@@ -1293,33 +1599,70 @@ export default async function handler(
       });
       const pqcLoteUpdated = signHybridPqc(canonicalLoteUpdated);
 
-      await client.execute({
-        sql: `UPDATE lotes_cultivo
-              SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
-                  estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
-                  ultimo_hash = ?, seq_actual = ?,
-                  hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
-                  pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
-              WHERE id = ?`,
-        args: [
-          newCodigo,
-          newRubro,
-          newVariedad,
-          newSuperficie,
-          newEstadoLote,
-          newFechaCosecha,
-          newPublico,
-          nextHash,
-          nextSeq,
-          pqcLoteUpdated.hash_sha3_256,
-          pqcLoteUpdated.firma_ed25519,
-          pqcLoteUpdated.firma_mldsa65,
-          pqcLoteUpdated.pqc_algoritmo,
-          newNonce,
-          nowIso,
-          id,
-        ],
-      });
+      const updateLoteRes = actor.isSuperAdmin
+        ? await client.execute({
+            sql: `UPDATE lotes_cultivo
+                  SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
+                      estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
+                      ultimo_hash = ?, seq_actual = ?,
+                      hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                      pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
+                  WHERE id = ?`,
+            args: [
+              newCodigo,
+              newRubro,
+              newVariedad,
+              newSuperficie,
+              newEstadoLote,
+              newFechaCosecha,
+              newPublico,
+              nextHash,
+              nextSeq,
+              pqcLoteUpdated.hash_sha3_256,
+              pqcLoteUpdated.firma_ed25519,
+              pqcLoteUpdated.firma_mldsa65,
+              pqcLoteUpdated.pqc_algoritmo,
+              newNonce,
+              nowIso,
+              id,
+            ],
+          })
+        : await client.execute({
+            sql: `UPDATE lotes_cultivo
+                  SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
+                      estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
+                      ultimo_hash = ?, seq_actual = ?,
+                      hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                      pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
+                  WHERE id = ? AND owner_id = ?`,
+            args: [
+              newCodigo,
+              newRubro,
+              newVariedad,
+              newSuperficie,
+              newEstadoLote,
+              newFechaCosecha,
+              newPublico,
+              nextHash,
+              nextSeq,
+              pqcLoteUpdated.hash_sha3_256,
+              pqcLoteUpdated.firma_ed25519,
+              pqcLoteUpdated.firma_mldsa65,
+              pqcLoteUpdated.pqc_algoritmo,
+              newNonce,
+              nowIso,
+              id,
+              actor.ownerId,
+            ],
+          });
+      if (updateLoteRes.rowsAffected === 0) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No autorizado: el lote no pertenece al usuario autenticado.',
+        });
+        return;
+      }
 
       await logApiAuditEvent(client, {
         endpoint: '/api/pasaporte',
@@ -1373,6 +1716,19 @@ export default async function handler(
           ? req.query.actor_rol
           : parsedUrl?.searchParams.get('actor_rol') ?? '');
 
+      const delActor = await resolveAuthenticatedActor(client, req, {
+        email: actorEmail,
+        userId: body.actor_user_id,
+      });
+      if (!delActor.authenticated || !delActor.ownerId) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: 'Debes iniciar sesión para eliminar pasaportes.',
+        });
+        return;
+      }
+
       if ((tipo !== 'ANIMAL' && tipo !== 'LOTE') || !id) {
         res.status(400).json({ ok: false, error: 'Se requieren `tipo` (ANIMAL | LOTE) e `id`.' });
         return;
@@ -1380,7 +1736,7 @@ export default async function handler(
 
       const table = tipo === 'ANIMAL' ? 'animales' : 'lotes_cultivo';
       const existingRes = await client.execute({
-        sql: `SELECT id, unidad_id FROM ${table} WHERE id = ? LIMIT 1`,
+        sql: `SELECT id, owner_id, unidad_id FROM ${table} WHERE id = ? LIMIT 1`,
         args: [id],
       });
       if (existingRes.rows.length === 0) {
@@ -1389,13 +1745,23 @@ export default async function handler(
       }
 
       const unidadId = existingRes.rows[0].unidad_id ? String(existingRes.rows[0].unidad_id) : null;
+      const existingOwnerId = existingRes.rows[0].owner_id ? String(existingRes.rows[0].owner_id) : '';
+      if (!delActor.isSuperAdmin && existingOwnerId !== delActor.ownerId) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No tienes permiso para eliminar un registro que pertenece a otro usuario.',
+        });
+        return;
+      }
+
       const ownershipDel = await verifyStrictResourceOwnership({
         client,
         endpoint: '/api/pasaporte',
         method: 'DELETE',
-        actorEmail: actorEmail || getHeaderValue(req, 'x-actor-email'),
-        actorUserId: body.actor_user_id,
-        actorRol,
+        actorEmail: delActor.email,
+        actorUserId: delActor.ownerId,
+        actorRol: delActor.rol || actorRol,
         targetUnidadId: unidadId,
         resourceDesc: `${tipo} ${id}`,
       });
@@ -1408,7 +1774,25 @@ export default async function handler(
         return;
       }
 
-      // Eliminación en cascada respetando llaves foráneas (hijos -> padre)
+      // Eliminación en cascada respetando llaves foráneas + validación SQL `AND owner_id = ?`
+      const deleteParentCheck = delActor.isSuperAdmin
+        ? await client.execute({
+            sql: `SELECT id FROM ${table} WHERE id = ? LIMIT 1`,
+            args: [id],
+          })
+        : await client.execute({
+            sql: `SELECT id FROM ${table} WHERE id = ? AND owner_id = ? LIMIT 1`,
+            args: [id, delActor.ownerId],
+          });
+      if (deleteParentCheck.rows.length === 0) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No autorizado para eliminar este registro.',
+        });
+        return;
+      }
+
       await client.execute({
         sql: `DELETE FROM evidencias_multimedia WHERE entidad_tipo = ? AND entidad_id = ?`,
         args: [tipo, id],
@@ -1417,20 +1801,33 @@ export default async function handler(
         sql: `DELETE FROM eventos_trazabilidad WHERE entidad_tipo = ? AND entidad_id = ?`,
         args: [tipo, id],
       });
-      await client.execute({
-        sql: `DELETE FROM ${table} WHERE id = ?`,
-        args: [id],
-      });
+      const delRes = delActor.isSuperAdmin
+        ? await client.execute({
+            sql: `DELETE FROM ${table} WHERE id = ?`,
+            args: [id],
+          })
+        : await client.execute({
+            sql: `DELETE FROM ${table} WHERE id = ? AND owner_id = ?`,
+            args: [id, delActor.ownerId],
+          });
+      if (delRes.rowsAffected === 0) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No se pudo eliminar: el registro no pertenece al usuario autenticado.',
+        });
+        return;
+      }
 
       res.status(200).json({ ok: true, deleted: true, id, tipo });
       return;
     }
 
     // ========================================================================
-    // GET /api/pasaporte?list=1&unidad_id=... — Listado 100 % desde Turso
+    // GET /api/pasaporte?list=1 — Listado Multi-Tenant Estricto (`WHERE owner_id = ?`)
     // ========================================================================
     if (req.method !== 'GET') {
-      res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET, POST, PUT o DELETE.' });
+      res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET, POST, PUT, PATCH o DELETE.' });
       return;
     }
 
@@ -1439,76 +1836,109 @@ export default async function handler(
       (req.url ? new URL(req.url, 'https://agropass360.vercel.app').searchParams.get('list') === '1' : false);
 
     if (isListMode) {
-      const unidadFilter =
-        (typeof req.query?.unidad_id === 'string'
-          ? req.query.unidad_id
-          : req.url
-            ? new URL(req.url, 'https://agropass360.vercel.app').searchParams.get('unidad_id') ?? ''
-            : ''
-        ).trim();
+      const listActor = await resolveAuthenticatedActor(client, req);
+      if (!listActor.authenticated || !listActor.ownerId) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: 'Sesión autenticada requerida para listar tus pasaportes.',
+        });
+        return;
+      }
 
-      const [unidadesRes, animalesRes, lotesRes, eventosRes, evidenciasRes] = await Promise.all([
-        client.execute({
-          sql: `SELECT id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
-                FROM unidades_produccion ORDER BY updated_at DESC LIMIT 50`,
-          args: [],
-        }),
-        unidadFilter
-          ? client.execute({
-              sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
-                           nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
-                           metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
-                    FROM animales WHERE unidad_id = ? ORDER BY updated_at DESC LIMIT 100`,
-              args: [unidadFilter],
-            })
-          : client.execute({
-              sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+      const parsedListUrl = req.url ? new URL(req.url, 'https://agropass360.vercel.app') : null;
+      const scopeParam = (
+        typeof req.query?.scope === 'string'
+          ? req.query.scope
+          : parsedListUrl?.searchParams.get('scope') ?? ''
+      )
+        .trim()
+        .toLowerCase();
+      const isGlobalAdminAudit = listActor.isSuperAdmin && scopeParam === 'admin_audit';
+
+      const [unidadesRes, animalesRes, lotesRes, eventosRes, evidenciasRes] = isGlobalAdminAudit
+        ? await Promise.all([
+            client.execute({
+              sql: `SELECT id, owner_id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
+                    FROM unidades_produccion ORDER BY updated_at DESC LIMIT 50`,
+              args: [],
+            }),
+            client.execute({
+              sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
                            nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                            metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
                            seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
                     FROM animales ORDER BY updated_at DESC LIMIT 100`,
               args: [],
             }),
-        unidadFilter
-          ? client.execute({
-              sql: `SELECT id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
-                           fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
-                    FROM lotes_cultivo WHERE unidad_id = ? ORDER BY updated_at DESC LIMIT 100`,
-              args: [unidadFilter],
-            })
-          : client.execute({
-              sql: `SELECT id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+            client.execute({
+              sql: `SELECT id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
                            fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
                            seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
                     FROM lotes_cultivo ORDER BY updated_at DESC LIMIT 100`,
               args: [],
             }),
-        unidadFilter
-          ? client.execute({
-              sql: `SELECT event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
-                           prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
-                           dosis, dias_retiro, firma_hardware, fecha_evento, created_at
-                    FROM eventos_trazabilidad WHERE unidad_id = ? ORDER BY created_at DESC LIMIT 50`,
-              args: [unidadFilter],
-            })
-          : client.execute({
-              sql: `SELECT event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+            client.execute({
+              sql: `SELECT event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
                            prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
                            dosis, dias_retiro, firma_hardware, fecha_evento, created_at
                     FROM eventos_trazabilidad ORDER BY created_at DESC LIMIT 50`,
               args: [],
             }),
-        client.execute({
-          sql: `SELECT COUNT(*) AS total FROM evidencias_multimedia`,
-          args: [],
-        }),
-      ]);
+            client.execute({
+              sql: `SELECT COUNT(*) AS total FROM evidencias_multimedia`,
+              args: [],
+            }),
+          ])
+        : await Promise.all([
+            client.execute({
+              sql: `SELECT id, owner_id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
+                    FROM unidades_produccion
+                    WHERE owner_id = ?
+                    ORDER BY updated_at DESC LIMIT 50`,
+              args: [listActor.ownerId],
+            }),
+            client.execute({
+              sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+                           nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
+                           metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                    FROM animales
+                    WHERE owner_id = ?
+                    ORDER BY updated_at DESC LIMIT 100`,
+              args: [listActor.ownerId],
+            }),
+            client.execute({
+              sql: `SELECT id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+                           fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                    FROM lotes_cultivo
+                    WHERE owner_id = ?
+                    ORDER BY updated_at DESC LIMIT 100`,
+              args: [listActor.ownerId],
+            }),
+            client.execute({
+              sql: `SELECT event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+                           prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+                           dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+                    FROM eventos_trazabilidad
+                    WHERE owner_id = ?
+                    ORDER BY created_at DESC LIMIT 50`,
+              args: [listActor.ownerId],
+            }),
+            client.execute({
+              sql: `SELECT COUNT(*) AS total
+                    FROM evidencias_multimedia e
+                    WHERE (e.entidad_tipo = 'ANIMAL' AND e.entidad_id IN (SELECT id FROM animales WHERE owner_id = ?))
+                       OR (e.entidad_tipo = 'LOTE' AND e.entidad_id IN (SELECT id FROM lotes_cultivo WHERE owner_id = ?))`,
+              args: [listActor.ownerId, listActor.ownerId],
+            }),
+          ]);
 
       res.status(200).json({
         ok: true,
         source: 'TURSO_CLOUD',
+        owner_id: listActor.ownerId,
         unidades: unidadesRes.rows,
         animales: animalesRes.rows,
         lotes: lotesRes.rows,

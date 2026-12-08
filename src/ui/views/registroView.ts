@@ -30,6 +30,7 @@ import {
 } from '../shareNfcHelper';
 import {
   appState,
+  buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
   isSuperAdminSession,
@@ -360,7 +361,7 @@ async function persistPasaporteInTurso(payload: Record<string, unknown>): Promis
 }> {
   const res = await fetch('/api/pasaporte', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   const data = (await res.json()) as {
@@ -638,7 +639,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     const res = await fetch('/api/pasaporte?list=1', {
       method: 'GET',
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
+      headers: buildAuthHeaders(appState.currentSession, { Accept: 'application/json' }),
     });
     const payload = (await res.json()) as {
       ok?: boolean;

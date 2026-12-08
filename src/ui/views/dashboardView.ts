@@ -15,6 +15,7 @@ import {
 } from '../shareNfcHelper';
 import {
   appState,
+  buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
   isEffectivelyOnline,
@@ -413,11 +414,12 @@ function openEditRecordModal(params: {
 
       const res = await fetch('/api/pasaporte', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           tipo: params.tipo,
           id: recordId,
           actor_email: session?.email ?? '',
+          actor_user_id: session?.credentialId ?? '',
           actor_rol: session?.rol ?? 'PRODUCTOR',
           updates,
           nuevo_evento:
@@ -498,6 +500,7 @@ function extractApiErrorMessage(payload: unknown, fallback: string): string {
 export async function renderDashboardView(container: HTMLElement): Promise<void> {
   const nfcSupported = isWebNfcSupported();
   const online = isEffectivelyOnline();
+  const session = appState.currentSession;
 
   let unidades: UnidadProduccionRecord[] = [];
   let lotes: LoteCultivoRecord[] = [];
@@ -506,63 +509,62 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
   let evidenciasCount = 0;
   let serverError = '';
 
-  try {
-    const res = await fetch('/api/pasaporte?list=1', {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-    });
-    const rawText = await res.text();
-    let payload: {
-      ok?: boolean;
-      error?: unknown;
-      message?: unknown;
-      unidades?: UnidadProduccionRecord[];
-      animales?: AnimalRecord[];
-      lotes?: LoteCultivoRecord[];
-      eventos?: EventoTrazabilidadRecord[];
-      evidenciasCount?: number;
-    } = {};
+  if (session) {
     try {
-      payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
-    } catch {
-      throw new Error(rawText.slice(0, 180) || `Respuesta inválida del servidor (${res.status}).`);
+      const res = await fetch('/api/pasaporte?list=1', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: buildAuthHeaders(session, { Accept: 'application/json' }),
+      });
+      const rawText = await res.text();
+      let payload: {
+        ok?: boolean;
+        error?: unknown;
+        message?: unknown;
+        unidades?: UnidadProduccionRecord[];
+        animales?: AnimalRecord[];
+        lotes?: LoteCultivoRecord[];
+        eventos?: EventoTrazabilidadRecord[];
+        evidenciasCount?: number;
+      } = {};
+      try {
+        payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
+      } catch {
+        throw new Error(rawText.slice(0, 180) || `Respuesta inválida del servidor (${res.status}).`);
+      }
+      if (!res.ok || !payload.ok) {
+        throw new Error(
+          extractApiErrorMessage(payload, `Error del servidor (${res.status}) al consultar Turso.`),
+        );
+      }
+      unidades = payload.unidades ?? [];
+      animales = payload.animales ?? [];
+      lotes = payload.lotes ?? [];
+      eventos = payload.eventos ?? [];
+      evidenciasCount = payload.evidenciasCount ?? 0;
+    } catch (err) {
+      serverError =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null
+            ? JSON.stringify(err)
+            : String(err || 'No se pudo conectar con la base de datos Turso.');
     }
-    if (!res.ok || !payload.ok) {
-      throw new Error(
-        extractApiErrorMessage(payload, `Error del servidor (${res.status}) al consultar Turso.`),
-      );
-    }
-    unidades = payload.unidades ?? [];
-    animales = payload.animales ?? [];
-    lotes = payload.lotes ?? [];
-    eventos = payload.eventos ?? [];
-    evidenciasCount = payload.evidenciasCount ?? 0;
-  } catch (err) {
-    serverError =
-      err instanceof Error
-        ? err.message
-        : typeof err === 'object' && err !== null
-          ? JSON.stringify(err)
-          : String(err || 'No se pudo conectar con la base de datos Turso.');
   }
 
-  const session = appState.currentSession;
-  const activeUnit =
-    unidades.find((u) => u.id === (session?.unidadId || appState.activeUnidadId)) ??
-    unidades[0] ??
-    (session?.finca
-      ? ({
-          id: session.unidadId || appState.activeUnidadId,
-          nombre: session.finca,
-          municipio: session.ubicacion || 'Venezuela',
-          codigo_estado: 'VE',
-          vocacion: 'MIXTA',
-          propietario_nombre: session.nombre,
-          created_at: '',
-          updated_at: '',
-        } as UnidadProduccionRecord)
-      : null);
+  // Cabecera exclusiva del perfil autenticado (nunca muestra fincas de otra cuenta)
+  const activeUnit: UnidadProduccionRecord | null = session?.finca
+    ? {
+        id: session.unidadId || unidades[0]?.id || appState.activeUnidadId,
+        nombre: session.finca,
+        municipio: session.ubicacion || unidades[0]?.municipio || 'Venezuela',
+        codigo_estado: unidades[0]?.codigo_estado || 'VE',
+        vocacion: unidades[0]?.vocacion || 'MIXTA',
+        propietario_nombre: session.nombre,
+        created_at: unidades[0]?.created_at || '',
+        updated_at: unidades[0]?.updated_at || '',
+      }
+    : (unidades[0] ?? null);
 
   const sortedEventos = [...eventos]
     .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
@@ -597,13 +599,13 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
               <span class="truncate">Mini-PKI Hardware · Trazabilidad Offline</span>
             </div>
             <h2 class="mt-2.5 text-xl sm:text-3xl font-bold text-[#1B4332] tracking-tight break-words">
-              ${escapeHtml(activeUnit?.nombre ?? 'Sin Unidad Configurada')}
+              ${escapeHtml(activeUnit?.nombre ?? `Bienvenido(a), ${session?.nombre || 'Productor'}`)}
             </h2>
             <p class="mt-1 text-xs sm:text-sm text-[#556159] leading-relaxed">
               ${
                 activeUnit
                   ? `${escapeHtml(activeUnit.municipio)}, <span class="font-mono font-semibold text-[#B85D3B]">${escapeHtml(activeUnit.codigo_estado)}</span> · Vocación ${escapeHtml(activeUnit.vocacion)} · ${escapeHtml(activeUnit.propietario_nombre)}`
-                  : 'Crea una unidad de producción desde el panel SUPER_ADMIN.'
+                  : 'Tu cuenta es nueva y aún no tiene finca ni pasaportes registrados. Configura tu perfil o emite tu primer pasaporte digital.'
               }
             </p>
           </div>
@@ -1168,11 +1170,12 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       try {
         const res = await fetch('/api/pasaporte', {
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             tipo,
             id,
             actor_email: session?.email ?? '',
+            actor_user_id: session?.credentialId ?? '',
             actor_rol: session?.rol ?? 'PRODUCTOR',
           }),
         });
