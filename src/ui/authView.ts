@@ -297,9 +297,9 @@ export async function mountAuthView(
   }
 
   let activeTab: AuthModeTab = 'login';
-  let selectedRegisterEntity: EntityType | null = null;
+  let selectedRegisterEntity: EntityType | null = 'COMPRADOR';
   let registerProfileConfirmed = false;
-  let selectedRegisterPlan: PlanTier = 'SEMILLA';
+  let selectedRegisterPlan: PlanTier = getDefaultPlanForEntity('COMPRADOR');
   let recoveryStep: 0 | 1 | 2 | 3 = 0;
   let recoveryEmail = '';
   let recoveryResetToken = '';
@@ -453,6 +453,14 @@ export async function mountAuthView(
         <p class="text-[11px] text-center text-[#556159]">
           ¿Solo quieres consultar lotes o comprar en la vitrina pública? Es <strong>100 % gratuito y sin registro</strong>.
         </p>
+
+        <button
+          type="button"
+          data-activate-productive="${params.context}"
+          class="w-full text-center text-[11px] font-medium text-[#556159] hover:text-[#1B4332] underline cursor-pointer"
+        >
+          ¿Eres Finca o Agroindustria? Activa tu cuenta productiva aquí
+        </button>
       </div>
     `;
   };
@@ -1471,6 +1479,28 @@ export async function mountAuthView(
         } else {
           if (!selectedRegisterEntity) return;
           registerProfileConfirmed = true;
+        }
+        render();
+      });
+    });
+
+    // Enlace discreto para activar cuenta productiva (Finca / Agroindustria)
+    root.querySelectorAll<HTMLButtonElement>('[data-activate-productive]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ctx = btn.dataset.activateProductive;
+        feedbackMsg = '';
+        if (ctx === 'onboarding' && pendingOnboarding) {
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            entityType: 'FINCA',
+            planTier: getDefaultPlanForEntity('FINCA'),
+            rolUnidad: 'Productor / Propietario',
+            entityConfirmed: false,
+          };
+        } else {
+          selectedRegisterEntity = 'FINCA';
+          selectedRegisterPlan = getDefaultPlanForEntity('FINCA');
+          registerProfileConfirmed = false;
         }
         render();
       });

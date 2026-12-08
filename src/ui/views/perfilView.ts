@@ -178,6 +178,28 @@ export async function renderPerfilView(
           </form>
         </section>
 
+        <!-- Tarjeta de Activación de Cuenta Productiva (Planes y Validación Documental) -->
+        <section class="agro-card p-5 sm:p-6 bg-gradient-to-br from-[#F4F8F5] via-white to-[#FCFBF8] border border-[#2D6A4F]/25 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <span class="inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">
+                Modo Productivo · Trazabilidad Certificada
+              </span>
+              <h3 class="text-base sm:text-lg font-bold text-[#143022]">¿Tienes una Finca o Agroindustria?</h3>
+              <p class="text-xs text-[#556159]">
+                Activa tu perfil productivo para emitir pasaportes QR/NFC, publicar tu vitrina comercial y gestionar planes con validación documental.
+              </p>
+            </div>
+            <button
+              type="button"
+              id="btn-comprador-activate-productive"
+              class="agro-btn-primary shrink-0 text-xs w-full sm:w-auto"
+            >
+              <span>🚀 Certifica tu Producción / Activar Modo Finca o Empresa</span>
+            </button>
+          </div>
+        </section>
+
         <section class="agro-card p-5 sm:p-6 space-y-4">
           <div>
             <h3 class="text-lg font-bold text-[#1B4332]">🔑 Cambiar Contraseña</h3>
@@ -202,6 +224,161 @@ export async function renderPerfilView(
         </section>
       </div>
     `;
+
+    container.querySelector('#btn-comprador-activate-productive')?.addEventListener('click', () => {
+      document.querySelectorAll('[data-agropass-modal="comprador-upgrade"]').forEach((el) => el.remove());
+
+      const overlay = document.createElement('div');
+      overlay.setAttribute('data-agropass-modal', 'comprador-upgrade');
+      overlay.className =
+        'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/65 backdrop-blur-sm overflow-y-auto overlay-enter';
+
+      const closeModal = () => overlay.remove();
+
+      overlay.innerHTML = `
+        <div class="relative z-10 w-full max-w-lg glass-card !bg-white/98 rounded-3xl shadow-2xl overflow-hidden my-auto modal-enter">
+          <div class="h-1.5 w-full bg-gradient-to-r from-[#1B4332] via-[#2D6A4F] to-[#D4AF37]"></div>
+          <form id="form-comprador-upgrade" class="p-5 sm:p-6 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-900">
+                  Validación Documental y Planes
+                </span>
+                <h3 class="mt-2 text-lg font-bold text-[#143022]">Activar Modo Finca o Empresa</h3>
+                <p class="text-xs text-[#556159]">Completa tus datos documentales y elige el plan inicial para tu unidad productiva.</p>
+              </div>
+              <button type="button" id="btn-close-upgrade-modal" class="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 text-sm font-bold text-[#1F2421] cursor-pointer">✕</button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Tipo de Entidad *</label>
+                <select name="entity_type" id="upgrade-entity-type" class="agro-input text-xs">
+                  <option value="FINCA">🚜 Finca / Productor</option>
+                  <option value="AGROINDUSTRIA">🏭 Agroindustria / B2B</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Plan Inicial *</label>
+                <select name="plan_tier" id="upgrade-plan-tier" class="agro-input text-xs">
+                  <option value="SEMILLA">Plan Semilla (\$0/mes · Hasta 5 pasaportes)</option>
+                  <option value="FINCA_PRO">Plan Finca Pro (\$20/mes · \$15 primeros 3 meses)</option>
+                  <option value="HACIENDA_ULTRA">Hacienda Ultra IA (\$45/mes · Ilimitado + IA)</option>
+                  <option value="AGROINDUSTRIA_B2B">Agroindustria B2B (\$80/mes · Corporativo)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nombre de Finca / Empresa *</label>
+                <input name="finca" type="text" required placeholder="Ej. Hato Las Palmas" class="agro-input text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Ubicación (Estado / Municipio) *</label>
+                <input name="ubicacion" type="text" required placeholder="Ej. Barinas, Pedraza" class="agro-input text-xs" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1" id="upgrade-doc-label">Código Sanitario / Guía INSAI o RIF (Validación Documental)</label>
+              <input name="doc_ref" type="text" placeholder="Ej. J-40123456-7 o INSAI-2026-001" class="agro-input font-mono text-xs" />
+            </div>
+
+            <div class="flex flex-wrap justify-end gap-2 pt-2">
+              <button type="button" id="btn-cancel-upgrade-modal" class="agro-btn-secondary text-xs">Cancelar</button>
+              <button type="submit" id="btn-submit-upgrade-modal" class="agro-btn-primary text-xs">Continuar con Activación</button>
+            </div>
+          </form>
+        </div>
+      `;
+
+      document.body.appendChild(overlay);
+      overlay.querySelector('#btn-close-upgrade-modal')?.addEventListener('click', closeModal);
+      overlay.querySelector('#btn-cancel-upgrade-modal')?.addEventListener('click', closeModal);
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) closeModal();
+      });
+
+      const entitySel = overlay.querySelector<HTMLSelectElement>('#upgrade-entity-type');
+      const planSel = overlay.querySelector<HTMLSelectElement>('#upgrade-plan-tier');
+      entitySel?.addEventListener('change', () => {
+        if (!planSel) return;
+        if (entitySel.value === 'AGROINDUSTRIA') {
+          planSel.value = 'AGROINDUSTRIA_B2B';
+        } else if (planSel.value === 'AGROINDUSTRIA_B2B') {
+          planSel.value = 'SEMILLA';
+        }
+      });
+
+      overlay.querySelector<HTMLFormElement>('#form-comprador-upgrade')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget as HTMLFormElement);
+        const nextEntity = (String(fd.get('entity_type') || 'FINCA') === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA') as 'FINCA' | 'AGROINDUSTRIA';
+        const nextPlan = String(fd.get('plan_tier') || 'SEMILLA');
+        const finca = String(fd.get('finca') || '').trim();
+        const ubicacion = String(fd.get('ubicacion') || '').trim();
+        const docRef = String(fd.get('doc_ref') || '').trim();
+        const submitBtn = overlay.querySelector<HTMLButtonElement>('#btn-submit-upgrade-modal');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Activando perfil...';
+        }
+
+        try {
+          const res = await fetch('/api/empresa', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Email': session.email,
+              'X-User-Id': session.credentialId,
+            },
+            body: JSON.stringify({
+              email: session.email,
+              usuario_id: session.credentialId,
+              nombre: session.nombre,
+              finca,
+              ubicacion,
+              entity_type: nextEntity,
+              plan_tier: nextPlan === 'SEMILLA' ? 'SEMILLA' : (nextEntity === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA_B2B' : 'SEMILLA'),
+              codigo_sanitario: nextEntity === 'FINCA' ? docRef || undefined : undefined,
+              rif: nextEntity === 'AGROINDUSTRIA' ? docRef || undefined : undefined,
+            }),
+          });
+          const payload = (await res.json()) as { ok?: boolean; error?: string };
+          if (!res.ok || !payload.ok) {
+            throw new Error(payload.error || 'No se pudo activar el perfil productivo.');
+          }
+          updateActiveSession({
+            finca,
+            ubicacion,
+            entityType: nextEntity,
+            planTier: nextPlan === 'SEMILLA' ? 'SEMILLA' : session.planTier,
+            rol: 'PRODUCTOR',
+            codigoSanitario: nextEntity === 'FINCA' ? docRef || undefined : undefined,
+            rif: nextEntity === 'AGROINDUSTRIA' ? docRef || undefined : undefined,
+          });
+          closeModal();
+          if (nextPlan === 'FINCA_PRO' || nextPlan === 'HACIENDA_ULTRA' || nextPlan === 'AGROINDUSTRIA_B2B') {
+            void openPaymentCheckoutModal({
+              planTier: nextPlan,
+              billingCycle: 'MONTHLY',
+              promoMonthsUsed: session.promoMonthsUsed ?? 0,
+              onSubmitted: () => void renderPerfilView(container),
+            });
+          } else {
+            pushToast('Perfil productivo activado con Plan Semilla.', 'success');
+            void renderPerfilView(container);
+          }
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : String(err), 'error');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Continuar con Activación';
+          }
+        }
+      });
+    });
 
     container.querySelector<HTMLFormElement>('#form-perfil-comprador')?.addEventListener('submit', async (e) => {
       e.preventDefault();
