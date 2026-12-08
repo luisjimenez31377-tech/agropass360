@@ -19,6 +19,10 @@ import {
   compressAndUploadEnterpriseLogo,
 } from '../logoUploadHelper';
 import {
+  mountInteractiveMapPicker,
+  reverseGeocodeSector,
+} from '../mapPicker';
+import {
   enviarPorNfc,
   isWebNfcAvailable,
   recibirPorNfc,
@@ -37,11 +41,11 @@ import {
   appState,
   buildPublicUrl,
   escapeHtml,
+  hydrateSessionProfileFromTurso,
   isEffectivelyOnline,
-  notifyState,
   pushToast,
-  saveActiveSession,
   shortHash,
+  updateActiveSession,
   type EntityType,
   type PlanTier,
 } from '../state';
@@ -67,8 +71,11 @@ function syncLocalAccountName(email: string, nombre: string): void {
   }
 }
 
-export async function renderPerfilView(container: HTMLElement): Promise<void> {
-  const session = appState.currentSession;
+export async function renderPerfilView(
+  container: HTMLElement,
+  options?: { skipHydrate?: boolean },
+): Promise<void> {
+  let session = appState.currentSession;
   if (!session) {
     container.innerHTML = `
       <div class="agro-card p-6 text-center text-sm text-[#5C645E]">
@@ -76,6 +83,14 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       </div>
     `;
     return;
+  }
+
+  // Hidratar siempre desde Turso al entrar en Perfil para garantizar persistencia entre sesiones
+  if (!options?.skipHydrate && isEffectivelyOnline()) {
+    const hydrated = await hydrateSessionProfileFromTurso(session);
+    if (hydrated) {
+      session = hydrated;
+    }
   }
 
   const db = await getLocalDb();
@@ -157,13 +172,22 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
               <span class="font-mono">${escapeHtml(session.email)}</span> · Rol <span class="font-mono font-bold text-[#7F4F24]">${escapeHtml(session.rol)}</span>${rifActual ? ` · RIF <span class="font-mono font-bold text-[#1B4332]">${escapeHtml(rifActual)}</span>` : codigoSanitarioActual ? ` · Cód. Sanitario <span class="font-mono font-bold text-[#1B4332]">${escapeHtml(codigoSanitarioActual)}</span>` : ''}
             </p>
           </div>
-          <span class="self-start sm:self-center font-mono text-xs px-3 py-1.5 rounded-full border ${
-            onlineNow
-              ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
-              : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
-          }">
-            ${onlineNow ? '● En Línea · Turso + R2' : '● Sin Conexión'}
-          </span>
+          <div class="flex flex-wrap items-center gap-2 self-start sm:self-center">
+            <button
+              type="button"
+              data-action="open-vitrina"
+              class="agro-btn-primary text-xs px-3.5 py-2"
+            >
+              <span>🏪 Ver Vitrina Pública</span>
+            </button>
+            <span class="font-mono text-xs px-3 py-1.5 rounded-full border ${
+              onlineNow
+                ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
+                : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
+            }">
+              ${onlineNow ? '● En Línea · Turso + R2' : '● Sin Conexión'}
+            </span>
+          </div>
         </div>
 
         <!-- Avatar Circular del Logo de la Empresa + Botones Visibles Galería / Cámara -->
@@ -238,13 +262,22 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
               Comparte tu catálogo público y contacto directo sin que tus compradores necesiten iniciar sesión.
             </p>
           </div>
-          ${
-            publicVitrinaUrl
-              ? `<a href="${escapeHtml(publicVitrinaUrl)}" target="_blank" rel="noopener noreferrer" class="agro-btn-secondary text-xs w-full sm:w-auto">
-                  <span>🌐 Abrir Vitrina Pública</span>
-                </a>`
-              : ''
-          }
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-action="open-vitrina"
+              class="agro-btn-primary text-xs w-full sm:w-auto"
+            >
+              <span>🏪 ${publicVitrinaUrl ? 'Ver Vitrina Pública' : 'Ir al Mercado Público'}</span>
+            </button>
+            ${
+              publicVitrinaUrl
+                ? `<a href="${escapeHtml(publicVitrinaUrl)}" target="_blank" rel="noopener noreferrer" class="agro-btn-secondary text-xs w-full sm:w-auto">
+                    <span>↗️ Enlace Externo</span>
+                  </a>`
+                : ''
+            }
+          </div>
         </div>
 
         ${
@@ -477,35 +510,47 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
             </div>
           </div>
 
-          <!-- Geolocalización GPS Opcional -->
-          <div class="p-4 rounded-2xl bg-white/75 border border-stone-200/80 space-y-3">
+          <!-- Selector de Mapa Interactivo Embebido (Leaflet + OpenStreetMap) -->
+          <div class="p-4 rounded-2xl bg-white/85 border border-stone-200/90 space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <label class="text-xs font-bold uppercase tracking-wide text-[#143022]">
-                Geolocalización GPS (opcional)
-              </label>
+              <div>
+                <label class="text-xs font-bold uppercase tracking-wide text-[#143022]">
+                  🗺️ Ubicación Exacta en Mapa Embebido (OpenStreetMap)
+                </label>
+                <p class="text-[11px] text-[#556159]">
+                  Toca o arrastra el pin en el mapa, o usa tu GPS actual para fijar la ubicación exacta de tu finca sin salir de la app.
+                </p>
+              </div>
               <button
                 type="button"
                 id="btn-perfil-gps"
-                class="px-3 py-1.5 rounded-xl bg-[#0f3d24]/10 hover:bg-[#0f3d24]/18 text-[#0f3d24] text-xs font-bold transition cursor-pointer"
+                class="shrink-0 px-3.5 py-2 rounded-xl bg-[#1b4332] hover:bg-[#143022] text-white text-xs font-bold transition cursor-pointer active:scale-[0.98]"
               >
-                📍 Capturar Ubicación GPS Actual
+                📍 Usar mi GPS actual
               </button>
             </div>
-            <p id="perfil-gps-status" class="text-[11px] font-mono ${latitudActual !== null && longitudActual !== null ? 'text-emerald-800' : 'text-[#556159]'}">
+
+            <div
+              id="perfil-map-picker"
+              class="w-full h-64 rounded-2xl overflow-hidden border border-[#143022]/15 bg-[#E9F2EC] z-0"
+            ></div>
+
+            <p id="perfil-gps-status" class="text-[11px] font-mono ${latitudActual !== null && longitudActual !== null ? 'text-emerald-800 font-semibold' : 'text-[#556159]'}">
               ${
                 latitudActual !== null && longitudActual !== null
-                  ? `✔ Coordenadas: ${latitudActual.toFixed(5)}, ${longitudActual.toFixed(5)}`
-                  : 'Sin coordenadas GPS capturadas (solo se muestra tu ubicación manual).'
+                  ? `✔ Coordenadas fijadas: Lat ${latitudActual.toFixed(6)}, Lng ${longitudActual.toFixed(6)}`
+                  : 'Toca en el mapa o pulsa "Usar mi GPS actual" para fijar coordenadas exactas.'
               }
             </p>
             <label class="flex items-center gap-2 text-xs text-[#3C4B42] cursor-pointer">
               <input
                 type="checkbox"
+                id="input-ubicacion-publica"
                 name="ubicacion_publica"
                 ${ubicacionPublicaActual ? 'checked' : ''}
                 class="rounded border-stone-300 text-emerald-700 focus:ring-emerald-700"
               />
-              <span>Autorizar mostrar ubicación exacta en la vitrina pública</span>
+              <span>Mostrar este mapa embebido de ubicación en mi vitrina pública y pasaportes</span>
             </label>
           </div>
 
@@ -868,9 +913,14 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         // Guardar de inmediato en Turso (POST /api/empresa)
         const saveRes = await fetch('/api/empresa', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': session.email,
+            'X-User-Id': session.credentialId,
+          },
           body: JSON.stringify({
             email: session.email,
+            usuario_id: session.credentialId,
             nombre: session.nombre,
             finca: fincaActual || undefined,
             ubicacion: ubicacionActual || undefined,
@@ -884,12 +934,9 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           throw new Error(savePayload.error || 'El logo subió a R2 pero no se pudo guardar en Turso.');
         }
 
-        saveActiveSession({
-          ...session,
+        updateActiveSession({
           logoEmpresaUrl: uploaded.urlR2,
         });
-        appState.activeTab = 'perfil';
-        notifyState();
 
         if (statusEl) {
           statusEl.textContent = `✔ Logo guardado en R2 y Turso (${uploaded.sizeKb.toFixed(1)} KB WebP). Ya visible en tu vitrina pública.`;
@@ -905,21 +952,63 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     });
   });
 
-  // Captura opcional de coordenadas GPS del equipo en Perfil
+  // Mapa Interactivo Embebido (Leaflet + OpenStreetMap) — Sin salir a Google Maps
+  const mapContainer = container.querySelector<HTMLElement>('#perfil-map-picker');
+  const gpsStatusEl = container.querySelector<HTMLElement>('#perfil-gps-status');
+  const ubicacionInputEl = container.querySelector<HTMLInputElement>('input[name="ubicacion"]');
+  const publicGpsCheckbox = container.querySelector<HTMLInputElement>('#input-ubicacion-publica');
+
+  const onCoordinatesPicked = (lat: number, lng: number, autoSuggestSector: boolean): void => {
+    stagedLat = lat;
+    stagedLng = lng;
+    if (gpsStatusEl) {
+      gpsStatusEl.textContent = `✔ Coordenadas fijadas: Lat ${lat.toFixed(6)}, Lng ${lng.toFixed(6)} (pulsa Guardar Cambios)`;
+      gpsStatusEl.className = 'text-[11px] font-mono text-emerald-800 font-semibold';
+    }
+    if (publicGpsCheckbox && !publicGpsCheckbox.checked) {
+      publicGpsCheckbox.checked = true;
+    }
+    if (autoSuggestSector && ubicacionInputEl && !ubicacionInputEl.value.trim()) {
+      void reverseGeocodeSector(lat, lng).then((sector) => {
+        if (sector && ubicacionInputEl && !ubicacionInputEl.value.trim()) {
+          ubicacionInputEl.value = sector;
+        }
+      });
+    }
+  };
+
+  const mapController = mapContainer
+    ? mountInteractiveMapPicker({
+        container: mapContainer,
+        lat: stagedLat,
+        lng: stagedLng,
+        label: escapeHtml(fincaActual || session.nombre),
+        onChange: (lat, lng) => {
+          onCoordinatesPicked(lat, lng, true);
+        },
+      })
+    : null;
+
+  // Botón "Usar mi GPS actual" -> Centra el pin en el mapa embebido
   container.querySelector('#btn-perfil-gps')?.addEventListener('click', async () => {
-    const statusEl = container.querySelector<HTMLElement>('#perfil-gps-status');
-    if (statusEl) statusEl.textContent = 'Solicitando señal GPS del dispositivo…';
+    if (gpsStatusEl) {
+      gpsStatusEl.textContent = 'Solicitando señal GPS del dispositivo…';
+      gpsStatusEl.className = 'text-[11px] font-mono text-amber-800';
+    }
     try {
       const pos = await captureCurrentGpsPosition();
-      stagedLat = pos.latitud;
-      stagedLng = pos.longitud;
-      if (statusEl) {
-        statusEl.textContent = `✔ Coordenadas capturadas: ${pos.latitud.toFixed(5)}, ${pos.longitud.toFixed(5)}`;
+      if (mapController) {
+        mapController.setPosition(pos.latitud, pos.longitud, 16);
+      } else {
+        onCoordinatesPicked(pos.latitud, pos.longitud, true);
       }
-      pushToast('Ubicación GPS capturada. Pulsa Guardar Cambios para conservarla.', 'success');
+      pushToast('GPS centrado en el mapa. Ajusta el pin si deseas y pulsa Guardar Cambios.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo obtener ubicación GPS.';
-      if (statusEl) statusEl.textContent = msg;
+      if (gpsStatusEl) {
+        gpsStatusEl.textContent = msg;
+        gpsStatusEl.className = 'text-[11px] font-mono text-amber-800';
+      }
       pushToast(msg, 'info');
     }
   });
@@ -946,9 +1035,11 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           headers: {
             'Content-Type': 'application/json',
             'X-User-Email': session.email,
+            'X-User-Id': session.credentialId,
           },
           body: JSON.stringify({
             email: session.email,
+            usuario_id: session.credentialId,
             entity_type: entityTypeActual,
             plan_tier: nextPlan,
           }),
@@ -963,15 +1054,12 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         }
 
         const confirmedPlan = payload.empresa?.plan_tier ?? nextPlan;
-        saveActiveSession({
-          ...session,
+        updateActiveSession({
           entityType: payload.empresa?.entity_type ?? entityTypeActual,
           planTier: confirmedPlan,
         });
-        appState.activeTab = 'perfil';
-        notifyState();
         pushToast(`✔ ${getPlanLabel(confirmedPlan)} activado en modo MVP.`, 'success');
-        void renderPerfilView(container);
+        void renderPerfilView(container, { skipHydrate: true });
       } catch (err) {
         btn.disabled = false;
         btn.textContent = originalText;
@@ -1015,15 +1103,17 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       const nowIso = new Date().toISOString();
       let syncedSlug = session.empresaSlug;
 
-      // Sincronizar datos comerciales, perfil de entidad, logo R2 y GPS en Turso
+      // Sincronizar datos comerciales, perfil de entidad, logo R2 y coordenadas del mapa en Turso
       const apiRes = await fetch('/api/empresa', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-User-Email': session.email,
+          'X-User-Id': session.credentialId,
         },
         body: JSON.stringify({
           email: session.email,
+          usuario_id: session.credentialId,
           nombre: nuevoNombre,
           finca: nuevaFinca,
           ubicacion: nuevaUbicacion,
@@ -1041,6 +1131,8 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           sector_industrial: isAgroindustria ? nuevoSectorIndustrial || undefined : undefined,
           latitud: stagedLat,
           longitud: stagedLng,
+          latitude: stagedLat,
+          longitude: stagedLng,
           ubicacion_publica: nuevaUbicacionPublica ? 1 : 0,
         }),
       });
@@ -1055,6 +1147,11 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           codigo_sanitario?: string | null;
           rif?: string | null;
           sector_industrial?: string | null;
+          latitud?: number | null;
+          longitud?: number | null;
+          latitude?: number | null;
+          longitude?: number | null;
+          ubicacion_publica?: number;
         };
       };
       if (!apiRes.ok || !apiPayload.ok) {
@@ -1063,6 +1160,11 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       if (apiPayload.empresa?.empresa_slug) {
         syncedSlug = apiPayload.empresa.empresa_slug;
       }
+
+      const persistedLat =
+        apiPayload.empresa?.latitud ?? apiPayload.empresa?.latitude ?? stagedLat;
+      const persistedLng =
+        apiPayload.empresa?.longitud ?? apiPayload.empresa?.longitude ?? stagedLng;
 
       // Actualizar Unidad de Producción local
       if (unidad && nuevaFinca) {
@@ -1096,8 +1198,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
 
       syncLocalAccountName(session.email, nuevoNombre);
 
-      saveActiveSession({
-        ...session,
+      updateActiveSession({
         nombre: nuevoNombre,
         telefono: nuevoTelefono,
         finca: nuevaFinca,
@@ -1115,17 +1216,15 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         sectorIndustrial: isAgroindustria
           ? apiPayload.empresa?.sector_industrial || nuevoSectorIndustrial || undefined
           : undefined,
-        latitud: stagedLat,
-        longitud: stagedLng,
+        latitud: persistedLat,
+        longitud: persistedLng,
         ubicacionPublica: nuevaUbicacionPublica,
         empresaSlug: syncedSlug,
       });
-      appState.activeTab = 'perfil';
-      notifyState();
 
-      lastProfileFeedback = 'Perfil y vitrina pública sincronizados en Turso.';
+      lastProfileFeedback = 'Perfil, ubicación en mapa y vitrina pública sincronizados en Turso.';
       pushToast('Datos comerciales y vitrina pública actualizados.', 'success');
-      void renderPerfilView(container);
+      void renderPerfilView(container, { skipHydrate: true });
     } catch (err) {
       pushToast(
         `Error guardando perfil: ${err instanceof Error ? err.message : String(err)}`,

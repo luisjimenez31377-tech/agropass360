@@ -1,6 +1,7 @@
 import { renderInstitutionalFooter } from '../institutionalFooter';
 import { renderAgroPassEmblem } from '../logo';
-import { escapeHtml } from '../state';
+import { mountReadOnlyMiniMap } from '../mapPicker';
+import { escapeHtml, getActiveSession } from '../state';
 
 interface PublicEmpresaData {
   finca: string;
@@ -100,9 +101,7 @@ export async function mountPublicEmpresaView(
       Number.isFinite(empresa.latitud) &&
       typeof empresa.longitud === 'number' &&
       Number.isFinite(empresa.longitud);
-    const mapsHref = hasPublicMapCoords
-      ? `https://www.google.com/maps?q=${empresa.latitud},${empresa.longitud}`
-      : null;
+    const hasActiveUser = Boolean(getActiveSession());
 
     const initials = empresa.finca
       .trim()
@@ -127,7 +126,7 @@ export async function mountPublicEmpresaView(
               href="/"
               class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
             >
-              <span>Acceder al Panel</span>
+              <span>${hasActiveUser ? '← Volver al Panel' : 'Acceder al Panel'}</span>
             </a>
           </div>
         </header>
@@ -206,13 +205,6 @@ export async function mountPublicEmpresaView(
                     : ''
                 }
                 ${
-                  mapsHref
-                    ? `<a href="${escapeHtml(mapsHref)}" target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#d4af37]/20 hover:bg-[#d4af37]/30 border border-[#d4af37]/60 text-[#143022] text-xs font-bold shadow-xs transition-all duration-200 active:scale-[0.98]">
-                        <span>🗺️</span><span>Ver Ubicación en Mapa</span>
-                      </a>`
-                    : ''
-                }
-                ${
                   mailHref
                     ? `<a href="${escapeHtml(mailHref)}" class="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/85 hover:bg-white border border-[#143022]/15 text-[#143022] text-xs font-bold transition-all duration-200 active:scale-[0.98]">
                         <span>✉️</span><span>Correo</span>
@@ -227,6 +219,20 @@ export async function mountPublicEmpresaView(
                     : ''
                 }
               </div>
+
+              ${
+                hasPublicMapCoords
+                  ? `
+                <div class="pt-3 border-t border-[#143022]/10 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-[#143022]">🗺️ Ubicación Georreferenciada (OpenStreetMap)</span>
+                    <span class="text-[11px] font-mono text-[#556159]">${(empresa.latitud as number).toFixed(5)}, ${(empresa.longitud as number).toFixed(5)}</span>
+                  </div>
+                  <div id="public-empresa-minimap" class="w-full h-56 sm:h-64 rounded-2xl overflow-hidden border border-[#143022]/15 z-0"></div>
+                </div>
+              `
+                  : ''
+              }
             </div>
           </section>
 
@@ -315,6 +321,19 @@ export async function mountPublicEmpresaView(
         </div>
       </div>
     `;
+
+    if (hasPublicMapCoords) {
+      const miniMapEl = root.querySelector<HTMLElement>('#public-empresa-minimap');
+      if (miniMapEl) {
+        mountReadOnlyMiniMap({
+          container: miniMapEl,
+          lat: empresa.latitud as number,
+          lng: empresa.longitud as number,
+          popupTitle: escapeHtml(empresa.finca),
+          popupSubtitle: escapeHtml(empresa.ubicacion || 'Venezuela'),
+        });
+      }
+    }
   } catch (err) {
     root.innerHTML = `
       <div class="min-h-screen w-full flex items-center justify-center p-6">

@@ -16,11 +16,13 @@
     "@noble/post-quantum": "^0.7.1",
     "html5-qrcode": "^2.3.8",
     "idb": "^8.0.0",
+    "leaflet": "^1.9.4",
     "nodemailer": "^10.6.4",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
+    "@types/leaflet": "^1.9.23",
     "@types/nodemailer": "^8.0.2",
     "@types/qrcode": "^1.5.5",
     "tailwindcss": "^4.0.0",

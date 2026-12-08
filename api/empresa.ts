@@ -49,6 +49,8 @@ interface EmpresaUpsertBody {
   unidad_id?: string;
   latitud?: number | null;
   longitud?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
   ubicacion_publica?: number | boolean;
   entity_type?: string;
   plan_tier?: string;
@@ -104,6 +106,8 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN unidad_id TEXT`,
     `ALTER TABLE usuarios ADD COLUMN latitud REAL`,
     `ALTER TABLE usuarios ADD COLUMN longitud REAL`,
+    `ALTER TABLE usuarios ADD COLUMN latitude REAL`,
+    `ALTER TABLE usuarios ADD COLUMN longitude REAL`,
     `ALTER TABLE usuarios ADD COLUMN ubicacion_publica INTEGER DEFAULT 0`,
     `ALTER TABLE usuarios ADD COLUMN entity_type TEXT DEFAULT 'FINCA'`,
     `ALTER TABLE usuarios ADD COLUMN plan_tier TEXT DEFAULT 'SEMILLA'`,
@@ -195,13 +199,46 @@ function extractSlugFromRequest(req: VercelRequestLike): string {
   return '';
 }
 
+function extractQueryParam(req: VercelRequestLike, name: string): string {
+  const qVal = req.query?.[name];
+  if (typeof qVal === 'string' && qVal.trim()) {
+    return qVal.trim();
+  }
+  if (Array.isArray(qVal) && qVal[0]) {
+    return qVal[0].trim();
+  }
+  if (req.url) {
+    try {
+      const parsed = new URL(req.url, 'https://agropass360.vercel.app');
+      const param = parsed.searchParams.get(name);
+      if (param?.trim()) return param.trim();
+    } catch {
+      // ignore URL parse error
+    }
+  }
+  return '';
+}
+
+function parseFiniteCoord(primary: unknown, fallback: unknown): number | null {
+  const candidate = primary !== undefined && primary !== null ? primary : fallback;
+  if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
+  if (typeof candidate === 'string' && candidate.trim() !== '') {
+    const num = Number(candidate);
+    if (Number.isFinite(num)) return num;
+  }
+  return null;
+}
+
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
 ): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-User-Email, X-Actor-Email, X-User-Id',
+  );
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method === 'OPTIONS') {
@@ -213,9 +250,9 @@ export default async function handler(
   const tursoToken = (process.env.TURSO_AUTH_TOKEN ?? '').trim().replace(/^["']|["']$/g, '').trim();
 
   // ==========================================================================
-  // POST /api/empresa — Onboarding y actualización de datos comerciales
+  // POST / PUT /api/empresa — Onboarding y actualización de datos comerciales
   // ==========================================================================
-  if (req.method === 'POST') {
+  if (req.method === 'POST' || req.method === 'PUT') {
     let body: EmpresaUpsertBody;
     try {
       body = await readJsonBody(req);
@@ -224,9 +261,14 @@ export default async function handler(
       return;
     }
 
-    const email = sanitizeEmail(body.email);
-    const actorEmail = sanitizeEmail(body.actor_email || getHeaderValue(req, 'x-actor-email') || email);
-    const actorUserId = sanitizeText(body.usuario_id, 128);
+    const email = sanitizeEmail(body.email || getHeaderValue(req, 'x-user-email'));
+    const actorEmail = sanitizeEmail(
+      body.actor_email ||
+        getHeaderValue(req, 'x-actor-email') ||
+        getHeaderValue(req, 'x-user-email') ||
+        email,
+    );
+    const actorUserId = sanitizeText(body.usuario_id || getHeaderValue(req, 'x-user-id'), 128);
     const nombre = sanitizeText(body.nombre, 160);
     const finca = sanitizeText(body.finca, 180);
     const ubicacion = sanitizeText(body.ubicacion, 180);
@@ -237,10 +279,8 @@ export default async function handler(
     const logoEmpresaUrl = sanitizeUrl(body.logo_empresa_url, 600);
     const rolUnidad = sanitizeText(body.rol_unidad ?? 'Productor / Propietario', 100) || 'Productor / Propietario';
     const unidadId = sanitizeOptionalText(body.unidad_id, 128);
-    const latitud =
-      typeof body.latitud === 'number' && Number.isFinite(body.latitud) ? body.latitud : null;
-    const longitud =
-      typeof body.longitud === 'number' && Number.isFinite(body.longitud) ? body.longitud : null;
+    const latitud = parseFiniteCoord(body.latitud, body.latitude);
+    const longitud = parseFiniteCoord(body.longitud, body.longitude);
     const ubicacionPublica =
       body.ubicacion_publica === true || body.ubicacion_publica === 1 ? 1 : 0;
     const rawEntityProvided = body.entity_type !== undefined && body.entity_type !== null && String(body.entity_type).trim() !== '';
@@ -430,7 +470,10 @@ export default async function handler(
       if (!allowedRate) return;
 
       const existing = await client.execute({
-        sql: `SELECT id, nombre, rol, empresa_slug, unidad_id, entity_type, plan_tier FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+        sql: `SELECT id, nombre, rol, empresa_slug, unidad_id, entity_type, plan_tier,
+                     logo_empresa_url, latitud, longitud, latitude, longitude,
+                     codigo_sanitario, rif, sector_industrial
+              FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
         args: [email],
       });
 
@@ -501,10 +544,41 @@ export default async function handler(
         resolvedEntityType,
       );
 
+      const prevLat =
+        existing.rows.length > 0
+          ? parseFiniteCoord(existing.rows[0].latitud, existing.rows[0].latitude)
+          : null;
+      const prevLng =
+        existing.rows.length > 0
+          ? parseFiniteCoord(existing.rows[0].longitud, existing.rows[0].longitude)
+          : null;
+      const finalLat = latitud ?? prevLat;
+      const finalLng = longitud ?? prevLng;
+      const finalLogoUrl =
+        logoEmpresaUrl ||
+        (existing.rows.length > 0 && existing.rows[0].logo_empresa_url
+          ? String(existing.rows[0].logo_empresa_url)
+          : null);
+      const finalCodigoSanitario =
+        codigoSanitario ||
+        (existing.rows.length > 0 && existing.rows[0].codigo_sanitario
+          ? String(existing.rows[0].codigo_sanitario)
+          : null);
+      const finalRif =
+        rif ||
+        (existing.rows.length > 0 && existing.rows[0].rif ? String(existing.rows[0].rif) : null);
+      const finalSectorIndustrial =
+        sectorIndustrial ||
+        (existing.rows.length > 0 && existing.rows[0].sector_industrial
+          ? String(existing.rows[0].sector_industrial)
+          : null);
+      let finalUnidadIdResolved = unidadId;
+      let finalNombreResolved = nombre || email.split('@')[0];
+
       if (existing.rows.length > 0) {
         const userId = String(existing.rows[0].id);
-        const finalNombre = nombre || String(existing.rows[0].nombre ?? email.split('@')[0]);
-        const finalUnidadId =
+        finalNombreResolved = nombre || String(existing.rows[0].nombre ?? email.split('@')[0]);
+        finalUnidadIdResolved =
           unidadId || (existing.rows[0].unidad_id ? String(existing.rows[0].unidad_id) : null);
 
         await client.execute({
@@ -513,8 +587,10 @@ export default async function handler(
                     sitio_web = ?, descripcion_empresa = ?, empresa_slug = ?,
                     logo_empresa_url = COALESCE(?, logo_empresa_url),
                     rol_unidad = ?, unidad_id = COALESCE(?, unidad_id),
-                    latitud = COALESCE(?, latitud),
-                    longitud = COALESCE(?, longitud),
+                    latitud = ?,
+                    longitud = ?,
+                    latitude = ?,
+                    longitude = ?,
                     ubicacion_publica = ?,
                     entity_type = ?,
                     plan_tier = ?,
@@ -524,7 +600,7 @@ export default async function handler(
                     updated_at = ?
                 WHERE id = ?`,
           args: [
-            finalNombre,
+            finalNombreResolved,
             finca,
             ubicacion,
             telefono,
@@ -534,9 +610,11 @@ export default async function handler(
             empresaSlug,
             logoEmpresaUrl,
             rolUnidad,
-            finalUnidadId,
-            latitud,
-            longitud,
+            finalUnidadIdResolved,
+            finalLat,
+            finalLng,
+            finalLat,
+            finalLng,
             ubicacionPublica,
             resolvedEntityType,
             resolvedPlanTier,
@@ -553,14 +631,14 @@ export default async function handler(
           sql: `INSERT INTO usuarios (
             id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
             sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
-            unidad_id, latitud, longitud, ubicacion_publica,
+            unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
             entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
             created_at, updated_at
-          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             newId,
             email,
-            nombre || email.split('@')[0],
+            finalNombreResolved,
             finca,
             ubicacion,
             telefono,
@@ -571,8 +649,10 @@ export default async function handler(
             logoEmpresaUrl,
             rolUnidad,
             unidadId,
-            latitud,
-            longitud,
+            finalLat,
+            finalLng,
+            finalLat,
+            finalLng,
             ubicacionPublica,
             resolvedEntityType,
             resolvedPlanTier,
@@ -590,7 +670,7 @@ export default async function handler(
         persistedInTurso: true,
         empresa: {
           email,
-          nombre: nombre || email.split('@')[0],
+          nombre: finalNombreResolved,
           finca,
           ubicacion,
           telefono,
@@ -598,17 +678,19 @@ export default async function handler(
           sitio_web: sitioWeb,
           descripcion_empresa: descripcionEmpresa,
           empresa_slug: empresaSlug,
-          logo_empresa_url: logoEmpresaUrl,
+          logo_empresa_url: finalLogoUrl,
           rol_unidad: rolUnidad,
-          unidad_id: unidadId,
-          latitud,
-          longitud,
+          unidad_id: finalUnidadIdResolved,
+          latitud: finalLat,
+          longitud: finalLng,
+          latitude: finalLat,
+          longitude: finalLng,
           ubicacion_publica: ubicacionPublica,
           entity_type: resolvedEntityType,
           plan_tier: resolvedPlanTier,
-          codigo_sanitario: codigoSanitario,
-          rif,
-          sector_industrial: sectorIndustrial,
+          codigo_sanitario: finalCodigoSanitario,
+          rif: finalRif,
+          sector_industrial: finalSectorIndustrial,
         },
       });
     } catch (err) {
@@ -623,16 +705,25 @@ export default async function handler(
   }
 
   // ==========================================================================
-  // GET /api/empresa?slug=<slug> — Vitrina pública sin autenticación
+  // GET /api/empresa
+  //   a) ?email=<email>  -> Hidratación de perfil persistido del usuario en Turso
+  //   b) ?scope=market   -> Directorio / Mercado público de vitrinas y lotes
+  //   c) ?slug=<slug>    -> Vitrina pública de una finca/empresa sin autenticación
   // ==========================================================================
   if (req.method !== 'GET') {
-    res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET o POST.' });
+    res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET, POST o PUT.' });
     return;
   }
 
+  const queryEmail = sanitizeEmail(extractQueryParam(req, 'email'));
+  const queryScope = extractQueryParam(req, 'scope').toLowerCase();
   const slug = extractSlugFromRequest(req);
-  if (!slug) {
-    res.status(400).json({ ok: false, error: 'Falta el parámetro `slug` de la empresa.' });
+
+  if (!queryEmail && queryScope !== 'market' && !slug) {
+    res.status(400).json({
+      ok: false,
+      error: 'Falta el parámetro `slug`, `email` o `scope=market`.',
+    });
     return;
   }
 
@@ -658,13 +749,213 @@ export default async function handler(
       tier: 'READ',
       endpoint: '/api/empresa',
       client,
+      actorHint: queryEmail || undefined,
     });
     if (!allowedRead) return;
+
+    // ------------------------------------------------------------------------
+    // a) GET /api/empresa?email=<email> — Perfil completo persistido en Turso
+    // ------------------------------------------------------------------------
+    if (queryEmail) {
+      const actorEmail = sanitizeEmail(
+        getHeaderValue(req, 'x-user-email') || getHeaderValue(req, 'x-actor-email') || queryEmail,
+      );
+      const actorUserId = sanitizeText(getHeaderValue(req, 'x-user-id'), 128);
+      const ownership = await verifyStrictResourceOwnership({
+        client,
+        endpoint: '/api/empresa',
+        method: 'GET',
+        actorEmail,
+        actorUserId,
+        targetOwnerEmail: queryEmail,
+        resourceDesc: `lectura de perfil (${queryEmail})`,
+      });
+      if (!ownership.allowed) {
+        res.status(403).json({
+          ok: false,
+          code: 'IDOR_FORBIDDEN',
+          error: 'No tienes autorización para consultar el perfil privado de otra cuenta.',
+        });
+        return;
+      }
+
+      const profileRes = await client.execute({
+        sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto, sitio_web,
+                     descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
+                     unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
+              FROM usuarios
+              WHERE LOWER(email) = ?
+              LIMIT 1`,
+        args: [queryEmail],
+      });
+
+      if (profileRes.rows.length === 0) {
+        res.status(200).json({ ok: true, found: false, empresa: null });
+        return;
+      }
+
+      const row = profileRes.rows[0];
+      const resolvedLat = parseFiniteCoord(row.latitud, row.latitude);
+      const resolvedLng = parseFiniteCoord(row.longitud, row.longitude);
+      const resolvedEntity = normalizeEntityType(row.entity_type);
+      const resolvedPlan = normalizePlanTierForEntity(row.plan_tier, resolvedEntity);
+
+      res.status(200).json({
+        ok: true,
+        found: true,
+        empresa: {
+          id: String(row.id),
+          email: String(row.email),
+          nombre: row.nombre ? String(row.nombre) : '',
+          rol: row.rol ? String(row.rol) : 'PRODUCTOR',
+          finca: row.finca ? String(row.finca) : null,
+          ubicacion: row.ubicacion ? String(row.ubicacion) : null,
+          telefono: row.telefono ? String(row.telefono) : null,
+          correo_contacto: row.correo_contacto ? String(row.correo_contacto) : null,
+          sitio_web: row.sitio_web ? String(row.sitio_web) : null,
+          descripcion_empresa: row.descripcion_empresa ? String(row.descripcion_empresa) : null,
+          empresa_slug: row.empresa_slug ? String(row.empresa_slug) : null,
+          logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url) : null,
+          rol_unidad: row.rol_unidad ? String(row.rol_unidad) : null,
+          unidad_id: row.unidad_id ? String(row.unidad_id) : null,
+          latitud: resolvedLat,
+          longitud: resolvedLng,
+          latitude: resolvedLat,
+          longitude: resolvedLng,
+          ubicacion_publica: Number(row.ubicacion_publica ?? 0) === 1 ? 1 : 0,
+          entity_type: resolvedEntity,
+          plan_tier: resolvedPlan,
+          codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario) : null,
+          rif: row.rif ? String(row.rif) : null,
+          sector_industrial: row.sector_industrial ? String(row.sector_industrial) : null,
+        },
+      });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // b) GET /api/empresa?scope=market — Vitrina Pública / Mercado General
+    // ------------------------------------------------------------------------
+    if (queryScope === 'market') {
+      const empRes = await client.execute({
+        sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
+                     descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
+                     unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
+              FROM usuarios
+              WHERE empresa_slug IS NOT NULL AND TRIM(empresa_slug) != ''
+                AND finca IS NOT NULL AND TRIM(finca) != ''
+              ORDER BY updated_at DESC
+              LIMIT 40`,
+        args: [],
+      });
+
+      const empresas = empRes.rows.map((row) => {
+        const isPublicGps = Number(row.ubicacion_publica ?? 0) === 1;
+        const resolvedLat = parseFiniteCoord(row.latitud, row.latitude);
+        const resolvedLng = parseFiniteCoord(row.longitud, row.longitude);
+        const publicEntityType = normalizeEntityType(row.entity_type);
+        const publicPlanTier = normalizePlanTierForEntity(row.plan_tier, publicEntityType);
+        return {
+          finca: String(row.finca ?? ''),
+          propietario_nombre: String(row.nombre ?? ''),
+          rol_unidad: row.rol_unidad ? String(row.rol_unidad) : 'Productor / Propietario',
+          ubicacion: String(row.ubicacion ?? ''),
+          telefono: row.telefono ? String(row.telefono) : null,
+          correo_contacto: row.correo_contacto ? String(row.correo_contacto) : null,
+          sitio_web: row.sitio_web ? String(row.sitio_web) : null,
+          descripcion_empresa: row.descripcion_empresa ? String(row.descripcion_empresa) : null,
+          empresa_slug: String(row.empresa_slug ?? ''),
+          logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url) : null,
+          ubicacion_publica: isPublicGps ? 1 : 0,
+          latitud: isPublicGps ? resolvedLat : null,
+          longitud: isPublicGps ? resolvedLng : null,
+          latitude: isPublicGps ? resolvedLat : null,
+          longitude: isPublicGps ? resolvedLng : null,
+          entity_type: publicEntityType,
+          plan_tier: publicPlanTier,
+        };
+      });
+
+      const marketAnimales: Array<Record<string, unknown>> = [];
+      const marketLotes: Array<Record<string, unknown>> = [];
+
+      try {
+        const aRes = await client.execute({
+          sql: `SELECT a.id, a.especie, a.nombre, a.identificador_visual, a.raza, a.proposito,
+                       a.estado_sanitario, a.peso_actual_kg,
+                       (SELECT e.url_r2 FROM evidencias_multimedia e
+                        WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
+                        ORDER BY e.created_at DESC LIMIT 1) AS foto_url
+                FROM animales a
+                WHERE COALESCE(a.publico_vitrina, 1) = 1
+                ORDER BY a.updated_at DESC
+                LIMIT 24`,
+          args: [],
+        });
+        for (const r of aRes.rows) {
+          marketAnimales.push({
+            id: String(r.id),
+            especie: String(r.especie ?? 'BOVINO'),
+            nombre: r.nombre ? String(r.nombre) : null,
+            identificador_visual: String(r.identificador_visual ?? ''),
+            raza: String(r.raza ?? ''),
+            proposito: String(r.proposito ?? ''),
+            estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
+            peso_actual_kg:
+              r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
+                ? Number(r.peso_actual_kg)
+                : null,
+            foto_url: r.foto_url ? String(r.foto_url) : null,
+          });
+        }
+      } catch {
+        // ignore if table empty
+      }
+
+      try {
+        const lRes = await client.execute({
+          sql: `SELECT l.id, l.codigo_lote, l.rubro, l.variedad, l.superficie_ha,
+                       l.estado_lote, l.fecha_siembra,
+                       (SELECT e.url_r2 FROM evidencias_multimedia e
+                        WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
+                        ORDER BY e.created_at DESC LIMIT 1) AS foto_url
+                FROM lotes_cultivo l
+                WHERE COALESCE(l.publico_vitrina, 1) = 1
+                ORDER BY l.updated_at DESC
+                LIMIT 24`,
+          args: [],
+        });
+        for (const r of lRes.rows) {
+          marketLotes.push({
+            id: String(r.id),
+            codigo_lote: String(r.codigo_lote ?? ''),
+            rubro: String(r.rubro ?? ''),
+            variedad: r.variedad ? String(r.variedad) : null,
+            superficie_ha: Number(r.superficie_ha ?? 0),
+            estado_lote: String(r.estado_lote ?? 'ACTIVO'),
+            fecha_siembra: String(r.fecha_siembra ?? ''),
+            foto_url: r.foto_url ? String(r.foto_url) : null,
+          });
+        }
+      } catch {
+        // ignore if table empty
+      }
+
+      res.status(200).json({
+        ok: true,
+        empresas,
+        animales: marketAnimales,
+        lotes: marketLotes,
+      });
+      return;
+    }
 
     const userRes = await client.execute({
       sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
                    descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
-                   unidad_id, latitud, longitud, ubicacion_publica,
+                   unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
                    entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
             FROM usuarios
             WHERE LOWER(empresa_slug) = ?
@@ -680,8 +971,8 @@ export default async function handler(
     const row = userRes.rows[0];
     const unidadId = row.unidad_id ? String(row.unidad_id) : null;
     const isPublicGps = Number(row.ubicacion_publica ?? 0) === 1;
-    const rawLat = row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null;
-    const rawLng = row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null;
+    const rawLat = parseFiniteCoord(row.latitud, row.latitude);
+    const rawLng = parseFiniteCoord(row.longitud, row.longitude);
 
     const publicEntityType = normalizeEntityType(row.entity_type);
     const publicPlanTier = normalizePlanTierForEntity(row.plan_tier, publicEntityType);
@@ -698,8 +989,10 @@ export default async function handler(
       empresa_slug: String(row.empresa_slug ?? slug),
       logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url) : null,
       ubicacion_publica: isPublicGps ? 1 : 0,
-      latitud: isPublicGps && rawLat !== null && Number.isFinite(rawLat) ? rawLat : null,
-      longitud: isPublicGps && rawLng !== null && Number.isFinite(rawLng) ? rawLng : null,
+      latitud: isPublicGps && rawLat !== null ? rawLat : null,
+      longitud: isPublicGps && rawLng !== null ? rawLng : null,
+      latitude: isPublicGps && rawLat !== null ? rawLat : null,
+      longitude: isPublicGps && rawLng !== null ? rawLng : null,
       entity_type: publicEntityType,
       plan_tier: publicPlanTier,
       codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario) : null,

@@ -1759,19 +1759,23 @@ export default async function handler(
       // Sin eventos aún
     }
 
-    // 5. Datos públicos básicos de la finca / empresa propietaria
+    // 5. Datos públicos básicos de la finca / empresa propietaria (incluyendo mapa público si autorizado)
     let empresa: {
       finca: string;
       ubicacion: string;
       propietario_nombre: string;
       telefono: string | null;
       empresa_slug: string | null;
+      ubicacion_publica?: number;
+      latitud?: number | null;
+      longitud?: number | null;
     } | null = null;
 
     if (unidadId) {
       try {
         const userRes = await client.execute({
-          sql: `SELECT finca, ubicacion, nombre, telefono, empresa_slug
+          sql: `SELECT finca, ubicacion, nombre, telefono, empresa_slug,
+                       latitud, longitud, ubicacion_publica
                 FROM usuarios
                 WHERE unidad_id = ?
                 LIMIT 1`,
@@ -1779,12 +1783,18 @@ export default async function handler(
         });
         if (userRes.rows.length > 0) {
           const u = userRes.rows[0];
+          const isPublicGps = Number(u.ubicacion_publica ?? 0) === 1;
+          const rawLat = u.latitud !== null && u.latitud !== undefined ? Number(u.latitud) : null;
+          const rawLng = u.longitud !== null && u.longitud !== undefined ? Number(u.longitud) : null;
           empresa = {
             finca: String(u.finca ?? 'Unidad Productiva AgroPass 360'),
             ubicacion: String(u.ubicacion ?? ''),
             propietario_nombre: String(u.nombre ?? ''),
             telefono: u.telefono ? String(u.telefono) : null,
             empresa_slug: u.empresa_slug ? String(u.empresa_slug) : null,
+            ubicacion_publica: isPublicGps ? 1 : 0,
+            latitud: isPublicGps && rawLat !== null && Number.isFinite(rawLat) ? rawLat : null,
+            longitud: isPublicGps && rawLng !== null && Number.isFinite(rawLng) ? rawLng : null,
           };
         }
       } catch {

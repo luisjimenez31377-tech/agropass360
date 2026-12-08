@@ -12,6 +12,7 @@ import {
   bootstrapLocalEnvironment,
   clearActiveSession,
   escapeHtml,
+  hydrateSessionProfileFromTurso,
   isEffectivelyOnline,
   isSuperAdminSession,
   notifyState,
@@ -28,11 +29,13 @@ import { renderDashboardView } from './views/dashboardView';
 import { renderPerfilView } from './views/perfilView';
 import { renderPqcConsoleView } from './views/pqcConsoleView';
 import { renderRegistroView } from './views/registroView';
+import { renderVitrinaView } from './views/vitrinaView';
 
 const NAV_ICONS: Record<AppTab, string> = {
   panel: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>`,
   registro: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>`,
   auditoria: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4" rx="0.5"/><rect x="13" y="13" width="4" height="4" rx="0.5"/><path d="M13 7h4v4"/><path d="M7 13h4v4"/></svg>`,
+  vitrina: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 4.5 4h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>`,
   perfil: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>`,
   admin: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
   pqc: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>`,
@@ -44,6 +47,7 @@ const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
   { id: 'panel', label: 'Inicio' },
   { id: 'registro', label: 'Registrar' },
   { id: 'auditoria', label: 'Auditar QR/NFC' },
+  { id: 'vitrina', label: 'Vitrina Pública' },
   { id: 'admin', label: 'Admin' },
   { id: 'pqc', label: 'Consola API & PQC' },
 ];
@@ -51,6 +55,7 @@ const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
 const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'panel', label: 'Inicio', title: 'Inicio' },
   { id: 'registro', label: 'Registrar', title: 'Registrar' },
+  { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Pública / Mercado' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
   { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
@@ -77,6 +82,8 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
     await renderRegistroView(contentEl);
   } else if (appState.activeTab === 'auditoria') {
     await renderAuditoriaView(contentEl);
+  } else if (appState.activeTab === 'vitrina') {
+    await renderVitrinaView(contentEl);
   } else if (appState.activeTab === 'perfil') {
     await renderPerfilView(contentEl);
   } else if (appState.activeTab === 'pqc' && isSuperAdminSession()) {
@@ -444,6 +451,7 @@ export async function mountAgroPassApp(
   `;
 
   await bootstrapLocalEnvironment();
+  await hydrateSessionProfileFromTurso();
 
   const canAccessSuperAdmin = isSuperAdminSession();
   if (!canAccessSuperAdmin && (appState.activeTab === 'admin' || appState.activeTab === 'pqc')) {
@@ -542,7 +550,7 @@ export async function mountAgroPassApp(
       <!-- Barra de Navegación Inferior Flotante (Móvil) -->
       <nav
         aria-label="Navegación móvil"
-        class="md:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white/82 backdrop-blur-lg border border-white/65 shadow-[0_14px_34px_-10px_rgba(20,48,34,0.26)] p-1.5 pb-safe grid ${canAccessSuperAdmin ? 'grid-cols-6' : 'grid-cols-4'} gap-1"
+        class="md:hidden fixed bottom-3 inset-x-2.5 z-40 rounded-2xl bg-white/85 backdrop-blur-lg border border-white/65 shadow-[0_14px_34px_-10px_rgba(20,48,34,0.26)] p-1.5 pb-safe grid ${canAccessSuperAdmin ? 'grid-cols-7' : 'grid-cols-5'} gap-0.5"
       >
         ${visibleMobileNav
           .map(
@@ -621,6 +629,13 @@ export async function mountAgroPassApp(
     if (target.closest('[data-action="open-perfil"]')) {
       event.preventDefault();
       appState.activeTab = 'perfil';
+      notifyState();
+      return;
+    }
+
+    if (target.closest('[data-action="open-vitrina"]')) {
+      event.preventDefault();
+      appState.activeTab = 'vitrina';
       notifyState();
       return;
     }

@@ -1,6 +1,7 @@
 import { renderInstitutionalFooter } from '../institutionalFooter';
 import { renderAgroPassEmblem } from '../logo';
-import { escapeHtml, shortHash } from '../state';
+import { mountReadOnlyMiniMap } from '../mapPicker';
+import { escapeHtml, getActiveSession, shortHash } from '../state';
 
 interface PublicPassportEvent {
   event_id: string;
@@ -26,6 +27,9 @@ interface PublicPassportPayload {
     propietario_nombre: string;
     telefono: string | null;
     empresa_slug: string | null;
+    ubicacion_publica?: number;
+    latitud?: number | null;
+    longitud?: number | null;
   } | null;
   verificacion: {
     valida: boolean;
@@ -126,6 +130,15 @@ export async function mountPublicPasaporteView(
         { label: 'Cosecha Estimada', value: String(r.fecha_cosecha_estimada || 'Por definir') },
       ];
 
+  const hasActiveUser = Boolean(getActiveSession());
+  const hasPublicMapCoords =
+    Boolean(data.empresa) &&
+    Number(data.empresa?.ubicacion_publica ?? 0) === 1 &&
+    typeof data.empresa?.latitud === 'number' &&
+    Number.isFinite(data.empresa.latitud) &&
+    typeof data.empresa?.longitud === 'number' &&
+    Number.isFinite(data.empresa.longitud);
+
   root.innerHTML = `
     <div class="min-h-screen w-full overflow-x-hidden flex flex-col text-[#1F2421]">
       <!-- Cabecera Pública -->
@@ -142,7 +155,7 @@ export async function mountPublicPasaporteView(
             href="/"
             class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
           >
-            <span>Entrar a AgroPass</span>
+            <span>${hasActiveUser ? '← Volver al Panel' : 'Entrar a AgroPass'}</span>
           </a>
         </div>
       </header>
@@ -270,19 +283,34 @@ export async function mountPublicPasaporteView(
             ${
               data.empresa
                 ? `
-              <div class="p-4 rounded-2xl bg-[#143022]/6 border border-[#143022]/12 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div class="min-w-0">
-                  <p class="text-[11px] font-semibold uppercase tracking-wide text-[#556159]">Unidad de Producción / Empresa</p>
-                  <p class="text-sm sm:text-base font-bold text-[#143022] truncate">${escapeHtml(data.empresa.finca)}</p>
-                  <p class="text-xs text-[#556159]">
-                    📍 ${escapeHtml(data.empresa.ubicacion || 'Venezuela')}${data.empresa.propietario_nombre ? ` · ${escapeHtml(data.empresa.propietario_nombre)}` : ''}
-                  </p>
+              <div class="p-4 rounded-2xl bg-[#143022]/6 border border-[#143022]/12 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="text-[11px] font-semibold uppercase tracking-wide text-[#556159]">Unidad de Producción / Empresa</p>
+                    <p class="text-sm sm:text-base font-bold text-[#143022] truncate">${escapeHtml(data.empresa.finca)}</p>
+                    <p class="text-xs text-[#556159]">
+                      📍 ${escapeHtml(data.empresa.ubicacion || 'Venezuela')}${data.empresa.propietario_nombre ? ` · ${escapeHtml(data.empresa.propietario_nombre)}` : ''}
+                    </p>
+                  </div>
+                  ${
+                    data.empresa.empresa_slug
+                      ? `<a href="/empresa/${encodeURIComponent(data.empresa.empresa_slug)}" class="agro-btn-primary text-xs w-full sm:w-auto shrink-0">
+                          <span>Ver Vitrina de Empresa</span>
+                        </a>`
+                      : ''
+                  }
                 </div>
                 ${
-                  data.empresa.empresa_slug
-                    ? `<a href="/empresa/${encodeURIComponent(data.empresa.empresa_slug)}" class="agro-btn-primary text-xs w-full sm:w-auto shrink-0">
-                        <span>Ver Vitrina de Empresa</span>
-                      </a>`
+                  hasPublicMapCoords
+                    ? `
+                  <div class="space-y-1.5 pt-2 border-t border-[#143022]/10">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[11px] font-bold text-[#143022]">🗺️ Ubicación Georreferenciada (OpenStreetMap)</span>
+                      <span class="text-[10px] font-mono text-[#556159]">${(data.empresa.latitud as number).toFixed(5)}, ${(data.empresa.longitud as number).toFixed(5)}</span>
+                    </div>
+                    <div id="public-pasaporte-minimap" class="w-full h-48 rounded-2xl overflow-hidden border border-[#143022]/15 z-0"></div>
+                  </div>
+                `
                     : ''
                 }
               </div>
@@ -346,4 +374,17 @@ export async function mountPublicPasaporteView(
       </div>
     </div>
   `;
+
+  if (hasPublicMapCoords && data.empresa) {
+    const miniMapEl = root.querySelector<HTMLElement>('#public-pasaporte-minimap');
+    if (miniMapEl) {
+      mountReadOnlyMiniMap({
+        container: miniMapEl,
+        lat: data.empresa.latitud as number,
+        lng: data.empresa.longitud as number,
+        popupTitle: escapeHtml(data.empresa.finca),
+        popupSubtitle: escapeHtml(data.empresa.ubicacion || 'Venezuela'),
+      });
+    }
+  }
 }

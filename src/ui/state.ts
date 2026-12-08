@@ -21,7 +21,7 @@ import {
   type SyncRunResult,
 } from '../sync/syncEngine';
 
-export type AppTab = 'panel' | 'registro' | 'auditoria' | 'perfil' | 'admin' | 'pqc';
+export type AppTab = 'panel' | 'registro' | 'auditoria' | 'vitrina' | 'perfil' | 'admin' | 'pqc';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 export type EntityType = 'FINCA' | 'AGROINDUSTRIA';
 export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
@@ -69,9 +69,112 @@ export function getActiveSession(): ActiveSession | null {
   }
 }
 
-export function saveActiveSession(session: ActiveSession): void {
+export function saveActiveSession(
+  session: ActiveSession,
+  options?: { preserveTab?: boolean },
+): void {
   localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-  applySessionToState(session);
+  applySessionToState(session, options);
+}
+
+export function updateActiveSession(patch: Partial<ActiveSession>): ActiveSession | null {
+  const current = appState.currentSession ?? getActiveSession();
+  if (!current) return null;
+  const merged: ActiveSession = { ...current, ...patch };
+  saveActiveSession(merged, { preserveTab: true });
+  return merged;
+}
+
+export async function hydrateSessionProfileFromTurso(
+  session?: ActiveSession | null,
+): Promise<ActiveSession | null> {
+  const active = session ?? appState.currentSession ?? getActiveSession();
+  if (!active || !active.email || !isEffectivelyOnline()) return active ?? null;
+
+  try {
+    const res = await fetch(`/api/empresa?email=${encodeURIComponent(active.email)}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'X-User-Email': active.email,
+        'X-User-Id': active.credentialId,
+      },
+    });
+    if (!res.ok) return active;
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      found?: boolean;
+      empresa?: {
+        nombre?: string | null;
+        finca?: string | null;
+        ubicacion?: string | null;
+        telefono?: string | null;
+        correo_contacto?: string | null;
+        sitio_web?: string | null;
+        descripcion_empresa?: string | null;
+        empresa_slug?: string | null;
+        logo_empresa_url?: string | null;
+        rol_unidad?: string | null;
+        unidad_id?: string | null;
+        latitud?: number | null;
+        longitud?: number | null;
+        latitude?: number | null;
+        longitude?: number | null;
+        ubicacion_publica?: number | null;
+        entity_type?: EntityType | null;
+        plan_tier?: PlanTier | null;
+        codigo_sanitario?: string | null;
+        rif?: string | null;
+        sector_industrial?: string | null;
+      } | null;
+    };
+
+    if (!payload.ok || !payload.found || !payload.empresa) {
+      return active;
+    }
+
+    const e = payload.empresa;
+    const lat =
+      typeof e.latitud === 'number' && Number.isFinite(e.latitud)
+        ? e.latitud
+        : typeof e.latitude === 'number' && Number.isFinite(e.latitude)
+          ? e.latitude
+          : (active.latitud ?? null);
+    const lng =
+      typeof e.longitud === 'number' && Number.isFinite(e.longitud)
+        ? e.longitud
+        : typeof e.longitude === 'number' && Number.isFinite(e.longitude)
+          ? e.longitude
+          : (active.longitud ?? null);
+
+    return updateActiveSession({
+      nombre: e.nombre || active.nombre,
+      finca: e.finca ?? active.finca,
+      ubicacion: e.ubicacion ?? active.ubicacion,
+      telefono: e.telefono ?? active.telefono,
+      correoContacto: e.correo_contacto ?? active.correoContacto,
+      sitioWeb: e.sitio_web ?? active.sitioWeb,
+      descripcionEmpresa: e.descripcion_empresa ?? active.descripcionEmpresa,
+      empresaSlug: e.empresa_slug ?? active.empresaSlug,
+      logoEmpresaUrl: e.logo_empresa_url ?? active.logoEmpresaUrl,
+      rolUnidad: e.rol_unidad ?? active.rolUnidad,
+      unidadId: e.unidad_id || active.unidadId,
+      latitud: lat,
+      longitud: lng,
+      ubicacionPublica:
+        e.ubicacion_publica !== undefined && e.ubicacion_publica !== null
+          ? Number(e.ubicacion_publica) === 1
+          : active.ubicacionPublica,
+      entityType: e.entity_type ?? active.entityType,
+      planTier: e.plan_tier ?? active.planTier,
+      codigoSanitario: e.codigo_sanitario ?? active.codigoSanitario,
+      rif: e.rif ?? active.rif,
+      sectorIndustrial: e.sector_industrial ?? active.sectorIndustrial,
+    });
+  } catch {
+    return active;
+  }
 }
 
 export function clearActiveSession(): void {
@@ -87,19 +190,24 @@ export function clearActiveSession(): void {
   notifyState();
 }
 
-export function applySessionToState(session: ActiveSession): void {
+export function applySessionToState(
+  session: ActiveSession,
+  options?: { preserveTab?: boolean },
+): void {
   appState.currentSession = session;
   appState.role = session.rol;
   appState.activeCredentialId = session.credentialId;
   if (session.unidadId) {
     appState.activeUnidadId = session.unidadId;
   }
-  if (session.rol === 'SUPER_ADMIN') {
-    appState.activeTab = 'admin';
-  } else if (session.rol === 'INSPECTOR') {
-    appState.activeTab = 'auditoria';
-  } else {
-    appState.activeTab = 'panel';
+  if (!options?.preserveTab) {
+    if (session.rol === 'SUPER_ADMIN') {
+      appState.activeTab = 'admin';
+    } else if (session.rol === 'INSPECTOR') {
+      appState.activeTab = 'auditoria';
+    } else {
+      appState.activeTab = 'panel';
+    }
   }
   notifyState();
 }

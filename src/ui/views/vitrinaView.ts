@@ -1,0 +1,507 @@
+import { mountReadOnlyMiniMap } from '../mapPicker';
+import {
+  appState,
+  buildPublicUrl,
+  escapeHtml,
+  notifyState,
+  pushToast,
+} from '../state';
+
+interface VitrinaEmpresaItem {
+  finca: string;
+  propietario_nombre: string;
+  rol_unidad: string;
+  ubicacion: string;
+  telefono: string | null;
+  correo_contacto: string | null;
+  sitio_web: string | null;
+  descripcion_empresa: string | null;
+  empresa_slug: string;
+  logo_empresa_url: string | null;
+  ubicacion_publica?: number;
+  latitud?: number | null;
+  longitud?: number | null;
+  entity_type?: string;
+}
+
+interface VitrinaAnimalItem {
+  id: string;
+  especie: string;
+  nombre: string | null;
+  identificador_visual: string;
+  raza: string;
+  proposito: string;
+  estado_sanitario: string;
+  peso_actual_kg: number | null;
+  foto_url: string | null;
+}
+
+interface VitrinaLoteItem {
+  id: string;
+  codigo_lote: string;
+  rubro: string;
+  variedad: string | null;
+  superficie_ha: number;
+  estado_lote: string;
+  fecha_siembra: string;
+  foto_url: string | null;
+}
+
+type VitrinaSubTab = 'mi-vitrina' | 'mercado';
+
+let activeSubTab: VitrinaSubTab = 'mi-vitrina';
+let inspectingSlug: string | null = null;
+
+function normalizeWhatsAppUrl(phone: string): string {
+  const digits = phone.replace(/[^\d]/g, '');
+  if (!digits) return '#';
+  const normalized = digits.startsWith('0') ? `58${digits.slice(1)}` : digits;
+  return `https://wa.me/${normalized}`;
+}
+
+export async function renderVitrinaView(container: HTMLElement): Promise<void> {
+  const session = appState.currentSession;
+  const ownSlug = session?.empresaSlug?.trim() || '';
+
+  // Si aún no tiene su propia vitrina y no está inspeccionando otra, mostrar Mercado por defecto
+  if (!ownSlug && !inspectingSlug && activeSubTab === 'mi-vitrina') {
+    activeSubTab = 'mercado';
+  }
+
+  const targetSlug = inspectingSlug || (activeSubTab === 'mi-vitrina' ? ownSlug : '');
+
+  container.innerHTML = `
+    <div class="space-y-5">
+      <section class="agro-card p-5 bg-gradient-to-br from-white via-[#FCFBF8] to-[#F4EFE6]">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div class="min-w-0">
+            <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
+              <span>🏪</span>
+              <span>Vitrina Pública y Mercado AgroPass 360</span>
+            </span>
+            <h2 class="mt-2 text-2xl font-bold text-[#1B4332] tracking-tight">
+              ${inspectingSlug ? 'Vista de Vitrina Verificada' : activeSubTab === 'mi-vitrina' ? 'Mi Vitrina Pública' : 'Mercado Público Verificado'}
+            </h2>
+            <p class="text-xs text-[#5C645E]">
+              Explora vitrinas y lotes certificados sin cerrar tu sesión. Los compradores públicos acceden 100 % gratis.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" id="btn-vitrina-back-panel" class="agro-btn-secondary text-xs">
+              <span>← Volver al Panel</span>
+            </button>
+            ${
+              ownSlug
+                ? `<button type="button" id="btn-vitrina-copy-own" class="agro-btn-primary text-xs">
+                    <span>📋 Copiar Mi Enlace</span>
+                  </button>`
+                : `<button type="button" id="btn-vitrina-go-perfil" class="agro-btn-primary text-xs">
+                    <span>⚙️ Configurar Mi Vitrina</span>
+                  </button>`
+            }
+          </div>
+        </div>
+
+        <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-[#143022]/10 pt-3">
+          <button
+            type="button"
+            data-vitrina-subtab="mi-vitrina"
+            class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'mi-vitrina' && !inspectingSlug
+                ? 'bg-[#1b4332] text-white shadow-sm'
+                : 'bg-white border border-stone-200 text-[#3C4B42] hover:bg-emerald-50'
+            }"
+          >
+            🏪 Mi Vitrina Pública
+          </button>
+          <button
+            type="button"
+            data-vitrina-subtab="mercado"
+            class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'mercado' && !inspectingSlug
+                ? 'bg-[#1b4332] text-white shadow-sm'
+                : 'bg-white border border-stone-200 text-[#3C4B42] hover:bg-emerald-50'
+            }"
+          >
+            🌎 Mercado Público
+          </button>
+          ${
+            inspectingSlug
+              ? `<button
+                  type="button"
+                  id="btn-vitrina-clear-inspect"
+                  class="px-3 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-300/70 hover:bg-amber-100 cursor-pointer"
+                >
+                  ← Volver al listado del Mercado
+                </button>`
+              : ''
+          }
+        </div>
+      </section>
+
+      <div id="vitrina-dynamic-body" class="agro-card p-6 text-center text-xs text-[#556159]">
+        Cargando vitrina certificada desde Turso…
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-vitrina-back-panel')?.addEventListener('click', () => {
+    inspectingSlug = null;
+    appState.activeTab = 'panel';
+    notifyState();
+  });
+
+  container.querySelector('#btn-vitrina-go-perfil')?.addEventListener('click', () => {
+    inspectingSlug = null;
+    appState.activeTab = 'perfil';
+    notifyState();
+  });
+
+  container.querySelector('#btn-vitrina-copy-own')?.addEventListener('click', async () => {
+    if (!ownSlug) return;
+    const url = buildPublicUrl(`/empresa/${encodeURIComponent(ownSlug)}`);
+    try {
+      await navigator.clipboard.writeText(url);
+      pushToast('Enlace público de tu vitrina copiado al portapapeles.', 'success');
+    } catch {
+      pushToast(url, 'info');
+    }
+  });
+
+  container.querySelector('#btn-vitrina-clear-inspect')?.addEventListener('click', () => {
+    inspectingSlug = null;
+    activeSubTab = 'mercado';
+    void renderVitrinaView(container);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-vitrina-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      inspectingSlug = null;
+      activeSubTab = btn.dataset.vitrinaSubtab as VitrinaSubTab;
+      void renderVitrinaView(container);
+    });
+  });
+
+  const bodyEl = container.querySelector<HTMLElement>('#vitrina-dynamic-body');
+  if (!bodyEl) return;
+
+  // Vista A: Mi Vitrina Pública o inspección de una empresa específica
+  if (targetSlug) {
+    try {
+      const res = await fetch(`/api/empresa/${encodeURIComponent(targetSlug)}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        empresa?: VitrinaEmpresaItem;
+        animales?: VitrinaAnimalItem[];
+        lotes?: VitrinaLoteItem[];
+      };
+      if (!res.ok || !payload.ok || !payload.empresa) {
+        throw new Error(payload.error || 'No se pudo cargar la vitrina.');
+      }
+
+      const emp = payload.empresa;
+      const animales = payload.animales ?? [];
+      const lotes = payload.lotes ?? [];
+      const hasCoords =
+        Number(emp.ubicacion_publica ?? 0) === 1 &&
+        typeof emp.latitud === 'number' &&
+        Number.isFinite(emp.latitud) &&
+        typeof emp.longitud === 'number' &&
+        Number.isFinite(emp.longitud);
+      const whatsappHref = emp.telefono ? normalizeWhatsAppUrl(emp.telefono) : null;
+      const publicHref = buildPublicUrl(`/empresa/${encodeURIComponent(emp.empresa_slug)}`);
+
+      bodyEl.className = 'space-y-5';
+      bodyEl.innerHTML = `
+        <section class="glass-card rounded-3xl p-5 sm:p-6 space-y-4 text-left">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center gap-3.5 min-w-0">
+              ${
+                emp.logo_empresa_url && /^https?:\/\//i.test(emp.logo_empresa_url)
+                  ? `<img src="${escapeHtml(emp.logo_empresa_url)}" alt="${escapeHtml(emp.finca)}" class="w-16 h-16 rounded-full object-cover border-2 border-[#d4af37] bg-white shrink-0" />`
+                  : `<div class="w-16 h-16 rounded-full bg-gradient-to-br from-[#0f3d24] to-[#2D6A4F] border-2 border-[#d4af37] text-white font-bold text-lg flex items-center justify-center shrink-0">
+                      ${escapeHtml(emp.finca.slice(0, 2).toUpperCase())}
+                    </div>`
+              }
+              <div class="min-w-0">
+                <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-900">
+                  ✔ Verificado por AgroPass 360
+                </span>
+                <h3 class="mt-1 text-xl font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</h3>
+                <p class="text-xs font-semibold text-[#1B4332]">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
+                ${emp.descripcion_empresa ? `<p class="mt-1 text-xs text-[#556159]">${escapeHtml(emp.descripcion_empresa)}</p>` : ''}
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-2 shrink-0">
+              ${
+                whatsappHref
+                  ? `<a href="${escapeHtml(whatsappHref)}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">💬 WhatsApp</a>`
+                  : ''
+              }
+              <a href="${escapeHtml(publicHref)}" target="_blank" rel="noopener noreferrer" class="agro-btn-secondary text-xs">
+                ↗️ Enlace Público
+              </a>
+            </div>
+          </div>
+
+          ${
+            hasCoords
+              ? `
+            <div class="space-y-2 pt-2 border-t border-[#143022]/10">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-[#143022]">🗺️ Ubicación Georreferenciada (Mapa Embebido)</span>
+                <span class="text-[11px] font-mono text-[#556159]">${(emp.latitud as number).toFixed(5)}, ${(emp.longitud as number).toFixed(5)}</span>
+              </div>
+              <div id="vitrina-embedded-minimap" class="w-full h-56 rounded-2xl overflow-hidden border border-[#143022]/15 z-0"></div>
+            </div>
+          `
+              : ''
+          }
+        </section>
+
+        <section class="agro-card p-5 space-y-3 text-left">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-[#143022]">🐄 Catálogo Pecuario Certificado</h3>
+            <span class="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${animales.length} activos</span>
+          </div>
+          ${
+            animales.length === 0
+              ? `<p class="text-xs text-[#556159] py-4 text-center rounded-xl bg-white/70 border border-dashed border-stone-300">Sin ejemplares pecuarios publicados aún.</p>`
+              : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  ${animales
+                    .map(
+                      (a) => `
+                        <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden hover:border-emerald-600 transition flex flex-col">
+                          ${
+                            a.foto_url
+                              ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
+                              : `<div class="w-full h-24 bg-[#E9F2EC] flex items-center justify-center text-3xl">🐄</div>`
+                          }
+                          <div class="p-3 space-y-1">
+                            <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(a.especie)}</span>
+                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
+                            <p class="text-xs text-[#556159]">Raza: ${escapeHtml(a.raza)} · ${escapeHtml(a.proposito)}</p>
+                          </div>
+                        </a>
+                      `,
+                    )
+                    .join('')}
+                </div>`
+          }
+        </section>
+
+        <section class="agro-card p-5 space-y-3 text-left">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-[#143022]">🌾 Lotes Agrícolas y Cosechas</h3>
+            <span class="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-900">${lotes.length} lotes</span>
+          </div>
+          ${
+            lotes.length === 0
+              ? `<p class="text-xs text-[#556159] py-4 text-center rounded-xl bg-white/70 border border-dashed border-stone-300">Sin lotes agrícolas publicados aún.</p>`
+              : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  ${lotes
+                    .map(
+                      (l) => `
+                        <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="rounded-2xl bg-white border border-stone-200/80 overflow-hidden hover:border-emerald-600 transition flex flex-col">
+                          ${
+                            l.foto_url
+                              ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-full h-40 object-cover bg-[#0f3d24]/5" loading="lazy" />`
+                              : `<div class="w-full h-24 bg-emerald-50 flex items-center justify-center text-3xl">🌾</div>`
+                          }
+                          <div class="p-3 space-y-1">
+                            <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">${escapeHtml(l.estado_lote)}</span>
+                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
+                            <p class="text-[11px] font-mono text-[#556159]">Lote ${escapeHtml(l.codigo_lote)} · ${l.superficie_ha} ha</p>
+                          </div>
+                        </a>
+                      `,
+                    )
+                    .join('')}
+                </div>`
+          }
+        </section>
+      `;
+
+      if (hasCoords) {
+        const mapEl = bodyEl.querySelector<HTMLElement>('#vitrina-embedded-minimap');
+        if (mapEl) {
+          mountReadOnlyMiniMap({
+            container: mapEl,
+            lat: emp.latitud as number,
+            lng: emp.longitud as number,
+            popupTitle: escapeHtml(emp.finca),
+            popupSubtitle: escapeHtml(emp.ubicacion || 'Venezuela'),
+          });
+        }
+      }
+    } catch (err) {
+      bodyEl.innerHTML = `
+        <div class="space-y-3">
+          <p class="text-sm font-bold text-[#143022]">No se pudo cargar la vitrina</p>
+          <p class="text-xs text-[#556159]">${escapeHtml(err instanceof Error ? err.message : String(err))}</p>
+          <button type="button" id="btn-vitrina-retry-perfil" class="agro-btn-primary text-xs">Ir a Mi Perfil</button>
+        </div>
+      `;
+      bodyEl.querySelector('#btn-vitrina-retry-perfil')?.addEventListener('click', () => {
+        appState.activeTab = 'perfil';
+        notifyState();
+      });
+    }
+    return;
+  }
+
+  // Vista B: Si eligió "Mi Vitrina" pero aún no ha guardado perfil
+  if (activeSubTab === 'mi-vitrina') {
+    bodyEl.innerHTML = `
+      <div class="space-y-3 max-w-md mx-auto py-4">
+        <p class="text-base font-bold text-[#143022]">Tu vitrina pública aún no está activada</p>
+        <p class="text-xs text-[#556159]">
+          Completa el Nombre de tu Finca/Empresa, Ubicación y Teléfono en <strong>Mi Perfil</strong> para activar tu catálogo público, código QR y tarjeta NFC.
+        </p>
+        <button type="button" id="btn-vitrina-setup-now" class="agro-btn-primary text-xs">
+          ⚙️ Completar Mi Perfil Ahora
+        </button>
+      </div>
+    `;
+    bodyEl.querySelector('#btn-vitrina-setup-now')?.addEventListener('click', () => {
+      appState.activeTab = 'perfil';
+      notifyState();
+    });
+    return;
+  }
+
+  // Vista C: Mercado Público General (GET /api/empresa?scope=market)
+  try {
+    const res = await fetch('/api/empresa?scope=market', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      empresas?: VitrinaEmpresaItem[];
+      animales?: VitrinaAnimalItem[];
+      lotes?: VitrinaLoteItem[];
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || 'No se pudo cargar el mercado público.');
+    }
+
+    const empresas = payload.empresas ?? [];
+    const animales = payload.animales ?? [];
+    const lotes = payload.lotes ?? [];
+
+    bodyEl.className = 'space-y-5 text-left';
+    bodyEl.innerHTML = `
+      <section class="agro-card p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-bold text-[#143022]">🏡 Fincas y Agroindustrias Verificadas</h3>
+          <span class="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-[#E9F2EC] text-[#1B4332]">${empresas.length} activas</span>
+        </div>
+        ${
+          empresas.length === 0
+            ? `<p class="text-xs text-[#556159] py-4 text-center">Aún no hay fincas registradas con vitrina pública.</p>`
+            : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${empresas
+                  .map(
+                    (emp) => `
+                      <div class="p-4 rounded-2xl bg-white border border-stone-200/80 shadow-xs flex flex-col justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                          ${
+                            emp.logo_empresa_url && /^https?:\/\//i.test(emp.logo_empresa_url)
+                              ? `<img src="${escapeHtml(emp.logo_empresa_url)}" alt="${escapeHtml(emp.finca)}" class="w-12 h-12 rounded-full object-cover border-2 border-[#d4af37] shrink-0" />`
+                              : `<div class="w-12 h-12 rounded-full bg-[#1b4332] border-2 border-[#d4af37] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                                  ${escapeHtml(emp.finca.slice(0, 2).toUpperCase())}
+                                </div>`
+                          }
+                          <div class="min-w-0">
+                            <span class="text-[10px] font-bold uppercase text-emerald-800">${emp.entity_type === 'AGROINDUSTRIA' ? '🏭 Agroindustria B2B' : '🚜 Finca / Productor'}</span>
+                            <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</p>
+                            <p class="text-[11px] text-[#556159] truncate">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-inspect-slug="${escapeHtml(emp.empresa_slug)}"
+                          class="agro-btn-secondary w-full text-xs"
+                        >
+                          🏪 Ver Vitrina y Catálogo
+                        </button>
+                      </div>
+                    `,
+                  )
+                  .join('')}
+              </div>`
+        }
+      </section>
+
+      <section class="agro-card p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-bold text-[#143022]">🐄 Ejemplares y Lotes Destacados</h3>
+          <span class="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-900">${animales.length + lotes.length} certificados</span>
+        </div>
+        ${
+          animales.length + lotes.length === 0
+            ? `<p class="text-xs text-[#556159] py-4 text-center">Sin pasaportes públicos publicados todavía.</p>`
+            : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${animales
+                  .slice(0, 6)
+                  .map(
+                    (a) => `
+                      <a href="/v/${encodeURIComponent(a.id)}" target="_blank" rel="noopener noreferrer" class="p-3.5 rounded-2xl bg-white border border-stone-200/80 hover:border-emerald-600 transition flex items-center gap-3">
+                        ${
+                          a.foto_url
+                            ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
+                            : `<div class="w-14 h-14 rounded-xl bg-[#F9EBE4] flex items-center justify-center text-2xl shrink-0">🐄</div>`
+                        }
+                        <div class="min-w-0">
+                          <span class="text-[10px] font-mono font-bold text-[#9C4F32]">${escapeHtml(a.especie)}</span>
+                          <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</p>
+                          <p class="text-[11px] text-[#556159] truncate">${escapeHtml(a.raza)} · ${escapeHtml(a.estado_sanitario)}</p>
+                        </div>
+                      </a>
+                    `,
+                  )
+                  .join('')}
+                ${lotes
+                  .slice(0, 6)
+                  .map(
+                    (l) => `
+                      <a href="/v/${encodeURIComponent(l.id)}" target="_blank" rel="noopener noreferrer" class="p-3.5 rounded-2xl bg-white border border-stone-200/80 hover:border-emerald-600 transition flex items-center gap-3">
+                        ${
+                          l.foto_url
+                            ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-14 h-14 rounded-xl object-cover shrink-0" />`
+                            : `<div class="w-14 h-14 rounded-xl bg-emerald-50 flex items-center justify-center text-2xl shrink-0">🌾</div>`
+                        }
+                        <div class="min-w-0">
+                          <span class="text-[10px] font-mono font-bold text-emerald-800">LOTE · ${l.superficie_ha} ha</span>
+                          <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</p>
+                          <p class="text-[11px] text-[#556159] truncate">${escapeHtml(l.codigo_lote)} · ${escapeHtml(l.estado_lote)}</p>
+                        </div>
+                      </a>
+                    `,
+                  )
+                  .join('')}
+              </div>`
+        }
+      </section>
+    `;
+
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-inspect-slug]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = btn.dataset.inspectSlug;
+        if (!s) return;
+        inspectingSlug = s;
+        void renderVitrinaView(container);
+      });
+    });
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="text-xs text-red-700 font-semibold">${escapeHtml(err instanceof Error ? err.message : String(err))}</p>`;
+  }
+}
