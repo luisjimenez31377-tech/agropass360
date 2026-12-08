@@ -252,6 +252,8 @@ async function persistPasaporteInTurso(payload: Record<string, unknown>): Promis
   };
 }
 
+const DRAFT_STORAGE_KEY = 'agropass_draft_registro';
+
 let activeSubTab: RegistroSubTab = 'pecuario';
 let selectedSpecies: EspeciePecuaria = 'BOVINO';
 let selectedModalidad: ModalidadRegistro = 'INDIVIDUAL';
@@ -259,6 +261,81 @@ let stagedPhotoFile: File | null = null;
 let stagedCompressed: CompressedWebPResult | null = null;
 let stagedPhotoUrl: string | null = null;
 let issuedPassport: IssuedPassportState | null = null;
+
+interface RegistroDraftData {
+  subTab: RegistroSubTab;
+  species: EspeciePecuaria;
+  fields: Record<string, string>;
+}
+
+function saveRegistroDraft(form: HTMLFormElement): void {
+  try {
+    const fields: Record<string, string> = {};
+    form
+      .querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+        'input:not([type="file"]), select, textarea',
+      )
+      .forEach((el) => {
+        const key = el.name || el.dataset.metaKey;
+        if (key) {
+          fields[key] = el.value;
+        }
+      });
+    const draft: RegistroDraftData = {
+      subTab: activeSubTab,
+      species: selectedSpecies,
+      fields,
+    };
+    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function restoreRegistroDraft(form: HTMLFormElement): void {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const draft = JSON.parse(raw) as RegistroDraftData;
+    if (!draft || draft.subTab !== activeSubTab) return;
+    if (activeSubTab === 'pecuario' && draft.species !== selectedSpecies) return;
+
+    for (const [key, val] of Object.entries(draft.fields ?? {})) {
+      if (typeof val !== 'string' || val === '') continue;
+      const el =
+        form.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+          `[name="${CSS.escape(key)}"]`,
+        ) ??
+        form.querySelector<HTMLInputElement>(`[data-meta-key="${CSS.escape(key)}"]`);
+      if (el) {
+        el.value = val;
+      }
+    }
+  } catch {
+    // ignore invalid draft JSON
+  }
+}
+
+function clearRegistroDraft(): void {
+  try {
+    sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function renderPhotoPreviewHtml(): string {
+  if (stagedCompressed && stagedPhotoUrl) {
+    return `<div class="flex items-center gap-3">
+      <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-contain bg-[#0f3d24]/[0.06] border border-[#D5CEC0] shrink-0" />
+      <div class="font-mono text-[11px] space-y-0.5 min-w-0">
+        <p class="font-bold text-[#1B4332]">✔ WebP ${(stagedCompressed.peso_bytes / 1024).toFixed(1)} KB (${stagedCompressed.width}×${stagedCompressed.height})</p>
+        <p class="text-[#5C645E] truncate">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
+      </div>
+    </div>`;
+  }
+  return 'Opcional. Elige una foto de tu galería o tómala al instante; se comprime automáticamente a WebP sin borrar el formulario.';
+}
 
 function clearStagedPhoto(): void {
   if (stagedPhotoUrl) {
@@ -279,28 +356,18 @@ function renderPhotoDropzone(): string {
         <span class="font-mono text-[11px] text-[#7F4F24]">Compresión automática para Cloudflare R2</span>
       </div>
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <input id="registro-photo-gallery-input" data-photo-input type="file" accept="image/*" class="hidden" />
+        <input id="registro-photo-camera-input" data-photo-input type="file" accept="image/*" capture="environment" class="hidden" />
         <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
-          <label class="agro-btn-secondary text-xs text-center">
+          <button type="button" id="btn-registro-photo-gallery" class="agro-btn-secondary text-xs text-center">
             <span>🖼️ Subir de Galería</span>
-            <input id="registro-photo-gallery-input" data-photo-input type="file" accept="image/*" class="hidden" />
-          </label>
-          <label class="agro-btn-primary text-xs text-center">
+          </button>
+          <button type="button" id="btn-registro-photo-camera" class="agro-btn-primary text-xs text-center">
             <span>📸 Tomar Foto</span>
-            <input id="registro-photo-camera-input" data-photo-input type="file" accept="image/*" capture="environment" class="hidden" />
-          </label>
+          </button>
         </div>
         <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1 min-w-0">
-          ${
-            stagedCompressed && stagedPhotoUrl
-              ? `<div class="flex items-center gap-3">
-                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-contain bg-[#0f3d24]/[0.06] border border-[#D5CEC0] shrink-0" />
-                  <div class="font-mono text-[11px] space-y-0.5 min-w-0">
-                    <p class="font-bold text-[#1B4332]">✔ WebP ${(stagedCompressed.peso_bytes / 1024).toFixed(1)} KB (${stagedCompressed.width}×${stagedCompressed.height})</p>
-                    <p class="text-[#5C645E] truncate">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
-                  </div>
-                </div>`
-              : 'Opcional. Elige una foto de tu galería o tómala al instante; se comprime automáticamente a WebP.'
-          }
+          ${renderPhotoPreviewHtml()}
         </div>
       </div>
     </div>
@@ -790,9 +857,26 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     </div>
   `;
 
+  // Restaurar borrador automático (si el navegador móvil suspendió la pestaña al abrir cámara)
+  const activeFormEl =
+    container.querySelector<HTMLFormElement>('#form-pecuario') ??
+    container.querySelector<HTMLFormElement>('#form-cultivo') ??
+    container.querySelector<HTMLFormElement>('#form-evento');
+
+  if (activeFormEl) {
+    restoreRegistroDraft(activeFormEl);
+    activeFormEl.addEventListener('input', () => saveRegistroDraft(activeFormEl));
+    activeFormEl.addEventListener('change', (ev) => {
+      const target = ev.target as HTMLInputElement | null;
+      if (target?.type === 'file') return;
+      saveRegistroDraft(activeFormEl);
+    });
+  }
+
   // Sub-tabs
   container.querySelectorAll<HTMLButtonElement>('[data-subtab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
       activeSubTab = btn.dataset.subtab as RegistroSubTab;
       clearStagedPhoto();
       void renderRegistroView(container);
@@ -801,7 +885,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   // Selector 9 especies
   container.querySelectorAll<HTMLButtonElement>('[data-species]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
       const spCode = btn.dataset.species as EspeciePecuaria;
       selectedSpecies = spCode;
       const meta = SPECIES_CATALOG.find((s) => s.code === spCode);
@@ -814,7 +899,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   // Selector modalidad
   container.querySelectorAll<HTMLButtonElement>('[data-modalidad]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
       selectedModalidad = btn.dataset.modalidad as ModalidadRegistro;
       void renderRegistroView(container);
     });
@@ -831,7 +917,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   rubroInputEl?.addEventListener('change', syncVariedadPlaceholder);
 
   container.querySelectorAll<HTMLButtonElement>('[data-cultivo-chip]').forEach((chip) => {
-    chip.addEventListener('click', () => {
+    chip.addEventListener('click', (e) => {
+      e.preventDefault();
       const rubro = chip.dataset.cultivoChip ?? '';
       if (rubroInputEl) {
         rubroInputEl.value = rubro;
@@ -840,32 +927,59 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         variedadInputEl.value = '';
         variedadInputEl.placeholder = getVariedadPlaceholderForRubro(rubro);
       }
+      if (activeFormEl) saveRegistroDraft(activeFormEl);
     });
   });
 
-  // Inputs de foto WebP (Galería sin capture + Cámara con capture="environment")
+  // Botones de Galería y Cámara (type="button" + preventDefault para evitar submit accidental)
+  const photoGalleryInput = container.querySelector<HTMLInputElement>('#registro-photo-gallery-input');
+  const photoCameraInput = container.querySelector<HTMLInputElement>('#registro-photo-camera-input');
+
+  container.querySelector('#btn-registro-photo-gallery')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (activeFormEl) saveRegistroDraft(activeFormEl);
+    photoGalleryInput?.click();
+  });
+
+  container.querySelector('#btn-registro-photo-camera')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (activeFormEl) saveRegistroDraft(activeFormEl);
+    photoCameraInput?.click();
+  });
+
+  // Inputs de foto WebP — actualiza SOLO #registro-photo-status sin re-renderizar el formulario
   container.querySelectorAll<HTMLInputElement>('[data-photo-input]').forEach((photoInput) => {
     photoInput.addEventListener('change', async () => {
       const file = photoInput.files?.[0];
       if (!file) return;
       const statusEl = container.querySelector<HTMLElement>('#registro-photo-status');
-      if (statusEl) statusEl.textContent = 'Comprimiendo imagen a WebP (~60–80 KB)…';
+      if (statusEl) {
+        statusEl.innerHTML =
+          '<span class="font-semibold text-[#1B4332]">Comprimiendo imagen a WebP (~60–80 KB)…</span>';
+      }
       try {
         clearStagedPhoto();
         const compressed = await compressImageToWebP(file);
         stagedPhotoFile = file;
         stagedCompressed = compressed;
         stagedPhotoUrl = URL.createObjectURL(compressed.blob);
+        if (statusEl) {
+          statusEl.innerHTML = renderPhotoPreviewHtml();
+        }
         pushToast(
           `Foto comprimida a ${(compressed.peso_bytes / 1024).toFixed(1)} KB WebP.`,
           'success',
         );
-        void renderRegistroView(container);
       } catch (err) {
+        if (statusEl) {
+          statusEl.innerHTML = renderPhotoPreviewHtml();
+        }
         pushToast(
           `Error comprimiendo imagen: ${err instanceof Error ? err.message : String(err)}`,
           'error',
         );
+      } finally {
+        photoInput.value = '';
       }
     });
   });
@@ -1003,6 +1117,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       };
 
       clearStagedPhoto();
+      clearRegistroDraft();
       await refreshTelemetry();
       pushToast('Pasaporte pecuario guardado en Turso y listo para escanear desde cualquier dispositivo.', 'success');
       void renderRegistroView(container);
@@ -1124,6 +1239,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       };
 
       clearStagedPhoto();
+      clearRegistroDraft();
       await refreshTelemetry();
       pushToast('Pasaporte de cosecha guardado en Turso y listo en QR/NFC.', 'success');
       void renderRegistroView(container);
@@ -1244,6 +1360,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       };
 
       clearStagedPhoto();
+      clearRegistroDraft();
       await refreshTelemetry();
       pushToast(`Evento #${nextSeq} encadenado al Hash-Chain correctamente.`, 'success');
       void renderRegistroView(container);

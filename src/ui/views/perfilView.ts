@@ -650,13 +650,16 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   // Vincular botones y clic en el círculo del avatar con los inputs de galería y cámara
   const galleryInput = container.querySelector<HTMLInputElement>('#perfil-logo-gallery-input');
   const cameraInput = container.querySelector<HTMLInputElement>('#perfil-logo-camera-input');
-  container.querySelector('#btn-perfil-logo-avatar')?.addEventListener('click', () => {
+  container.querySelector('#btn-perfil-logo-avatar')?.addEventListener('click', (e) => {
+    e.preventDefault();
     galleryInput?.click();
   });
-  container.querySelector('#btn-perfil-logo-gallery')?.addEventListener('click', () => {
+  container.querySelector('#btn-perfil-logo-gallery')?.addEventListener('click', (e) => {
+    e.preventDefault();
     galleryInput?.click();
   });
-  container.querySelector('#btn-perfil-logo-camera')?.addEventListener('click', () => {
+  container.querySelector('#btn-perfil-logo-camera')?.addEventListener('click', (e) => {
+    e.preventDefault();
     cameraInput?.click();
   });
 
@@ -711,6 +714,8 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           ...session,
           logoEmpresaUrl: uploaded.urlR2,
         });
+        appState.activeTab = 'perfil';
+        notifyState();
 
         if (statusEl) {
           statusEl.textContent = `✔ Logo guardado en R2 y Turso (${uploaded.sizeKb.toFixed(1)} KB WebP). Ya visible en tu vitrina pública.`;
