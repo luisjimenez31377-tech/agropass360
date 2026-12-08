@@ -1,0 +1,602 @@
+import { createClient, type Client } from '@libsql/client';
+import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import nodemailer from 'nodemailer';
+import { logApiAuditEvent } from '../lib/pqc.js';
+import {
+  enforceRateLimit,
+  getHeaderValue,
+  sanitizeEmail,
+  sanitizeText,
+} from '../lib/security.js';
+
+// ============================================================================
+// Endpoint Vercel: POST /api/auth/password
+//   action: "login"            -> Inicio de sesión clásico con correo + clave
+//   action: "set_password"     -> Crear/actualizar contraseña desde Perfil
+//   action: "request_otp"      -> Genera código OTP de 6 dígitos (5 min) y envía correo
+//   action: "verify_and_reset" -> Verifica OTP (1 solo uso) y actualiza clave + sesión
+// ============================================================================
+
+interface VercelRequestLike {
+  method?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
+}
+
+interface VercelResponseLike {
+  status(code: number): VercelResponseLike;
+  setHeader(name: string, value: string): VercelResponseLike;
+  json(body: unknown): void;
+  end(body?: string): void;
+}
+
+interface PasswordActionBody {
+  action?: 'login' | 'set_password' | 'request_otp' | 'verify_and_reset';
+  email?: string;
+  usuario_id?: string;
+  password?: string;
+  new_password?: string;
+  confirm_password?: string;
+  otp_code?: string;
+}
+
+const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutos exactos
+const MIN_PASSWORD_LEN = 8;
+
+function cleanEnv(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function hashSecret(plain: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifySecret(plain: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = scryptSync(plain, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+async function readJsonBody(req: VercelRequestLike): Promise<PasswordActionBody> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body as PasswordActionBody;
+  }
+  if (typeof req.body === 'string') {
+    return JSON.parse(req.body) as PasswordActionBody;
+  }
+  if (typeof req.on === 'function') {
+    const raw = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      req.on?.('data', (chunk) => {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk));
+      });
+      req.on?.('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on?.('error', (err) => reject(err));
+    });
+    return (raw ? JSON.parse(raw) : {}) as PasswordActionBody;
+  }
+  return {};
+}
+
+async function safeAlter(client: Client, sql: string): Promise<void> {
+  try {
+    await client.execute({ sql, args: [] });
+  } catch {
+    // Columna ya existente
+  }
+}
+
+async function ensurePasswordSchema(client: Client): Promise<void> {
+  await client.execute({
+    sql: `CREATE TABLE IF NOT EXISTS usuarios (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      nombre TEXT NOT NULL,
+      rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
+      google_sub TEXT,
+      picture_url TEXT,
+      provider TEXT NOT NULL DEFAULT 'GOOGLE',
+      finca TEXT,
+      ubicacion TEXT,
+      telefono TEXT,
+      correo_contacto TEXT,
+      sitio_web TEXT,
+      descripcion_empresa TEXT,
+      empresa_slug TEXT,
+      logo_empresa_url TEXT,
+      rol_unidad TEXT,
+      unidad_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    args: [],
+  });
+
+  const alterStmts = [
+    `ALTER TABLE usuarios ADD COLUMN password_hash TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN otp_code_hash TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN otp_expires_at INTEGER`,
+  ];
+  for (const sql of alterStmts) {
+    await safeAlter(client, sql);
+  }
+}
+
+function mapUserRowToPayload(row: Record<string, unknown>): Record<string, unknown> {
+  const email = sanitizeEmail(row.email);
+  const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+  const rawRol = String(row.rol ?? 'PRODUCTOR').trim().toUpperCase();
+  const rol =
+    email === 'luisjimenez31377@gmail.com' || (envAdmin && email === envAdmin)
+      ? 'SUPER_ADMIN'
+      : rawRol === 'SUPER_ADMIN' || rawRol === 'INSPECTOR'
+        ? rawRol
+        : 'PRODUCTOR';
+
+  return {
+    id: String(row.id ?? ''),
+    email,
+    name: String(row.nombre ?? email.split('@')[0]),
+    rol,
+    finca: row.finca ? String(row.finca).trim() : null,
+    ubicacion: row.ubicacion ? String(row.ubicacion).trim() : null,
+    telefono: row.telefono ? String(row.telefono).trim() : null,
+    correo_contacto: row.correo_contacto ? String(row.correo_contacto).trim() : email,
+    sitio_web: row.sitio_web ? String(row.sitio_web).trim() : null,
+    descripcion_empresa: row.descripcion_empresa ? String(row.descripcion_empresa).trim() : null,
+    empresa_slug: row.empresa_slug ? String(row.empresa_slug).trim() : null,
+    logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url).trim() : null,
+    rol_unidad: row.rol_unidad ? String(row.rol_unidad).trim() : null,
+    unidad_id: row.unidad_id ? String(row.unidad_id).trim() : null,
+    latitud: row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null,
+    longitud: row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null,
+    ubicacion_publica: Number(row.ubicacion_publica ?? 0) === 1 ? 1 : 0,
+  };
+}
+
+function buildOtpEmailHtml(nombre: string, otpCode: string): string {
+  return `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; background: #f7f8f5; padding: 24px; border-radius: 16px;">
+      <div style="background: #1b4332; color: #ffffff; padding: 20px 24px; border-radius: 12px 12px 0 0; text-align: center;">
+        <h1 style="margin: 0; font-size: 20px; letter-spacing: 0.3px;">AgroPass 360</h1>
+        <p style="margin: 4px 0 0; font-size: 12px; color: #d8f3dc;">Recuperación Segura de Contraseña</p>
+      </div>
+      <div style="background: #ffffff; padding: 24px; border-radius: 0 0 12px 12px; border: 1px solid #e2e8e2;">
+        <p style="margin: 0 0 12px; font-size: 14px; color: #1f2421;">Hola <strong>${nombre}</strong>,</p>
+        <p style="margin: 0 0 16px; font-size: 13px; color: #4b5850; line-height: 1.5;">
+          Recibimos una solicitud para restablecer tu contraseña en <strong>AgroPass 360</strong>. Usa el siguiente código de verificación de 6 dígitos:
+        </p>
+        <div style="text-align: center; margin: 20px 0;">
+          <span style="display: inline-block; font-family: monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #1b4332; background: #e9f2ec; padding: 14px 24px; border-radius: 12px; border: 2px solid #d4af37;">
+            ${otpCode}
+          </span>
+        </div>
+        <p style="margin: 0 0 8px; font-size: 12px; color: #9c4f32; font-weight: 600; text-align: center;">
+          ⏱️ Este código vence en exactamente 5 minutos y es de un solo uso.
+        </p>
+        <p style="margin: 16px 0 0; font-size: 11px; color: #6b7280; text-align: center;">
+          Si no solicitaste este cambio, puedes ignorar este correo de forma segura.
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+async function sendOtpEmail(params: {
+  toEmail: string;
+  nombre: string;
+  otpCode: string;
+}): Promise<{ delivered: boolean; provider: 'RESEND' | 'SMTP' | 'UNCONFIGURED'; warning?: string }> {
+  const resendKey = cleanEnv(process.env.RESEND_API_KEY);
+  const smtpHost = cleanEnv(process.env.SMTP_HOST) || 'smtp.gmail.com';
+  const smtpPort = Number.parseInt(cleanEnv(process.env.SMTP_PORT) || '465', 10) || 465;
+  const smtpUser = cleanEnv(process.env.SMTP_USER);
+  const smtpPass = cleanEnv(process.env.SMTP_PASS);
+  const html = buildOtpEmailHtml(params.nombre, params.otpCode);
+  const subject = `Tu código de recuperación AgroPass 360: ${params.otpCode}`;
+
+  if (resendKey) {
+    const fromAddr = smtpUser ? `AgroPass 360 <${smtpUser}>` : 'AgroPass 360 <onboarding@resend.dev>';
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddr,
+        to: [params.toEmail],
+        subject,
+        html,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Resend HTTP ${res.status}: ${errText.slice(0, 160)}`);
+    }
+    return { delivered: true, provider: 'RESEND' };
+  }
+
+  if (smtpUser && smtpPass) {
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: {
+        user: smtpUser,
+        pass: smtpPass,
+      },
+    });
+    await transporter.sendMail({
+      from: `"AgroPass 360" <${smtpUser}>`,
+      to: params.toEmail,
+      subject,
+      html,
+    });
+    return { delivered: true, provider: 'SMTP' };
+  }
+
+  const warn =
+    'SMTP_USER/SMTP_PASS y RESEND_API_KEY no están configurados; el código OTP se generó en Turso pero no se envió por correo externo.';
+  console.warn(`[AgroPass360 OTP] ${warn}`);
+  return { delivered: false, provider: 'UNCONFIGURED', warning: warn };
+}
+
+export default async function handler(
+  req: VercelRequestLike,
+  res: VercelResponseLike,
+): Promise<void> {
+  const tStart = performance.now();
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Email, X-User-Id');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Método no permitido. Usa POST.' });
+    return;
+  }
+
+  const tursoUrl = cleanEnv(process.env.TURSO_DATABASE_URL);
+  const tursoToken = cleanEnv(process.env.TURSO_AUTH_TOKEN);
+  if (!tursoUrl) {
+    res.status(503).json({ ok: false, error: 'TURSO_DATABASE_URL no está configurada.' });
+    return;
+  }
+
+  let body: PasswordActionBody;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
+    return;
+  }
+
+  const client = createClient({
+    url: tursoUrl,
+    authToken: tursoToken || undefined,
+  });
+
+  try {
+    await ensurePasswordSchema(client);
+
+    const email = sanitizeEmail(body.email || getHeaderValue(req, 'x-user-email'));
+    const usuarioId = sanitizeText(body.usuario_id || getHeaderValue(req, 'x-user-id'), 128);
+    const action = body.action;
+
+    const rateAllowed = await enforceRateLimit({
+      req,
+      res,
+      tier: 'WRITE',
+      endpoint: '/api/auth/password',
+      client,
+      actorHint: email || usuarioId,
+    });
+    if (!rateAllowed) return;
+
+    // ========================================================================
+    // 1. LOGIN CLÁSICO CON CORREO Y CONTRASEÑA (contra password_hash en Turso)
+    // ========================================================================
+    if (action === 'login') {
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!email || !password) {
+        res.status(400).json({ ok: false, error: 'Ingresa tu correo y contraseña.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
+                     sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
+                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica, password_hash
+              FROM usuarios
+              WHERE LOWER(email) = LOWER(?)
+              LIMIT 1`,
+        args: [email],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(401).json({ ok: false, error: 'Correo o contraseña incorrectos.' });
+        return;
+      }
+
+      const row = lookup.rows[0] as Record<string, unknown>;
+      const storedHash = row.password_hash ? String(row.password_hash) : '';
+      if (!storedHash) {
+        res.status(401).json({
+          ok: false,
+          error:
+            'Esta cuenta aún no tiene contraseña configurada. Entra con Google o usa "¿Has olvidado tu contraseña?" para crear una.',
+        });
+        return;
+      }
+
+      if (!verifySecret(password, storedHash)) {
+        res.status(401).json({ ok: false, error: 'Correo o contraseña incorrectos.' });
+        return;
+      }
+
+      const userPayload = mapUserRowToPayload(row);
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PASSWORD_LOGIN_SUCCESS',
+        severity: 'SUCCESS',
+        detail: `Inicio de sesión con correo y contraseña verificado en Turso (${email}).`,
+      });
+
+      res.status(200).json({ ok: true, user: userPayload });
+      return;
+    }
+
+    // ========================================================================
+    // 2. SET_PASSWORD — Crear o actualizar contraseña desde Perfil
+    // ========================================================================
+    if (action === 'set_password') {
+      const newPassword = typeof body.new_password === 'string' ? body.new_password : '';
+      const confirmPassword = typeof body.confirm_password === 'string' ? body.confirm_password : '';
+
+      if (!email && !usuarioId) {
+        res.status(401).json({ ok: false, error: 'Sesión requerida para actualizar la contraseña.' });
+        return;
+      }
+      if (newPassword.length < MIN_PASSWORD_LEN) {
+        res.status(400).json({
+          ok: false,
+          error: `La contraseña debe tener al menos ${MIN_PASSWORD_LEN} caracteres.`,
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Las contraseñas no coinciden.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email FROM usuarios
+              WHERE (LOWER(email) = LOWER(?) AND ? != '')
+                 OR (id = ? AND ? != '')
+              LIMIT 1`,
+        args: [email, email, usuarioId, usuarioId],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Usuario no encontrado en Turso.' });
+        return;
+      }
+
+      const targetId = String(lookup.rows[0].id);
+      const targetEmail = sanitizeEmail(lookup.rows[0].email);
+      const hashed = hashSecret(newPassword);
+
+      await client.execute({
+        sql: `UPDATE usuarios SET password_hash = ?, updated_at = ? WHERE id = ?`,
+        args: [hashed, new Date().toISOString(), targetId],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: targetEmail,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PASSWORD_UPDATED',
+        severity: 'SUCCESS',
+        detail: `Contraseña actualizada en Turso (scrypt) para ${targetEmail}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        message: 'Contraseña guardada correctamente. Ya puedes iniciar sesión con correo y contraseña.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // 3. REQUEST_OTP — Generar OTP de 6 dígitos (5 min) y enviar correo
+    // ========================================================================
+    if (action === 'request_otp') {
+      if (!email) {
+        res.status(400).json({ ok: false, error: 'Ingresa tu correo electrónico.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+        args: [email],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(200).json({
+          ok: true,
+          expiresInMinutes: 5,
+          message:
+            'Si el correo está registrado en AgroPass 360, recibirás un código de 6 dígitos válido por 5 minutos.',
+        });
+        return;
+      }
+
+      const row = lookup.rows[0];
+      const userId = String(row.id);
+      const userEmail = sanitizeEmail(row.email);
+      const userName = sanitizeText(row.nombre, 120) || userEmail.split('@')[0];
+
+      const otpCode = String(randomInt(100000, 1000000));
+      const otpHash = hashSecret(otpCode);
+      const expiresAt = Date.now() + OTP_TTL_MS;
+
+      await client.execute({
+        sql: `UPDATE usuarios SET otp_code_hash = ?, otp_expires_at = ?, updated_at = ? WHERE id = ?`,
+        args: [otpHash, expiresAt, new Date().toISOString(), userId],
+      });
+
+      let deliveryResult: { delivered: boolean; provider: 'RESEND' | 'SMTP' | 'UNCONFIGURED'; warning?: string };
+      try {
+        deliveryResult = await sendOtpEmail({ toEmail: userEmail, nombre: userName, otpCode });
+      } catch (mailErr) {
+        const mailMsg = mailErr instanceof Error ? mailErr.message : String(mailErr);
+        console.warn(`[AgroPass360 OTP] Error enviando correo a ${userEmail}: ${mailMsg}`);
+        deliveryResult = { delivered: false, provider: 'UNCONFIGURED', warning: mailMsg };
+      }
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: userEmail,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'OTP_RECOVERY_REQUESTED',
+        severity: deliveryResult.delivered ? 'INFO' : 'WARNING',
+        detail: `OTP 6 dígitos generado (5 min) para ${userEmail} · proveedor=${deliveryResult.provider}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        delivered: deliveryResult.delivered,
+        provider: deliveryResult.provider,
+        expiresInMinutes: 5,
+        message: deliveryResult.delivered
+          ? 'Te enviamos un código de 6 dígitos a tu correo. Tiene una vigencia de 5 minutos.'
+          : 'Solicitud procesada (vigencia 5 min). Si aún no recibes el correo, verifica que SMTP_USER/SMTP_PASS o RESEND_API_KEY estén configurados en Vercel.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // 4. VERIFY_AND_RESET — Validar OTP (5 min, 1 uso) y actualizar contraseña
+    // ========================================================================
+    if (action === 'verify_and_reset') {
+      const otpCode = sanitizeText(body.otp_code, 10).replace(/\s+/g, '');
+      const newPassword = typeof body.new_password === 'string' ? body.new_password : '';
+      const confirmPassword = typeof body.confirm_password === 'string' ? body.confirm_password : '';
+
+      if (!email || !/^\d{6}$/.test(otpCode)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Ingresa tu correo y el código numérico exacto de 6 dígitos.',
+        });
+        return;
+      }
+      if (newPassword.length < MIN_PASSWORD_LEN) {
+        res.status(400).json({
+          ok: false,
+          error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD_LEN} caracteres.`,
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Las contraseñas no coinciden.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
+                     sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
+                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     otp_code_hash, otp_expires_at
+              FROM usuarios
+              WHERE LOWER(email) = LOWER(?)
+              LIMIT 1`,
+        args: [email],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(400).json({ ok: false, error: 'Código inválido o expirado.' });
+        return;
+      }
+
+      const row = lookup.rows[0] as Record<string, unknown>;
+      const storedOtpHash = row.otp_code_hash ? String(row.otp_code_hash) : '';
+      const expiresAt = Number(row.otp_expires_at ?? 0);
+
+      if (!storedOtpHash || !Number.isFinite(expiresAt) || Date.now() > expiresAt) {
+        res.status(400).json({
+          ok: false,
+          error: 'El código de 6 dígitos ha expirado (límite de 5 minutos). Solicita uno nuevo.',
+        });
+        return;
+      }
+
+      if (!verifySecret(otpCode, storedOtpHash)) {
+        res.status(400).json({ ok: false, error: 'Código de verificación incorrecto.' });
+        return;
+      }
+
+      const newHash = hashSecret(newPassword);
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET password_hash = ?, otp_code_hash = NULL, otp_expires_at = NULL, updated_at = ?
+              WHERE id = ?`,
+        args: [newHash, new Date().toISOString(), String(row.id)],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PASSWORD_RESET_OTP_SUCCESS',
+        severity: 'SUCCESS',
+        detail: `Contraseña restablecida con OTP de 6 dígitos y código invalidado (${email}).`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        message: 'Contraseña actualizada correctamente. Iniciando sesión…',
+        user: mapUserRowToPayload(row),
+      });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Acción no reconocida en /api/auth/password.' });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: `Error en gestión de contraseñas: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  } finally {
+    client.close();
+  }
+}

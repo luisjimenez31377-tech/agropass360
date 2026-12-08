@@ -429,6 +429,56 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         </form>
       </section>
 
+      <!-- Bloque 1.5: Seguridad de Acceso y Contraseña (Turso scrypt) -->
+      <section class="agro-card p-5 sm:p-6 space-y-4">
+        <div>
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-2.5 py-0.5 rounded-full">
+            Acceso Alternativo con Clave
+          </span>
+          <h3 class="mt-1.5 text-lg font-bold text-[#1B4332]">🔑 Seguridad de Acceso y Contraseña</h3>
+          <p class="text-xs text-[#5C645E]">
+            Define o actualiza tu contraseña en Turso para iniciar sesión con tu correo y clave en cualquier navegador, además de Google OAuth.
+          </p>
+        </div>
+
+        <form id="form-perfil-password" class="space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nueva Contraseña (mínimo 8 caracteres) *</label>
+              <input
+                name="new_password"
+                type="password"
+                required
+                minlength="8"
+                autocomplete="new-password"
+                class="agro-input"
+                placeholder="••••••••"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Confirmar Contraseña *</label>
+              <input
+                name="confirm_password"
+                type="password"
+                required
+                minlength="8"
+                autocomplete="new-password"
+                class="agro-input"
+                placeholder="••••••••"
+              />
+            </div>
+          </div>
+
+          <p id="perfil-password-status" class="text-xs text-[#556159] hidden"></p>
+
+          <div class="flex justify-end">
+            <button type="submit" id="btn-perfil-save-password" class="agro-btn-primary w-full sm:w-auto text-xs">
+              <span>🔐 Guardar Contraseña</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
       <!-- Bloque 2: Espacio Exclusivo de Verificación Biométrica -->
       <section class="space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -902,6 +952,75 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         `Error guardando perfil: ${err instanceof Error ? err.message : String(err)}`,
         'error',
       );
+    }
+  });
+
+  // Guardar / Actualizar Contraseña en Turso (POST /api/auth/password)
+  container.querySelector<HTMLFormElement>('#form-perfil-password')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formEl = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(formEl);
+    const newPassword = String(fd.get('new_password') || '');
+    const confirmPassword = String(fd.get('confirm_password') || '');
+    const statusEl = container.querySelector<HTMLElement>('#perfil-password-status');
+    const submitBtn = container.querySelector<HTMLButtonElement>('#btn-perfil-save-password');
+
+    const showStatus = (msg: string, isError: boolean): void => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.className = `text-xs font-semibold rounded-xl px-3.5 py-2.5 border ${
+        isError
+          ? 'bg-red-50 text-red-800 border-red-200'
+          : 'bg-emerald-50 text-emerald-900 border-emerald-200'
+      }`;
+    };
+
+    if (newPassword.length < 8) {
+      showStatus('La contraseña debe tener al menos 8 caracteres.', true);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showStatus('Las contraseñas no coinciden.', true);
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Guardando…';
+    }
+
+    try {
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Email': session.email,
+          'X-User-Id': session.credentialId,
+        },
+        body: JSON.stringify({
+          action: 'set_password',
+          email: session.email,
+          usuario_id: session.credentialId,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'No se pudo guardar la contraseña en Turso.');
+      }
+      formEl.reset();
+      showStatus(`✔ ${payload.message || 'Contraseña actualizada correctamente.'}`, false);
+      pushToast('Contraseña guardada en Turso. Ya puedes acceder con correo y clave.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error guardando contraseña.';
+      showStatus(`⚠️ ${msg}`, true);
+      pushToast(msg, 'error');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<span>🔐 Guardar Contraseña</span>';
+      }
     }
   });
 

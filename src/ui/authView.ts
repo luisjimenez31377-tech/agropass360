@@ -274,6 +274,8 @@ export async function mountAuthView(
   }
 
   let activeTab: AuthModeTab = 'login';
+  let recoveryStep: 0 | 1 | 2 = 0;
+  let recoveryEmail = '';
   let showGoogleOfficialButton = false;
   let pendingOnboarding: PendingGoogleOnboarding | null = null;
   let feedbackMsg = '';
@@ -530,8 +532,117 @@ export async function mountAuthView(
               }
 
               ${
-                activeTab === 'login'
+                recoveryStep > 0
                   ? `
+                <!-- Flujo de Recuperación de Contraseña con Código OTP (6 dígitos · 5 min) -->
+                <div class="space-y-4 view-enter">
+                  <div class="rounded-2xl p-3.5 bg-[#E9F2EC] border border-[#B7E4C7] text-center space-y-1">
+                    <p class="text-xs font-bold text-[#143022]">
+                      ${recoveryStep === 1 ? '🔑 Recuperar Contraseña (Paso 1 de 2)' : '🔐 Verificar Código OTP (Paso 2 de 2)'}
+                    </p>
+                    <p class="text-[11px] text-[#3C4B42]">
+                      ${
+                        recoveryStep === 1
+                          ? 'Ingresa tu correo vinculado en AgroPass 360 para recibir un código de 6 dígitos.'
+                          : `Ingresa el código de 6 dígitos enviado a ${escapeHtml(recoveryEmail)} (vigencia exacta: 5 minutos).`
+                      }
+                    </p>
+                  </div>
+
+                  ${
+                    recoveryStep === 1
+                      ? `
+                    <form id="auth-otp-request-form" class="space-y-3.5">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Correo electrónico registrado *</label>
+                        <input
+                          name="recovery_email"
+                          type="email"
+                          required
+                          value="${escapeHtml(recoveryEmail || loginEmailDraft)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="tu-correo@ejemplo.com"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        ${busy ? 'disabled' : ''}
+                        class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold shadow-md transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        <span>${busy ? 'Enviando código…' : '📧 Enviar Código de 6 Dígitos'}</span>
+                      </button>
+                    </form>
+                  `
+                      : `
+                    <form id="auth-otp-verify-form" class="space-y-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Código de verificación (6 dígitos · vigencia 5 min) *</label>
+                        <input
+                          name="otp_code"
+                          type="text"
+                          inputmode="numeric"
+                          pattern="[0-9]{6}"
+                          maxlength="6"
+                          required
+                          autocomplete="one-time-code"
+                          class="w-full h-12 rounded-xl border-2 border-[#1B4332]/30 bg-white/95 px-4 text-center font-mono text-xl font-bold tracking-[0.45em] text-[#143022] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="000000"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nueva Contraseña (mínimo 8 caracteres) *</label>
+                        <input
+                          name="new_password"
+                          type="password"
+                          required
+                          minlength="8"
+                          autocomplete="new-password"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="••••••••"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Confirmar Nueva Contraseña *</label>
+                        <input
+                          name="confirm_password"
+                          type="password"
+                          required
+                          minlength="8"
+                          autocomplete="new-password"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="••••••••"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        ${busy ? 'disabled' : ''}
+                        class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold shadow-md transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        <span>${busy ? 'Verificando código…' : '✅ Verificar Código y Actualizar Contraseña'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-otp-resend"
+                        ${busy ? 'disabled' : ''}
+                        class="w-full py-2 text-xs font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                      >
+                        ¿No llegó el código? Solicitar uno nuevo
+                      </button>
+                    </form>
+                  `
+                  }
+
+                  <button
+                    type="button"
+                    id="btn-back-to-login"
+                    class="w-full py-2 rounded-xl border border-stone-200 bg-white/75 hover:bg-white text-xs font-semibold text-[#556159] transition cursor-pointer"
+                  >
+                    ← Volver a Iniciar Sesión
+                  </button>
+                </div>
+              `
+                  : activeTab === 'login'
+                    ? `
                 <form id="auth-login-form" class="space-y-3.5">
                   <div>
                     <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Usuario o correo electrónico</label>
@@ -607,6 +718,16 @@ export async function mountAuthView(
                   >
                     <span>${busy ? 'Verificando…' : 'Entrar al Sistema'}</span>
                   </button>
+
+                  <div class="text-center pt-0.5">
+                    <button
+                      type="button"
+                      id="btn-forgot-password"
+                      class="text-xs font-semibold text-[#1B4332] hover:text-[#9C4F32] underline underline-offset-2 transition cursor-pointer"
+                    >
+                      ¿Has olvidado tu contraseña?
+                    </button>
+                  </div>
                 </form>
               `
                   : `
@@ -786,13 +907,166 @@ export async function mountAuthView(
     root.querySelectorAll<HTMLButtonElement>('[data-auth-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.authTab as AuthModeTab;
+        recoveryStep = 0;
         feedbackMsg = '';
         showGoogleOfficialButton = false;
         render();
       });
     });
 
-    // Submit Iniciar Sesión (opera online y offline para cuentas previamente registradas)
+    // Abrir flujo "¿Has olvidado tu contraseña?"
+    root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
+      recoveryStep = 1;
+      recoveryEmail = loginEmailDraft.trim();
+      feedbackMsg = '';
+      render();
+    });
+
+    root.querySelector('#btn-back-to-login')?.addEventListener('click', () => {
+      recoveryStep = 0;
+      feedbackMsg = '';
+      render();
+    });
+
+    root.querySelector('#btn-otp-resend')?.addEventListener('click', () => {
+      recoveryStep = 1;
+      feedbackMsg = '';
+      render();
+    });
+
+    // Paso 1 OTP: Enviar código de 6 dígitos
+    root.querySelector<HTMLFormElement>('#auth-otp-request-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      const targetEmail = String(fd.get('recovery_email') || '').trim().toLowerCase();
+      if (!targetEmail) return;
+
+      recoveryEmail = targetEmail;
+      busy = true;
+      feedbackMsg = '';
+      render();
+
+      try {
+        const res = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'request_otp',
+            email: targetEmail,
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'No se pudo procesar la solicitud de recuperación.');
+        }
+        busy = false;
+        recoveryStep = 2;
+        feedbackKind = 'success';
+        feedbackMsg = payload.message || 'Código de 6 dígitos enviado. Vigencia: 5 minutos.';
+        render();
+      } catch (err) {
+        busy = false;
+        feedbackKind = 'error';
+        feedbackMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
+    });
+
+    // Paso 2 OTP: Verificar código de 6 dígitos y actualizar contraseña -> entrar al panel
+    root.querySelector<HTMLFormElement>('#auth-otp-verify-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      const otpCode = String(fd.get('otp_code') || '').trim();
+      const newPassword = String(fd.get('new_password') || '');
+      const confirmPassword = String(fd.get('confirm_password') || '');
+
+      if (newPassword.length < 8) {
+        feedbackKind = 'error';
+        feedbackMsg = 'La nueva contraseña debe tener al menos 8 caracteres.';
+        render();
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        feedbackKind = 'error';
+        feedbackMsg = 'Las contraseñas no coinciden.';
+        render();
+        return;
+      }
+
+      busy = true;
+      feedbackMsg = '';
+      render();
+
+      try {
+        const res = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify_and_reset',
+            email: recoveryEmail,
+            otp_code: otpCode,
+            new_password: newPassword,
+            confirm_password: confirmPassword,
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          user?: {
+            id: string;
+            email: string;
+            name: string;
+            rol: DemoRoleProfile;
+            finca?: string | null;
+            ubicacion?: string | null;
+            telefono?: string | null;
+            correo_contacto?: string | null;
+            sitio_web?: string | null;
+            descripcion_empresa?: string | null;
+            empresa_slug?: string | null;
+            logo_empresa_url?: string | null;
+            rol_unidad?: string | null;
+            unidad_id?: string | null;
+            latitud?: number | null;
+            longitud?: number | null;
+            ubicacion_publica?: number;
+          };
+        };
+        if (!res.ok || !payload.ok || !payload.user) {
+          throw new Error(payload.error || 'No se pudo verificar el código OTP.');
+        }
+
+        const u = payload.user;
+        completeSignIn({
+          email: u.email,
+          nombre: u.name,
+          rol: u.rol,
+          credentialId: u.id,
+          unidadId: u.unidad_id || appState.activeUnidadId,
+          finca: u.finca || undefined,
+          ubicacion: u.ubicacion || undefined,
+          telefono: u.telefono || undefined,
+          correoContacto: u.correo_contacto || undefined,
+          sitioWeb: u.sitio_web || undefined,
+          descripcionEmpresa: u.descripcion_empresa || undefined,
+          empresaSlug: u.empresa_slug || undefined,
+          logoEmpresaUrl: u.logo_empresa_url || undefined,
+          rolUnidad: u.rol_unidad || undefined,
+          latitud: u.latitud ?? null,
+          longitud: u.longitud ?? null,
+          ubicacionPublica: Number(u.ubicacion_publica ?? 0) === 1,
+          provider: 'LOCAL',
+          authenticatedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        busy = false;
+        feedbackKind = 'error';
+        feedbackMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
+    });
+
+    // Submit Iniciar Sesión (valida contra password_hash en Turso si hay red, con fallback local/offline)
     root.querySelector<HTMLFormElement>('#auth-login-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.currentTarget as HTMLFormElement);
@@ -804,10 +1078,72 @@ export async function mountAuthView(
       render();
 
       try {
+        // 1. Intentar autenticación contra Turso (password_hash scrypt) si hay red y parece correo
+        if (isNavigatorOnline() && email.includes('@')) {
+          const apiRes = await fetch('/api/auth/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'login', email, password }),
+          });
+          const apiData = (await apiRes.json()) as {
+            ok?: boolean;
+            error?: string;
+            user?: {
+              id: string;
+              email: string;
+              name: string;
+              rol: DemoRoleProfile;
+              finca?: string | null;
+              ubicacion?: string | null;
+              telefono?: string | null;
+              correo_contacto?: string | null;
+              sitio_web?: string | null;
+              descripcion_empresa?: string | null;
+              empresa_slug?: string | null;
+              logo_empresa_url?: string | null;
+              rol_unidad?: string | null;
+              unidad_id?: string | null;
+              latitud?: number | null;
+              longitud?: number | null;
+              ubicacion_publica?: number;
+            };
+          };
+          if (apiRes.ok && apiData.ok && apiData.user) {
+            const u = apiData.user;
+            completeSignIn({
+              email: u.email,
+              nombre: u.name,
+              rol: u.rol,
+              credentialId: u.id,
+              unidadId: u.unidad_id || appState.activeUnidadId,
+              finca: u.finca || undefined,
+              ubicacion: u.ubicacion || undefined,
+              telefono: u.telefono || undefined,
+              correoContacto: u.correo_contacto || undefined,
+              sitioWeb: u.sitio_web || undefined,
+              descripcionEmpresa: u.descripcion_empresa || undefined,
+              empresaSlug: u.empresa_slug || undefined,
+              logoEmpresaUrl: u.logo_empresa_url || undefined,
+              rolUnidad: u.rol_unidad || undefined,
+              latitud: u.latitud ?? null,
+              longitud: u.longitud ?? null,
+              ubicacionPublica: Number(u.ubicacion_publica ?? 0) === 1,
+              provider: 'LOCAL',
+              authenticatedAt: new Date().toISOString(),
+            });
+            return;
+          }
+          // Si Turso respondió error explícito y no existe en cuentas locales, mostrar ese error
+          const localMatch = loadLocalAccounts().find((a) => a.email.toLowerCase() === email);
+          if (!localMatch && apiData.error) {
+            throw new Error(apiData.error);
+          }
+        }
+
         const accounts = loadLocalAccounts();
         const found = accounts.find((a) => a.email.toLowerCase() === email);
         if (!found) {
-          throw new Error('Cuenta no encontrada en este dispositivo. Regístrate con conexión a internet.');
+          throw new Error('Cuenta no encontrada. Inicia sesión con Google o usa "¿Has olvidado tu contraseña?".');
         }
         const hashed = await sha256Hex(password);
         if (found.passwordHash !== hashed) {
