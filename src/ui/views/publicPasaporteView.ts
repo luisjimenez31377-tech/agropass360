@@ -33,6 +33,19 @@ interface PublicPassportPayload {
     ultimo_hash: string | null;
     detalle: string;
   };
+  pqcVerified?: boolean;
+  pqc?: {
+    pqcVerified: boolean;
+    algoritmo: string;
+    hash_sha3_256: string | null;
+    firma_ed25519_preview: string | null;
+    firma_mldsa65_preview: string | null;
+    nonce_unico: string | null;
+    ed25519Valid: boolean;
+    mldsa65Valid: boolean;
+    hashMatches: boolean;
+    verifyDurationMs: number;
+  } | null;
 }
 
 export async function mountPublicPasaporteView(
@@ -175,10 +188,69 @@ export async function mountPublicPasaporteView(
                 <p class="text-xs sm:text-sm font-mono text-[#556159]">${escapeHtml(subtitle)}</p>
               </div>
               <div class="shrink-0 p-3 rounded-2xl bg-white/75 border border-stone-200/80 text-[11px] font-mono">
-                <span class="block text-[#556159]">Hash Cabecera (SHA-256)</span>
-                <span class="font-bold text-[#143022]">${escapeHtml(shortHash(data.verificacion.ultimo_hash, 10))}</span>
+                <span class="block text-[#556159]">${data.pqc?.hash_sha3_256 ? 'Huella SHA3-256 (PQC)' : 'Hash Cabecera (SHA-256)'}</span>
+                <span class="font-bold text-[#143022]">${escapeHtml(shortHash(data.pqc?.hash_sha3_256 || data.verificacion.ultimo_hash, 10))}</span>
               </div>
             </div>
+
+            ${
+              data.pqc?.hash_sha3_256
+                ? `
+              <details class="group rounded-2xl border ${
+                data.pqc.pqcVerified
+                  ? 'bg-[#0b1f16] text-emerald-50 border-emerald-500/40'
+                  : 'bg-amber-950/90 text-amber-50 border-amber-500/40'
+              } overflow-hidden shadow-sm">
+                <summary class="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer select-none list-none">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="shrink-0 w-7 h-7 rounded-xl ${
+                      data.pqc.pqcVerified ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                    } flex items-center justify-center text-sm">🛡️</span>
+                    <div class="min-w-0">
+                      <p class="text-xs sm:text-sm font-bold leading-snug">
+                        ${
+                          data.pqc.pqcVerified
+                            ? 'Sello Híbrido Post-Cuántico Verificado · NIST ML-DSA-65 + Ed25519'
+                            : 'Sello Híbrido Post-Cuántico · Pendiente de Re-firma'
+                        }
+                      </p>
+                      <p class="text-[10px] font-mono text-emerald-200/80 truncate">
+                        SHA3-256: ${escapeHtml(shortHash(data.pqc.hash_sha3_256, 12))} · Verificado en ${data.pqc.verifyDurationMs} ms
+                      </p>
+                    </div>
+                  </div>
+                  <span class="shrink-0 text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-emerald-200 group-open:hidden">Ver huella</span>
+                  <span class="shrink-0 text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-emerald-200 hidden group-open:inline">Ocultar</span>
+                </summary>
+                <div class="px-4 pb-4 pt-2 border-t border-white/10 space-y-2 text-[11px] font-mono">
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div class="p-2 rounded-xl bg-black/30">
+                      <span class="block text-[10px] text-emerald-300/70">NIST FIPS 204 (ML-DSA-65)</span>
+                      <span class="font-bold ${data.pqc.mldsa65Valid ? 'text-emerald-300' : 'text-red-300'}">
+                        ${data.pqc.mldsa65Valid ? '✔ VÁLIDA (3309 B)' : '✖ INVÁLIDA'}
+                      </span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-black/30">
+                      <span class="block text-[10px] text-emerald-300/70">Clásica Ed25519</span>
+                      <span class="font-bold ${data.pqc.ed25519Valid ? 'text-emerald-300' : 'text-red-300'}">
+                        ${data.pqc.ed25519Valid ? '✔ VÁLIDA (64 B)' : '✖ INVÁLIDA'}
+                      </span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-black/30">
+                      <span class="block text-[10px] text-emerald-300/70">Nonce Anti-Clonación</span>
+                      <span class="font-bold text-emerald-100 break-all">${escapeHtml(data.pqc.nonce_unico || '—')}</span>
+                    </div>
+                  </div>
+                  <div class="p-2.5 rounded-xl bg-black/35 break-all space-y-1">
+                    <p><span class="text-emerald-300/70">SHA3-256:</span> <span class="text-emerald-100">${escapeHtml(data.pqc.hash_sha3_256)}</span></p>
+                    ${data.pqc.firma_ed25519_preview ? `<p><span class="text-emerald-300/70">Ed25519:</span> <span class="text-emerald-100/90">${escapeHtml(data.pqc.firma_ed25519_preview)}</span></p>` : ''}
+                    ${data.pqc.firma_mldsa65_preview ? `<p><span class="text-emerald-300/70">ML-DSA-65:</span> <span class="text-emerald-100/90">${escapeHtml(data.pqc.firma_mldsa65_preview)}</span></p>` : ''}
+                  </div>
+                </div>
+              </details>
+            `
+                : ''
+            }
 
             <!-- Cuadrícula de Especificaciones -->
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">

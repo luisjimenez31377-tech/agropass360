@@ -1,4 +1,14 @@
 import { createClient, type Client } from '@libsql/client';
+import {
+  buildCanonicalAnimalPayload,
+  buildCanonicalLotePayload,
+  ensurePqcSchemaAndAuditTable,
+  generateUniqueNonce,
+  logApiAuditEvent,
+  PQC_ALGORITHM_DISPLAY,
+  signHybridPqc,
+  verifyHybridPqc,
+} from './lib/pqc';
 
 // ============================================================================
 // Endpoint Vercel:
@@ -260,6 +270,8 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
   for (const sql of alterStatements) {
     await safeExecute(client, sql);
   }
+
+  await ensurePqcSchemaAndAuditTable(client);
 }
 
 interface PasaportePutBody {
@@ -605,17 +617,34 @@ export default async function handler(
       }
 
       if (body.tipo === 'ANIMAL' && body.animal) {
+        const tSignStart = performance.now();
         const a = body.animal;
         const publicoVitrina = a.publico_vitrina === 0 ? 0 : 1;
         const tokenPublico = (a.token_publico || a.id).trim();
+        const nonceUnico = generateUniqueNonce();
+        const canonical = buildCanonicalAnimalPayload({
+          id: a.id,
+          unidad_id: resolvedUnidadId,
+          especie: a.especie,
+          identificador_visual: a.identificador_visual,
+          nombre: a.nombre ?? null,
+          raza: a.raza,
+          proposito: a.proposito,
+          peso_actual_kg: a.peso_actual_kg ?? null,
+          estado_sanitario: a.estado_sanitario || 'APTO',
+          nonce_unico: nonceUnico,
+        });
+        const pqc = signHybridPqc(canonical);
 
         await client.execute({
           sql: `INSERT INTO animales (
             id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
             nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
             metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
-            seq_actual, publico_vitrina, token_publico, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            seq_actual, publico_vitrina, token_publico,
+            hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             especie = excluded.especie,
             modalidad_registro = excluded.modalidad_registro,
@@ -633,6 +662,11 @@ export default async function handler(
             seq_actual = excluded.seq_actual,
             publico_vitrina = excluded.publico_vitrina,
             token_publico = COALESCE(animales.token_publico, excluded.token_publico),
+            hash_sha3_256 = excluded.hash_sha3_256,
+            firma_ed25519 = excluded.firma_ed25519,
+            firma_mldsa65 = excluded.firma_mldsa65,
+            pqc_algoritmo = excluded.pqc_algoritmo,
+            nonce_unico = excluded.nonce_unico,
             updated_at = excluded.updated_at`,
           args: [
             a.id,
@@ -654,6 +688,11 @@ export default async function handler(
             a.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
+            pqc.hash_sha3_256,
+            pqc.firma_ed25519,
+            pqc.firma_mldsa65,
+            pqc.pqc_algoritmo,
+            nonceUnico,
             a.created_at || nowIso,
             a.updated_at || nowIso,
           ],
@@ -688,6 +727,17 @@ export default async function handler(
           });
         }
 
+        await logApiAuditEvent(client, {
+          endpoint: '/api/pasaporte',
+          method: 'POST',
+          actor_email: reqEmail || null,
+          status_code: 200,
+          latency_ms: performance.now() - tSignStart,
+          event_type: 'PQC_PASSPORT_ISSUED_ANIMAL',
+          severity: 'SUCCESS',
+          detail: `Animal ${a.nombre || a.identificador_visual} firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
+        });
+
         res.status(200).json({
           ok: true,
           persistedInTurso: true,
@@ -695,21 +745,39 @@ export default async function handler(
           unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
+          pqc_algoritmo: PQC_ALGORITHM_DISPLAY,
+          hash_sha3_256: pqc.hash_sha3_256,
         });
         return;
       }
 
       if (body.tipo === 'LOTE' && body.lote) {
+        const tSignStart = performance.now();
         const l = body.lote;
         const publicoVitrina = l.publico_vitrina === 0 ? 0 : 1;
         const tokenPublico = (l.token_publico || l.id).trim();
+        const nonceUnico = generateUniqueNonce();
+        const canonical = buildCanonicalLotePayload({
+          id: l.id,
+          unidad_id: resolvedUnidadId,
+          codigo_lote: l.codigo_lote,
+          rubro: l.rubro,
+          variedad: l.variedad ?? null,
+          superficie_ha: l.superficie_ha,
+          fecha_siembra: l.fecha_siembra,
+          estado_lote: l.estado_lote || 'ACTIVO',
+          nonce_unico: nonceUnico,
+        });
+        const pqc = signHybridPqc(canonical);
 
         await client.execute({
           sql: `INSERT INTO lotes_cultivo (
             id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
             fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
-            seq_actual, publico_vitrina, token_publico, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            seq_actual, publico_vitrina, token_publico,
+            hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             codigo_lote = excluded.codigo_lote,
             rubro = excluded.rubro,
@@ -722,6 +790,11 @@ export default async function handler(
             seq_actual = excluded.seq_actual,
             publico_vitrina = excluded.publico_vitrina,
             token_publico = COALESCE(lotes_cultivo.token_publico, excluded.token_publico),
+            hash_sha3_256 = excluded.hash_sha3_256,
+            firma_ed25519 = excluded.firma_ed25519,
+            firma_mldsa65 = excluded.firma_mldsa65,
+            pqc_algoritmo = excluded.pqc_algoritmo,
+            nonce_unico = excluded.nonce_unico,
             updated_at = excluded.updated_at`,
           args: [
             l.id,
@@ -738,6 +811,11 @@ export default async function handler(
             l.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
+            pqc.hash_sha3_256,
+            pqc.firma_ed25519,
+            pqc.firma_mldsa65,
+            pqc.pqc_algoritmo,
+            nonceUnico,
             l.created_at || nowIso,
             l.updated_at || nowIso,
           ],
@@ -772,6 +850,17 @@ export default async function handler(
           });
         }
 
+        await logApiAuditEvent(client, {
+          endpoint: '/api/pasaporte',
+          method: 'POST',
+          actor_email: reqEmail || null,
+          status_code: 200,
+          latency_ms: performance.now() - tSignStart,
+          event_type: 'PQC_PASSPORT_ISSUED_LOTE',
+          severity: 'SUCCESS',
+          detail: `Lote ${l.rubro} (${l.codigo_lote}) firmado con ${PQC_ALGORITHM_DISPLAY} (${pqc.signDurationMs}ms).`,
+        });
+
         res.status(200).json({
           ok: true,
           persistedInTurso: true,
@@ -779,6 +868,8 @@ export default async function handler(
           unidad_id: resolvedUnidadId,
           token_publico: tokenPublico,
           publico_vitrina: publicoVitrina,
+          pqc_algoritmo: PQC_ALGORITHM_DISPLAY,
+          hash_sha3_256: pqc.hash_sha3_256,
         });
         return;
       }
@@ -875,9 +966,9 @@ export default async function handler(
 
       if (tipo === 'ANIMAL') {
         const existingRes = await client.execute({
-          sql: `SELECT id, unidad_id, nombre, identificador_visual, raza, proposito, peso_actual_kg,
+          sql: `SELECT id, unidad_id, especie, nombre, identificador_visual, raza, proposito, peso_actual_kg,
                        estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
-                       publico_vitrina, token_publico
+                       publico_vitrina, token_publico, nonce_unico
                 FROM animales WHERE id = ? LIMIT 1`,
           args: [id],
         });
@@ -976,11 +1067,28 @@ export default async function handler(
           });
         }
 
+        const newNonce = row.nonce_unico ? String(row.nonce_unico) : generateUniqueNonce();
+        const canonicalUpdated = buildCanonicalAnimalPayload({
+          id,
+          unidad_id: unidadId,
+          especie: String(row.especie ?? 'BOVINO'),
+          identificador_visual: newIdentificador,
+          nombre: newNombre,
+          raza: newRaza,
+          proposito: newProposito,
+          peso_actual_kg: newPeso,
+          estado_sanitario: newEstado,
+          nonce_unico: newNonce,
+        });
+        const pqcUpdated = signHybridPqc(canonicalUpdated);
+
         await client.execute({
           sql: `UPDATE animales
                 SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
                     peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
-                    publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?, updated_at = ?
+                    publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
+                    hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                    pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
                 WHERE id = ?`,
           args: [
             newNombre,
@@ -993,9 +1101,25 @@ export default async function handler(
             newPublico,
             nextHash,
             nextSeq,
+            pqcUpdated.hash_sha3_256,
+            pqcUpdated.firma_ed25519,
+            pqcUpdated.firma_mldsa65,
+            pqcUpdated.pqc_algoritmo,
+            newNonce,
             nowIso,
             id,
           ],
+        });
+
+        await logApiAuditEvent(client, {
+          endpoint: '/api/pasaporte',
+          method: 'PUT',
+          actor_email: body.actor_email || null,
+          status_code: 200,
+          latency_ms: pqcUpdated.signDurationMs,
+          event_type: 'PQC_PASSPORT_UPDATED_ANIMAL',
+          severity: 'SUCCESS',
+          detail: `Animal ${newNombre || newIdentificador} re-firmado con ${PQC_ALGORITHM_DISPLAY}.`,
         });
 
         res.status(200).json({
@@ -1011,8 +1135,8 @@ export default async function handler(
       // PUT para LOTE
       const existingRes = await client.execute({
         sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
-                     fecha_cosecha_estimada, estado_lote, ultimo_hash, seq_actual,
-                     publico_vitrina, token_publico
+                     fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash, seq_actual,
+                     publico_vitrina, token_publico, nonce_unico
               FROM lotes_cultivo WHERE id = ? LIMIT 1`,
         args: [id],
       });
@@ -1101,11 +1225,27 @@ export default async function handler(
         });
       }
 
+      const newNonce = row.nonce_unico ? String(row.nonce_unico) : generateUniqueNonce();
+      const canonicalLoteUpdated = buildCanonicalLotePayload({
+        id,
+        unidad_id: unidadId,
+        codigo_lote: newCodigo,
+        rubro: newRubro,
+        variedad: newVariedad,
+        superficie_ha: newSuperficie,
+        fecha_siembra: String(row.fecha_siembra ?? ''),
+        estado_lote: newEstadoLote,
+        nonce_unico: newNonce,
+      });
+      const pqcLoteUpdated = signHybridPqc(canonicalLoteUpdated);
+
       await client.execute({
         sql: `UPDATE lotes_cultivo
               SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
                   estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
-                  ultimo_hash = ?, seq_actual = ?, updated_at = ?
+                  ultimo_hash = ?, seq_actual = ?,
+                  hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
+                  pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
               WHERE id = ?`,
         args: [
           newCodigo,
@@ -1117,9 +1257,25 @@ export default async function handler(
           newPublico,
           nextHash,
           nextSeq,
+          pqcLoteUpdated.hash_sha3_256,
+          pqcLoteUpdated.firma_ed25519,
+          pqcLoteUpdated.firma_mldsa65,
+          pqcLoteUpdated.pqc_algoritmo,
+          newNonce,
           nowIso,
           id,
         ],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/pasaporte',
+        method: 'PUT',
+        actor_email: body.actor_email || null,
+        status_code: 200,
+        latency_ms: pqcLoteUpdated.signDurationMs,
+        event_type: 'PQC_PASSPORT_UPDATED_LOTE',
+        severity: 'SUCCESS',
+        detail: `Lote ${newRubro} (${newCodigo}) re-firmado con ${PQC_ALGORITHM_DISPLAY}.`,
       });
 
       res.status(200).json({
@@ -1304,18 +1460,32 @@ export default async function handler(
       return;
     }
 
+    const tGetStart = performance.now();
     let tipo: 'ANIMAL' | 'LOTE' | null = null;
     let entityId = '';
     let unidadId: string | null = null;
     let ultimoHash: string | null = null;
     let registro: Record<string, unknown> | null = null;
+    let pqcInfo: {
+      pqcVerified: boolean;
+      algoritmo: string;
+      hash_sha3_256: string | null;
+      firma_ed25519_preview: string | null;
+      firma_mldsa65_preview: string | null;
+      nonce_unico: string | null;
+      ed25519Valid: boolean;
+      mldsa65Valid: boolean;
+      hashMatches: boolean;
+      verifyDurationMs: number;
+    } | null = null;
 
     // 1. Buscar en `animales` por id, identificador_visual o token_publico
     const animalRes = await client.execute({
       sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
                    raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                    estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
-                   token_publico, created_at
+                   token_publico, hash_sha3_256, firma_ed25519, firma_mldsa65,
+                   pqc_algoritmo, nonce_unico, created_at
             FROM animales
             WHERE id = ?
                OR LOWER(identificador_visual) = LOWER(?)
@@ -1330,6 +1500,10 @@ export default async function handler(
       entityId = String(r.id);
       unidadId = r.unidad_id ? String(r.unidad_id) : null;
       ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
+      const pesoNum =
+        r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
+          ? Number(r.peso_actual_kg)
+          : null;
       registro = {
         id: entityId,
         token_publico: r.token_publico ? String(r.token_publico) : entityId,
@@ -1341,15 +1515,50 @@ export default async function handler(
         sexo: r.sexo ? String(r.sexo) : null,
         fecha_nacimiento: r.fecha_nacimiento ? String(r.fecha_nacimiento) : null,
         proposito: String(r.proposito ?? ''),
-        peso_actual_kg:
-          r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
-            ? Number(r.peso_actual_kg)
-            : null,
+        peso_actual_kg: pesoNum,
         estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
         fecha_fin_retiro: r.fecha_fin_retiro ? String(r.fecha_fin_retiro) : null,
         seq_actual: Number(r.seq_actual ?? 1),
         created_at: r.created_at ? String(r.created_at) : null,
       };
+
+      const storedHash = r.hash_sha3_256 ? String(r.hash_sha3_256) : null;
+      const storedEd = r.firma_ed25519 ? String(r.firma_ed25519) : null;
+      const storedMl = r.firma_mldsa65 ? String(r.firma_mldsa65) : null;
+      const storedNonce = r.nonce_unico ? String(r.nonce_unico) : null;
+
+      if (storedHash && storedEd && storedMl && storedNonce) {
+        const canonical = buildCanonicalAnimalPayload({
+          id: entityId,
+          unidad_id: unidadId || '',
+          especie: String(r.especie ?? 'BOVINO'),
+          identificador_visual: String(r.identificador_visual ?? ''),
+          nombre: r.nombre ? String(r.nombre) : null,
+          raza: String(r.raza ?? ''),
+          proposito: String(r.proposito ?? ''),
+          peso_actual_kg: pesoNum,
+          estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
+          nonce_unico: storedNonce,
+        });
+        const v = verifyHybridPqc({
+          canonicalPayload: canonical,
+          hash_sha3_256: storedHash,
+          firma_ed25519: storedEd,
+          firma_mldsa65: storedMl,
+        });
+        pqcInfo = {
+          pqcVerified: v.valid,
+          algoritmo: PQC_ALGORITHM_DISPLAY,
+          hash_sha3_256: storedHash,
+          firma_ed25519_preview: `${storedEd.slice(0, 20)}…${storedEd.slice(-10)}`,
+          firma_mldsa65_preview: `${storedMl.slice(0, 24)}…${storedMl.slice(-12)}`,
+          nonce_unico: storedNonce,
+          ed25519Valid: v.ed25519Valid,
+          mldsa65Valid: v.mldsa65Valid,
+          hashMatches: v.hashMatches,
+          verifyDurationMs: v.verifyDurationMs,
+        };
+      }
     }
 
     // 2. Si no está en animales, buscar en `lotes_cultivo` por id, codigo_lote o token_publico
@@ -1357,7 +1566,9 @@ export default async function handler(
       const loteRes = await client.execute({
         sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
                      fecha_siembra, fecha_cosecha_estimada, estado_lote,
-                     ultimo_hash, seq_actual, token_publico, created_at
+                     ultimo_hash, seq_actual, token_publico,
+                     hash_sha3_256, firma_ed25519, firma_mldsa65,
+                     pqc_algoritmo, nonce_unico, created_at
               FROM lotes_cultivo
               WHERE id = ?
                  OR LOWER(codigo_lote) = LOWER(?)
@@ -1387,6 +1598,43 @@ export default async function handler(
           seq_actual: Number(r.seq_actual ?? 1),
           created_at: r.created_at ? String(r.created_at) : null,
         };
+
+        const storedHash = r.hash_sha3_256 ? String(r.hash_sha3_256) : null;
+        const storedEd = r.firma_ed25519 ? String(r.firma_ed25519) : null;
+        const storedMl = r.firma_mldsa65 ? String(r.firma_mldsa65) : null;
+        const storedNonce = r.nonce_unico ? String(r.nonce_unico) : null;
+
+        if (storedHash && storedEd && storedMl && storedNonce) {
+          const canonical = buildCanonicalLotePayload({
+            id: entityId,
+            unidad_id: unidadId || '',
+            codigo_lote: String(r.codigo_lote ?? ''),
+            rubro: String(r.rubro ?? ''),
+            variedad: r.variedad ? String(r.variedad) : null,
+            superficie_ha: Number(r.superficie_ha ?? 0),
+            fecha_siembra: String(r.fecha_siembra ?? ''),
+            estado_lote: String(r.estado_lote ?? 'ACTIVO'),
+            nonce_unico: storedNonce,
+          });
+          const v = verifyHybridPqc({
+            canonicalPayload: canonical,
+            hash_sha3_256: storedHash,
+            firma_ed25519: storedEd,
+            firma_mldsa65: storedMl,
+          });
+          pqcInfo = {
+            pqcVerified: v.valid,
+            algoritmo: PQC_ALGORITHM_DISPLAY,
+            hash_sha3_256: storedHash,
+            firma_ed25519_preview: `${storedEd.slice(0, 20)}…${storedEd.slice(-10)}`,
+            firma_mldsa65_preview: `${storedMl.slice(0, 24)}…${storedMl.slice(-12)}`,
+            nonce_unico: storedNonce,
+            ed25519Valid: v.ed25519Valid,
+            mldsa65Valid: v.mldsa65Valid,
+            hashMatches: v.hashMatches,
+            verifyDurationMs: v.verifyDurationMs,
+          };
+        }
       }
     }
 
@@ -1503,6 +1751,17 @@ export default async function handler(
 
     const verificacion = verifyChainIntegrity(eventos, ultimoHash);
 
+    await logApiAuditEvent(client, {
+      endpoint: '/api/pasaporte',
+      method: 'GET',
+      actor_email: 'public-qr-scan',
+      status_code: 200,
+      latency_ms: performance.now() - tGetStart,
+      event_type: pqcInfo?.pqcVerified ? 'PQC_PUBLIC_VERIFY_OK' : 'PUBLIC_PASSPORT_READ',
+      severity: pqcInfo && !pqcInfo.pqcVerified ? 'WARNING' : 'INFO',
+      detail: `Consulta pública ${tipo} ${entityId} · PQC=${pqcInfo?.pqcVerified ? 'VERIFIED' : 'LEGACY'}`,
+    });
+
     res.status(200).json({
       ok: true,
       tipo,
@@ -1511,6 +1770,8 @@ export default async function handler(
       eventos,
       empresa,
       verificacion,
+      pqc: pqcInfo,
+      pqcVerified: pqcInfo?.pqcVerified ?? false,
     });
   } catch (err) {
     res.status(500).json({

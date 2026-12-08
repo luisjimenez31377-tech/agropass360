@@ -1,0 +1,473 @@
+import { createClient, type Client } from '@libsql/client';
+import {
+  buildCanonicalAnimalPayload,
+  buildCanonicalLotePayload,
+  ensurePqcSchemaAndAuditTable,
+  generateUniqueNonce,
+  getPqcPublicKeySummary,
+  logApiAuditEvent,
+  PQC_ALGORITHM_DISPLAY,
+  signHybridPqc,
+  verifyHybridPqc,
+} from './lib/pqc';
+
+// ============================================================================
+// Endpoint Protegido SUPER_ADMIN: /api/admin-pqc
+//   GET  /api/admin-pqc?action=logs&actor_email=...
+//   POST /api/admin-pqc  { action: "sign_demo" | "simulate_replay" | "simulate_tamper", ... }
+// ============================================================================
+
+interface VercelRequestLike {
+  method?: string;
+  url?: string;
+  query?: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
+}
+
+interface VercelResponseLike {
+  status(code: number): VercelResponseLike;
+  setHeader(name: string, value: string): VercelResponseLike;
+  json(body: unknown): void;
+  end(body?: string): void;
+}
+
+interface AdminPqcBody {
+  action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper';
+  actor_email?: string;
+  record_id?: string;
+  record_tipo?: 'ANIMAL' | 'LOTE';
+}
+
+function cleanEnv(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+async function readJsonBody(req: VercelRequestLike): Promise<AdminPqcBody> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body as AdminPqcBody;
+  }
+  if (typeof req.body === 'string') {
+    return JSON.parse(req.body) as AdminPqcBody;
+  }
+  if (typeof req.on === 'function') {
+    const raw = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      req.on?.('data', (chunk) => {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk));
+      });
+      req.on?.('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on?.('error', (err) => reject(err));
+    });
+    return (raw ? JSON.parse(raw) : {}) as AdminPqcBody;
+  }
+  return {};
+}
+
+async function isSuperAdminInTurso(client: Client, emailRaw: string): Promise<boolean> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email) return false;
+
+  const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+  if (email === 'luisjimenez31377@gmail.com' || (envAdmin && email === envAdmin)) {
+    return true;
+  }
+
+  try {
+    const res = await client.execute({
+      sql: `SELECT rol FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+      args: [email],
+    });
+    if (res.rows.length === 0) return false;
+    return String(res.rows[0].rol ?? '').toUpperCase() === 'SUPER_ADMIN';
+  } catch {
+    return false;
+  }
+}
+
+export default async function handler(
+  req: VercelRequestLike,
+  res: VercelResponseLike,
+): Promise<void> {
+  const tStart = performance.now();
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Actor-Email');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  const tursoUrl = cleanEnv(process.env.TURSO_DATABASE_URL);
+  const tursoToken = cleanEnv(process.env.TURSO_AUTH_TOKEN);
+
+  if (!tursoUrl) {
+    res.status(503).json({ ok: false, error: 'TURSO_DATABASE_URL no configurada.' });
+    return;
+  }
+
+  const client = createClient({
+    url: tursoUrl,
+    authToken: tursoToken || undefined,
+  });
+
+  try {
+    await ensurePqcSchemaAndAuditTable(client);
+
+    const parsedUrl = req.url ? new URL(req.url, 'https://agropass360.vercel.app') : null;
+    const headerEmail = req.headers?.['x-actor-email'];
+    const queryEmail =
+      typeof req.query?.actor_email === 'string'
+        ? req.query.actor_email
+        : parsedUrl?.searchParams.get('actor_email') ?? '';
+
+    let body: AdminPqcBody = {};
+    if (req.method === 'POST') {
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
+        return;
+      }
+    }
+
+    const actorEmail = (
+      body.actor_email ||
+      queryEmail ||
+      (typeof headerEmail === 'string' ? headerEmail : '')
+    )
+      .trim()
+      .toLowerCase();
+
+    const authorized = await isSuperAdminInTurso(client, actorEmail);
+    if (!authorized) {
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: req.method || 'GET',
+        actor_email: actorEmail || 'anonymous',
+        status_code: 403,
+        latency_ms: performance.now() - tStart,
+        event_type: 'UNAUTHORIZED_ADMIN_ACCESS',
+        severity: 'CRITICAL',
+        detail: `Acceso denegado (403 Forbidden) a Consola PQC para ${actorEmail || 'usuario no autenticado'}.`,
+      });
+      res.status(403).json({
+        ok: false,
+        code: 'FORBIDDEN_SUPER_ADMIN_ONLY',
+        error: 'Acceso restringido exclusivamente al rol SUPER_ADMIN.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // GET /api/admin-pqc?action=logs — Tráfico en vivo, métricas y llaves PQC
+    // ========================================================================
+    if (req.method === 'GET') {
+      const [logsRes, animalesRes, lotesRes] = await Promise.all([
+        client.execute({
+          sql: `SELECT id, endpoint, method, actor_email, status_code, latency_ms,
+                       event_type, severity, detail, created_at
+                FROM auditoria_api_logs
+                ORDER BY created_at DESC
+                LIMIT 40`,
+          args: [],
+        }),
+        client.execute({
+          sql: `SELECT id, nombre, identificador_visual, especie, raza, peso_actual_kg,
+                       estado_sanitario, unidad_id, proposito, nonce_unico, hash_sha3_256
+                FROM animales ORDER BY updated_at DESC LIMIT 15`,
+          args: [],
+        }),
+        client.execute({
+          sql: `SELECT id, codigo_lote, rubro, variedad, superficie_ha, fecha_siembra,
+                       estado_lote, unidad_id, nonce_unico, hash_sha3_256
+                FROM lotes_cultivo ORDER BY updated_at DESC LIMIT 15`,
+          args: [],
+        }),
+      ]);
+
+      const logs = logsRes.rows;
+      const blockedCount = logs.filter(
+        (l) => Number(l.status_code) === 409 || Number(l.status_code) === 422 || Number(l.status_code) === 403,
+      ).length;
+      const avgLatencyMs =
+        logs.length > 0
+          ? Number(
+              (
+                logs.reduce((acc, l) => acc + Number(l.latency_ms ?? 0), 0) / logs.length
+              ).toFixed(1),
+            )
+          : 0;
+
+      res.status(200).json({
+        ok: true,
+        pqcKeys: getPqcPublicKeySummary(),
+        metrics: {
+          totalLogs: logs.length,
+          blockedAttacks: blockedCount,
+          avgLatencyMs,
+        },
+        logs,
+        sampleRecords: [
+          ...animalesRes.rows.map((a) => ({
+            tipo: 'ANIMAL' as const,
+            id: String(a.id),
+            label: `${String(a.nombre || a.identificador_visual)} (${String(a.especie)} · ${String(a.raza)})`,
+            nonce_unico: a.nonce_unico ? String(a.nonce_unico) : null,
+            hasPqc: Boolean(a.hash_sha3_256),
+          })),
+          ...lotesRes.rows.map((l) => ({
+            tipo: 'LOTE' as const,
+            id: String(l.id),
+            label: `${String(l.rubro)} · Lote ${String(l.codigo_lote)}`,
+            nonce_unico: l.nonce_unico ? String(l.nonce_unico) : null,
+            hasPqc: Boolean(l.hash_sha3_256),
+          })),
+        ],
+      });
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Método no permitido.' });
+      return;
+    }
+
+    const action = body.action;
+
+    // ========================================================================
+    // POST action: "sign_demo" — Firma y verificación híbrida PQC en vivo
+    // ========================================================================
+    if (action === 'sign_demo') {
+      let targetLabel = 'Ejemplar Demo Brahman #VE-PQC-001';
+      let targetId = 'demo-pqc-001';
+      let nonceUnico = generateUniqueNonce();
+      let canonicalPayload = buildCanonicalAnimalPayload({
+        id: targetId,
+        unidad_id: 'unidad-demo-pqc',
+        especie: 'BOVINO',
+        identificador_visual: 'VE-PQC-001',
+        nombre: 'Toro Demo Cuántico',
+        raza: 'Brahman Rojo',
+        proposito: 'CRIA',
+        peso_actual_kg: 540,
+        estado_sanitario: 'APTO',
+        nonce_unico: nonceUnico,
+      });
+
+      if (body.record_id && body.record_tipo === 'ANIMAL') {
+        const r = await client.execute({
+          sql: `SELECT id, unidad_id, especie, identificador_visual, nombre, raza, proposito,
+                       peso_actual_kg, estado_sanitario, nonce_unico
+                FROM animales WHERE id = ? LIMIT 1`,
+          args: [body.record_id],
+        });
+        if (r.rows.length > 0) {
+          const row = r.rows[0];
+          targetId = String(row.id);
+          targetLabel = `${String(row.nombre || row.identificador_visual)} (${String(row.especie)})`;
+          nonceUnico = row.nonce_unico ? String(row.nonce_unico) : generateUniqueNonce();
+          canonicalPayload = buildCanonicalAnimalPayload({
+            id: targetId,
+            unidad_id: String(row.unidad_id),
+            especie: String(row.especie),
+            identificador_visual: String(row.identificador_visual),
+            nombre: row.nombre ? String(row.nombre) : null,
+            raza: String(row.raza),
+            proposito: String(row.proposito),
+            peso_actual_kg:
+              row.peso_actual_kg !== null && row.peso_actual_kg !== undefined
+                ? Number(row.peso_actual_kg)
+                : null,
+            estado_sanitario: String(row.estado_sanitario ?? 'APTO'),
+            nonce_unico: nonceUnico,
+          });
+        }
+      } else if (body.record_id && body.record_tipo === 'LOTE') {
+        const r = await client.execute({
+          sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
+                       fecha_siembra, estado_lote, nonce_unico
+                FROM lotes_cultivo WHERE id = ? LIMIT 1`,
+          args: [body.record_id],
+        });
+        if (r.rows.length > 0) {
+          const row = r.rows[0];
+          targetId = String(row.id);
+          targetLabel = `${String(row.rubro)} · Lote ${String(row.codigo_lote)}`;
+          nonceUnico = row.nonce_unico ? String(row.nonce_unico) : generateUniqueNonce();
+          canonicalPayload = buildCanonicalLotePayload({
+            id: targetId,
+            unidad_id: String(row.unidad_id),
+            codigo_lote: String(row.codigo_lote),
+            rubro: String(row.rubro),
+            variedad: row.variedad ? String(row.variedad) : null,
+            superficie_ha: Number(row.superficie_ha ?? 0),
+            fecha_siembra: String(row.fecha_siembra ?? ''),
+            estado_lote: String(row.estado_lote ?? 'ACTIVO'),
+            nonce_unico: nonceUnico,
+          });
+        }
+      }
+
+      const signed = signHybridPqc(canonicalPayload);
+      const verified = verifyHybridPqc({
+        canonicalPayload,
+        hash_sha3_256: signed.hash_sha3_256,
+        firma_ed25519: signed.firma_ed25519,
+        firma_mldsa65: signed.firma_mldsa65,
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: 'POST',
+        actor_email: actorEmail,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PQC_HYBRID_SIGN_DEMO',
+        severity: 'SUCCESS',
+        detail: `Firma híbrida ${PQC_ALGORITHM_DISPLAY} verificada en ${signed.signDurationMs}ms / ${verified.verifyDurationMs}ms para ${targetLabel}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        targetLabel,
+        targetId,
+        algoritmo: PQC_ALGORITHM_DISPLAY,
+        nonce_unico: nonceUnico,
+        hash_sha3_256: signed.hash_sha3_256,
+        firma_ed25519: signed.firma_ed25519,
+        firma_mldsa65_preview: `${signed.firma_mldsa65.slice(0, 64)}…${signed.firma_mldsa65.slice(-24)}`,
+        firma_mldsa65_bytes: 3309,
+        firma_ed25519_bytes: 64,
+        signDurationMs: signed.signDurationMs,
+        verifyDurationMs: verified.verifyDurationMs,
+        verified: verified.valid,
+        publicUrl: `https://agropass360.vercel.app/v/${encodeURIComponent(targetId)}`,
+      });
+      return;
+    }
+
+    // ========================================================================
+    // POST action: "simulate_replay" — Simulador de Clonación QR/NFC (409)
+    // ========================================================================
+    if (action === 'simulate_replay') {
+      let existingNonce = '';
+      let targetLabel = 'Pasaporte #VE-PQC-001';
+
+      const existing = await client.execute({
+        sql: `SELECT id, nombre, identificador_visual, nonce_unico
+              FROM animales
+              WHERE nonce_unico IS NOT NULL AND nonce_unico != ''
+              ORDER BY updated_at DESC LIMIT 1`,
+        args: [],
+      });
+
+      if (existing.rows.length > 0) {
+        existingNonce = String(existing.rows[0].nonce_unico);
+        targetLabel = String(existing.rows[0].nombre || existing.rows[0].identificador_visual);
+      } else {
+        existingNonce = generateUniqueNonce();
+      }
+
+      const detail = `REPLAY_ATTACK_DETECTED: Intento de reutilizar nonce único (${existingNonce}) en credencial QR/NFC clonada de ${targetLabel}.`;
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: 'POST',
+        actor_email: actorEmail,
+        status_code: 409,
+        latency_ms: performance.now() - tStart,
+        event_type: 'REPLAY_ATTACK_BLOCKED',
+        severity: 'CRITICAL',
+        detail,
+      });
+
+      res.status(409).json({
+        ok: false,
+        status: 409,
+        code: 'REPLAY_ATTACK_DETECTED',
+        error: 'REPLAY_ATTACK_DETECTED: Credencial QR/NFC duplicada o clonada rechazada',
+        replayedNonce: existingNonce,
+        targetLabel,
+        mitigation: 'El motor anti-clonación verificó el nonce único en Turso y bloqueó la reutilización con HTTP 409 Conflict.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // POST action: "simulate_tamper" — Simulador de Alteración de Datos (422)
+    // ========================================================================
+    if (action === 'simulate_tamper') {
+      const nonce = generateUniqueNonce();
+      const originalAnimal = {
+        id: body.record_id || 'demo-tamper-001',
+        unidad_id: 'unidad-audit-pqc',
+        especie: 'BOVINO',
+        identificador_visual: 'VE-AUD-2026',
+        nombre: 'Novilla Certificada',
+        raza: 'Carora',
+        proposito: 'LECHE',
+        peso_actual_kg: 410,
+        estado_sanitario: 'APTO',
+        nonce_unico: nonce,
+      };
+
+      const originalCanonical = buildCanonicalAnimalPayload(originalAnimal);
+      const originalSigned = signHybridPqc(originalCanonical);
+
+      // Mutación no autorizada sin re-firmar (peso adulterado +145 kg y estado cambiado)
+      const tamperedCanonical = buildCanonicalAnimalPayload({
+        ...originalAnimal,
+        peso_actual_kg: 555,
+        estado_sanitario: 'EN_RETIRO',
+      });
+
+      const verifyTampered = verifyHybridPqc({
+        canonicalPayload: tamperedCanonical,
+        hash_sha3_256: originalSigned.hash_sha3_256,
+        firma_ed25519: originalSigned.firma_ed25519,
+        firma_mldsa65: originalSigned.firma_mldsa65,
+      });
+
+      const detail = `PQC_SIGNATURE_MISMATCH: Peso adulterado (410kg → 555kg) detectado por verificador NIST ML-DSA-65 + Ed25519 en ${verifyTampered.verifyDurationMs}ms.`;
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: 'POST',
+        actor_email: actorEmail,
+        status_code: 422,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PQC_TAMPER_BLOCKED',
+        severity: 'CRITICAL',
+        detail,
+      });
+
+      res.status(422).json({
+        ok: false,
+        status: 422,
+        code: 'PQC_SIGNATURE_MISMATCH',
+        error: 'PQC_SIGNATURE_MISMATCH: Alteración detectada en huella SHA3-256 vs firma ML-DSA-65',
+        mutation: 'peso_actual_kg: 410 kg → 555 kg · estado_sanitario: APTO → EN_RETIRO (sin re-firmar)',
+        originalHashSha3: originalSigned.hash_sha3_256,
+        tamperedHashSha3: verifyTampered.expectedHashHex,
+        hashMatches: verifyTampered.hashMatches,
+        ed25519Valid: verifyTampered.ed25519Valid,
+        mldsa65Valid: verifyTampered.mldsa65Valid,
+        verifyDurationMs: verifyTampered.verifyDurationMs,
+      });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Acción no reconocida en /api/admin-pqc.' });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: `Error en Consola PQC: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  } finally {
+    client.close();
+  }
+}

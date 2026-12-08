@@ -21,7 +21,7 @@ import {
   type SyncRunResult,
 } from '../sync/syncEngine';
 
-export type AppTab = 'panel' | 'registro' | 'auditoria' | 'perfil' | 'admin';
+export type AppTab = 'panel' | 'registro' | 'auditoria' | 'perfil' | 'admin' | 'pqc';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 
 export interface ActiveSession {
@@ -525,7 +525,7 @@ export function switchDemoRole(role: DemoRoleProfile): void {
   appState.role = role;
   if (role === 'PRODUCTOR') {
     appState.activeCredentialId = 'cred-productor-local-001';
-    if (appState.activeTab === 'admin') appState.activeTab = 'registro';
+    if (appState.activeTab === 'admin' || appState.activeTab === 'pqc') appState.activeTab = 'registro';
   } else if (role === 'INSPECTOR') {
     appState.activeCredentialId = 'cred-inspector-local-001';
     appState.activeTab = 'auditoria';

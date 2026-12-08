@@ -26,6 +26,7 @@ import { renderAdminView } from './views/adminView';
 import { cleanupAuditoriaResources, renderAuditoriaView } from './views/auditoriaView';
 import { renderDashboardView } from './views/dashboardView';
 import { renderPerfilView } from './views/perfilView';
+import { renderPqcConsoleView } from './views/pqcConsoleView';
 import { renderRegistroView } from './views/registroView';
 
 const NAV_ICONS: Record<AppTab, string> = {
@@ -34,6 +35,7 @@ const NAV_ICONS: Record<AppTab, string> = {
   auditoria: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4" rx="0.5"/><rect x="13" y="13" width="4" height="4" rx="0.5"/><path d="M13 7h4v4"/><path d="M7 13h4v4"/></svg>`,
   perfil: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>`,
   admin: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
+  pqc: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>`,
 };
 
 const LOGOUT_ICON_SVG = `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`;
@@ -43,6 +45,7 @@ const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
   { id: 'registro', label: 'Registrar' },
   { id: 'auditoria', label: 'Auditar QR/NFC' },
   { id: 'admin', label: 'Admin' },
+  { id: 'pqc', label: 'Consola API & PQC' },
 ];
 
 const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
@@ -51,13 +54,14 @@ const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
   { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
+  { id: 'pqc', label: 'API/PQC', title: 'Consola API & PQC' },
 ];
 
 let lastRenderedTab: AppTab | null = null;
 let rootContainer: HTMLElement | null = null;
 
 async function renderActiveView(contentEl: HTMLElement): Promise<void> {
-  if (appState.activeTab === 'admin' && !isSuperAdminSession()) {
+  if ((appState.activeTab === 'admin' || appState.activeTab === 'pqc') && !isSuperAdminSession()) {
     appState.activeTab = 'panel';
   }
   if (lastRenderedTab === 'auditoria' && appState.activeTab !== 'auditoria') {
@@ -75,6 +79,8 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
     await renderAuditoriaView(contentEl);
   } else if (appState.activeTab === 'perfil') {
     await renderPerfilView(contentEl);
+  } else if (appState.activeTab === 'pqc' && isSuperAdminSession()) {
+    await renderPqcConsoleView(contentEl);
   } else if (isSuperAdminSession()) {
     await renderAdminView(contentEl);
   } else {
@@ -440,15 +446,15 @@ export async function mountAgroPassApp(
   await bootstrapLocalEnvironment();
 
   const canAccessSuperAdmin = isSuperAdminSession();
-  if (!canAccessSuperAdmin && appState.activeTab === 'admin') {
+  if (!canAccessSuperAdmin && (appState.activeTab === 'admin' || appState.activeTab === 'pqc')) {
     appState.activeTab = 'panel';
   }
   const visibleDesktopNav = canAccessSuperAdmin
     ? DESKTOP_NAV_ITEMS
-    : DESKTOP_NAV_ITEMS.filter((item) => item.id !== 'admin');
+    : DESKTOP_NAV_ITEMS.filter((item) => item.id !== 'admin' && item.id !== 'pqc');
   const visibleMobileNav = canAccessSuperAdmin
     ? MOBILE_NAV_ITEMS
-    : MOBILE_NAV_ITEMS.filter((item) => item.id !== 'admin');
+    : MOBILE_NAV_ITEMS.filter((item) => item.id !== 'admin' && item.id !== 'pqc');
 
   root.innerHTML = `
     <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
@@ -536,7 +542,7 @@ export async function mountAgroPassApp(
       <!-- Barra de Navegación Inferior Flotante (Móvil) -->
       <nav
         aria-label="Navegación móvil"
-        class="md:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white/82 backdrop-blur-lg border border-white/65 shadow-[0_14px_34px_-10px_rgba(20,48,34,0.26)] p-1.5 pb-safe grid ${canAccessSuperAdmin ? 'grid-cols-5' : 'grid-cols-4'} gap-1"
+        class="md:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white/82 backdrop-blur-lg border border-white/65 shadow-[0_14px_34px_-10px_rgba(20,48,34,0.26)] p-1.5 pb-safe grid ${canAccessSuperAdmin ? 'grid-cols-6' : 'grid-cols-4'} gap-1"
       >
         ${visibleMobileNav
           .map(
