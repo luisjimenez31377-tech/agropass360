@@ -186,6 +186,70 @@ async function generatePublicPassportQrDataUrl(publicUrl: string): Promise<strin
   });
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+async function uploadEvidenceToR2Now(params: {
+  evidenciaId: string;
+  unidadId: string;
+  entidadTipo: 'ANIMAL' | 'LOTE' | 'EVENTO';
+  entidadId: string;
+  fotoSha256: string;
+  blob: Blob;
+}): Promise<void> {
+  try {
+    const dataBase64 = await blobToBase64(params.blob);
+    await fetch('/api/upload-media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        evidencia_id: params.evidenciaId,
+        unidad_id: params.unidadId,
+        entidad_tipo: params.entidadTipo,
+        entidad_id: params.entidadId,
+        foto_sha256: params.fotoSha256,
+        content_type: 'image/webp',
+        data_base64: dataBase64,
+      }),
+    });
+  } catch {
+    // No bloquear emisión si R2 tarda; la evidencia queda respaldada en IndexedDB
+  }
+}
+
+async function persistPasaporteInTurso(payload: Record<string, unknown>): Promise<{
+  id: string;
+  token_publico: string;
+}> {
+  const res = await fetch('/api/pasaporte', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    id?: string;
+    token_publico?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.id) {
+    throw new Error(
+      data.error || 'No se pudo guardar el pasaporte en Turso. Verifica tu conexión a internet.',
+    );
+  }
+  return {
+    id: data.id,
+    token_publico: data.token_publico || data.id,
+  };
+}
+
 let activeSubTab: RegistroSubTab = 'pecuario';
 let selectedSpecies: EspeciePecuaria = 'BOVINO';
 let selectedModalidad: ModalidadRegistro = 'INDIVIDUAL';
@@ -795,6 +859,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
 
+      let savedEvidence: { id: string; foto_sha256: string; blob?: Blob } | null = null;
       if (stagedPhotoFile) {
         const saved = await processAndStoreEvidence({
           file: stagedPhotoFile,
@@ -802,6 +867,11 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           entidadTipo: 'ANIMAL',
           entidadId: animalId,
         });
+        savedEvidence = {
+          id: saved.record.id,
+          foto_sha256: saved.record.foto_sha256,
+          blob: saved.record.blob,
+        };
         fotoSha256 = saved.record.foto_sha256;
         photoSizeKb = saved.record.peso_bytes / 1024;
         photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
@@ -846,6 +916,27 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         updated_at: nowIso,
       };
 
+      const unidadLocal = await db.get('unidades_produccion', unidadId);
+
+      // Persistencia obligatoria en Turso antes de emitir el QR público
+      const tursoConfirmed = await persistPasaporteInTurso({
+        tipo: 'ANIMAL',
+        unidad: unidadLocal,
+        animal: { ...animalRecord, publico_vitrina: 1 },
+        evento: eventRecord,
+      });
+
+      if (savedEvidence?.blob) {
+        await uploadEvidenceToR2Now({
+          evidenciaId: savedEvidence.id,
+          unidadId,
+          entidadTipo: 'ANIMAL',
+          entidadId: tursoConfirmed.id,
+          fotoSha256: savedEvidence.foto_sha256,
+          blob: savedEvidence.blob,
+        });
+      }
+
       const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
       await tx.objectStore('animales').put(animalRecord);
       await tx.objectStore('eventos_trazabilidad').put(eventRecord);
@@ -853,7 +944,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
-      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(animalId)}`);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {
@@ -870,7 +961,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       clearStagedPhoto();
       await refreshTelemetry();
-      pushToast('Pasaporte pecuario firmado offline y encolado para Delta Sync.', 'success');
+      pushToast('Pasaporte pecuario guardado en Turso y listo para escanear desde cualquier dispositivo.', 'success');
       void renderRegistroView(container);
     } catch (err) {
       pushToast(`Error al registrar animal: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -898,6 +989,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
 
+      let savedEvidence: { id: string; foto_sha256: string; blob?: Blob } | null = null;
       if (stagedPhotoFile) {
         const saved = await processAndStoreEvidence({
           file: stagedPhotoFile,
@@ -905,6 +997,11 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           entidadTipo: 'LOTE',
           entidadId: loteId,
         });
+        savedEvidence = {
+          id: saved.record.id,
+          foto_sha256: saved.record.foto_sha256,
+          blob: saved.record.blob,
+        };
         fotoSha256 = saved.record.foto_sha256;
         photoSizeKb = saved.record.peso_bytes / 1024;
         photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
@@ -944,6 +1041,27 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         updated_at: nowIso,
       };
 
+      const unidadLocal = await db.get('unidades_produccion', unidadId);
+
+      // Persistencia obligatoria en Turso antes de emitir el QR público
+      const tursoConfirmed = await persistPasaporteInTurso({
+        tipo: 'LOTE',
+        unidad: unidadLocal,
+        lote: { ...loteRecord, publico_vitrina: 1 },
+        evento: eventRecord,
+      });
+
+      if (savedEvidence?.blob) {
+        await uploadEvidenceToR2Now({
+          evidenciaId: savedEvidence.id,
+          unidadId,
+          entidadTipo: 'LOTE',
+          entidadId: tursoConfirmed.id,
+          fotoSha256: savedEvidence.foto_sha256,
+          blob: savedEvidence.blob,
+        });
+      }
+
       const tx = db.transaction(['lotes_cultivo', 'eventos_trazabilidad'], 'readwrite');
       await tx.objectStore('lotes_cultivo').put(loteRecord);
       await tx.objectStore('eventos_trazabilidad').put(eventRecord);
@@ -951,7 +1069,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
-      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(loteId)}`);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {
@@ -968,7 +1086,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       clearStagedPhoto();
       await refreshTelemetry();
-      pushToast('Pasaporte de cosecha firmado offline y listo en QR/NFC.', 'success');
+      pushToast('Pasaporte de cosecha guardado en Turso y listo en QR/NFC.', 'success');
       void renderRegistroView(container);
     } catch (err) {
       pushToast(`Error al registrar cultivo: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -1035,18 +1153,31 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       });
 
       const nowIso = new Date().toISOString();
+      let estadoUpdate: string | undefined;
+      let retiroUpdate: string | null | undefined;
+      if (entidadTipo === 'ANIMAL' && diasRetiro > 0) {
+        estadoUpdate = 'EN_RETIRO';
+        retiroUpdate = new Date(Date.now() + diasRetiro * 24 * 60 * 60 * 1000)
+          .toISOString()
+          .slice(0, 10);
+      }
+
+      // Persistencia obligatoria del evento en Turso antes de emitir el QR
+      const tursoConfirmed = await persistPasaporteInTurso({
+        tipo: 'EVENTO',
+        evento: eventRecord,
+        estado_sanitario_update: estadoUpdate,
+        fecha_fin_retiro_update: retiroUpdate,
+      });
+
       if (entidadTipo === 'ANIMAL') {
         const animal = entity as AnimalRecord;
         animal.ultimo_hash = eventRecord.event_hash;
         animal.seq_actual = nextSeq;
         animal.updated_at = nowIso;
-        if (diasRetiro > 0) {
+        if (estadoUpdate) {
           animal.estado_sanitario = 'EN_RETIRO';
-          animal.fecha_fin_retiro = new Date(
-            Date.now() + diasRetiro * 24 * 60 * 60 * 1000,
-          )
-            .toISOString()
-            .slice(0, 10);
+          animal.fecha_fin_retiro = retiroUpdate ?? null;
         }
         const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
         await tx.objectStore('animales').put(animal);
@@ -1065,7 +1196,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
-      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(entidadId)}`);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {

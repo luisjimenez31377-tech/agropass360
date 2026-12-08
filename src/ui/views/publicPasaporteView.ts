@@ -1,4 +1,3 @@
-import { getEventsForEntity, getEvidenciasByEntity, getLocalDb } from '../../db/localDb';
 import { renderInstitutionalFooter } from '../institutionalFooter';
 import { renderAgroPassEmblem } from '../logo';
 import { escapeHtml, shortHash } from '../state';
@@ -36,97 +35,6 @@ interface PublicPassportPayload {
   };
 }
 
-async function tryLoadLocalFallback(id: string): Promise<PublicPassportPayload | null> {
-  try {
-    const db = await getLocalDb();
-    const animales = await db.getAll('animales');
-    const animal = animales.find(
-      (a) => a.id === id || a.identificador_visual.toLowerCase() === id.toLowerCase(),
-    );
-
-    if (animal) {
-      const [events, media, unit] = await Promise.all([
-        getEventsForEntity('ANIMAL', animal.id),
-        getEvidenciasByEntity('ANIMAL', animal.id),
-        db.get('unidades_produccion', animal.unidad_id),
-      ]);
-      const latestMedia = media[media.length - 1];
-      const fotoUrl =
-        latestMedia?.url_r2 ||
-        latestMedia?.url_nube ||
-        (latestMedia?.blob ? URL.createObjectURL(latestMedia.blob) : null);
-
-      return {
-        ok: true,
-        tipo: 'ANIMAL',
-        registro: animal as unknown as Record<string, unknown>,
-        foto_url: fotoUrl,
-        eventos: events,
-        empresa: unit
-          ? {
-              finca: unit.nombre,
-              ubicacion: `${unit.municipio}, ${unit.codigo_estado}`,
-              propietario_nombre: unit.propietario_nombre,
-              telefono: null,
-              empresa_slug: null,
-            }
-          : null,
-        verificacion: {
-          valida: Boolean(animal.ultimo_hash),
-          total_eventos: events.length,
-          ultimo_hash: animal.ultimo_hash,
-          detalle: `Pasaporte verificado (${events.length} eventos firmados).`,
-        },
-      };
-    }
-
-    const lotes = await db.getAll('lotes_cultivo');
-    const lote = lotes.find(
-      (l) => l.id === id || l.codigo_lote.toLowerCase() === id.toLowerCase(),
-    );
-
-    if (lote) {
-      const [events, media, unit] = await Promise.all([
-        getEventsForEntity('LOTE', lote.id),
-        getEvidenciasByEntity('LOTE', lote.id),
-        db.get('unidades_produccion', lote.unidad_id),
-      ]);
-      const latestMedia = media[media.length - 1];
-      const fotoUrl =
-        latestMedia?.url_r2 ||
-        latestMedia?.url_nube ||
-        (latestMedia?.blob ? URL.createObjectURL(latestMedia.blob) : null);
-
-      return {
-        ok: true,
-        tipo: 'LOTE',
-        registro: lote as unknown as Record<string, unknown>,
-        foto_url: fotoUrl,
-        eventos: events,
-        empresa: unit
-          ? {
-              finca: unit.nombre,
-              ubicacion: `${unit.municipio}, ${unit.codigo_estado}`,
-              propietario_nombre: unit.propietario_nombre,
-              telefono: null,
-              empresa_slug: null,
-            }
-          : null,
-        verificacion: {
-          valida: Boolean(lote.ultimo_hash),
-          total_eventos: events.length,
-          ultimo_hash: lote.ultimo_hash,
-          detalle: `Pasaporte verificado (${events.length} eventos firmados).`,
-        },
-      };
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export async function mountPublicPasaporteView(
   root: HTMLElement,
   id: string,
@@ -145,8 +53,9 @@ export async function mountPublicPasaporteView(
   let errorMsg = 'No se encontró el pasaporte digital solicitado.';
 
   try {
-    const res = await fetch(`/api/pasaporte/${encodeURIComponent(id)}`, {
+    const res = await fetch(`/api/pasaporte?id=${encodeURIComponent(id)}`, {
       method: 'GET',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
     const payload = (await res.json()) as Partial<PublicPassportPayload> & { error?: string };
@@ -156,11 +65,7 @@ export async function mountPublicPasaporteView(
       errorMsg = payload.error;
     }
   } catch {
-    // Fallback local si no se pudo consultar la API
-  }
-
-  if (!data) {
-    data = await tryLoadLocalFallback(id);
+    errorMsg = 'No se pudo conectar con la base de datos pública de AgroPass 360. Verifica tu conexión.';
   }
 
   if (!data) {

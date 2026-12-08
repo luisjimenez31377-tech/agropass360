@@ -1,16 +1,19 @@
-import { createClient } from '@libsql/client';
+import { createClient, type Client } from '@libsql/client';
 
 // ============================================================================
-// Endpoint Vercel: GET /api/pasaporte?id=<id> (y rewrite /api/pasaporte/:id)
-// Consulta pública (sin sesión) del pasaporte digital de un Animal o Lote
-// en Turso, incluyendo foto en Cloudflare R2, historial de eventos, finca
-// propietaria y verificación de integridad de la cadena Hash-Chain.
+// Endpoint Vercel:
+//   POST /api/pasaporte         -> Persiste Animal, Lote o Evento directo en Turso
+//                                  con publico_vitrina = 1 antes de emitir el QR.
+//   GET  /api/pasaporte?id=...  -> Consulta pública sin sesión (multi-identificador)
+//                                  con Cache-Control: no-store.
 // ============================================================================
 
 interface VercelRequestLike {
   method?: string;
   url?: string;
   query?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
 
 interface VercelResponseLike {
@@ -18,6 +21,225 @@ interface VercelResponseLike {
   setHeader(name: string, value: string): VercelResponseLike;
   json(body: unknown): void;
   end(body?: string): void;
+}
+
+interface EventRow {
+  event_id: string;
+  seq: number;
+  prev_hash: string;
+  event_hash: string;
+  categoria_evento: string;
+  descripcion: string;
+  producto_aplicado: string | null;
+  dosis: string | null;
+  dias_retiro: number;
+  firma_hardware: string;
+  fecha_evento: string;
+}
+
+interface PasaportePostBody {
+  tipo?: 'ANIMAL' | 'LOTE' | 'EVENTO';
+  unidad?: {
+    id: string;
+    nombre: string;
+    codigo_estado: string;
+    municipio: string;
+    vocacion?: string;
+    propietario_nombre?: string;
+    created_at?: string;
+    updated_at?: string;
+  };
+  animal?: {
+    id: string;
+    unidad_id: string;
+    especie: string;
+    modalidad_registro: string;
+    identificador_visual: string;
+    nfc_uid?: string | null;
+    nombre?: string | null;
+    raza: string;
+    sexo?: string | null;
+    fecha_nacimiento?: string | null;
+    proposito: string;
+    peso_actual_kg?: number | null;
+    metadatos_especie?: string | null;
+    estado_sanitario?: string;
+    fecha_fin_retiro?: string | null;
+    ultimo_hash: string;
+    seq_actual: number;
+    publico_vitrina?: number;
+    token_publico?: string;
+    created_at?: string;
+    updated_at?: string;
+  };
+  lote?: {
+    id: string;
+    unidad_id: string;
+    codigo_lote: string;
+    nfc_uid?: string | null;
+    rubro: string;
+    variedad?: string | null;
+    superficie_ha: number;
+    fecha_siembra: string;
+    fecha_cosecha_estimada?: string | null;
+    estado_lote?: string;
+    ultimo_hash: string;
+    seq_actual: number;
+    publico_vitrina?: number;
+    token_publico?: string;
+    created_at?: string;
+    updated_at?: string;
+  };
+  evento?: {
+    event_id: string;
+    unidad_id: string;
+    credential_id: string;
+    entidad_tipo: 'ANIMAL' | 'LOTE';
+    entidad_id: string;
+    seq: number;
+    prev_hash: string;
+    event_hash: string;
+    categoria_evento: string;
+    descripcion: string;
+    producto_aplicado?: string | null;
+    dosis?: string | null;
+    dias_retiro?: number;
+    firma_hardware: string;
+    fecha_evento: string;
+    created_at?: string;
+  };
+  estado_sanitario_update?: string;
+  fecha_fin_retiro_update?: string | null;
+}
+
+async function safeExecute(client: Client, sql: string): Promise<void> {
+  try {
+    await client.execute({ sql, args: [] });
+  } catch {
+    // Columna o índice ya existente
+  }
+}
+
+async function ensurePasaporteSchema(client: Client): Promise<void> {
+  const createStatements = [
+    `CREATE TABLE IF NOT EXISTS unidades_produccion (
+      id TEXT PRIMARY KEY,
+      nombre TEXT NOT NULL,
+      codigo_estado TEXT NOT NULL DEFAULT 'VE-G',
+      municipio TEXT NOT NULL DEFAULT '',
+      vocacion TEXT NOT NULL DEFAULT 'MIXTA',
+      propietario_nombre TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS animales (
+      id TEXT PRIMARY KEY,
+      unidad_id TEXT NOT NULL,
+      especie TEXT NOT NULL,
+      modalidad_registro TEXT NOT NULL DEFAULT 'INDIVIDUAL',
+      identificador_visual TEXT NOT NULL,
+      nfc_uid TEXT,
+      nombre TEXT,
+      raza TEXT NOT NULL,
+      sexo TEXT,
+      fecha_nacimiento TEXT,
+      proposito TEXT NOT NULL,
+      peso_actual_kg REAL,
+      metadatos_especie TEXT,
+      estado_sanitario TEXT NOT NULL DEFAULT 'APTO',
+      fecha_fin_retiro TEXT,
+      ultimo_hash TEXT NOT NULL,
+      seq_actual INTEGER NOT NULL DEFAULT 1,
+      publico_vitrina INTEGER DEFAULT 1,
+      token_publico TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS lotes_cultivo (
+      id TEXT PRIMARY KEY,
+      unidad_id TEXT NOT NULL,
+      codigo_lote TEXT NOT NULL,
+      nfc_uid TEXT,
+      rubro TEXT NOT NULL,
+      variedad TEXT,
+      superficie_ha REAL NOT NULL,
+      fecha_siembra TEXT NOT NULL,
+      fecha_cosecha_estimada TEXT,
+      estado_lote TEXT NOT NULL DEFAULT 'ACTIVO',
+      ultimo_hash TEXT NOT NULL,
+      seq_actual INTEGER NOT NULL DEFAULT 1,
+      publico_vitrina INTEGER DEFAULT 1,
+      token_publico TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS eventos_trazabilidad (
+      event_id TEXT PRIMARY KEY,
+      unidad_id TEXT NOT NULL,
+      credential_id TEXT NOT NULL,
+      entidad_tipo TEXT NOT NULL,
+      entidad_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      prev_hash TEXT NOT NULL,
+      event_hash TEXT NOT NULL,
+      categoria_evento TEXT NOT NULL,
+      descripcion TEXT NOT NULL,
+      producto_aplicado TEXT,
+      dosis TEXT,
+      dias_retiro INTEGER NOT NULL DEFAULT 0,
+      firma_hardware TEXT NOT NULL,
+      fecha_evento TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS evidencias_multimedia (
+      id TEXT PRIMARY KEY,
+      unidad_id TEXT NOT NULL,
+      entidad_tipo TEXT NOT NULL,
+      entidad_id TEXT NOT NULL,
+      formato TEXT NOT NULL DEFAULT 'image/webp',
+      peso_bytes INTEGER NOT NULL DEFAULT 0,
+      foto_sha256 TEXT NOT NULL,
+      url_r2 TEXT,
+      estado_subida TEXT NOT NULL DEFAULT 'SYNCED_R2',
+      created_at TEXT NOT NULL
+    )`,
+  ];
+
+  for (const sql of createStatements) {
+    await client.execute({ sql, args: [] });
+  }
+
+  const alterStatements = [
+    `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+    `ALTER TABLE animales ADD COLUMN token_publico TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN token_publico TEXT`,
+  ];
+
+  for (const sql of alterStatements) {
+    await safeExecute(client, sql);
+  }
+}
+
+async function readJsonBody(req: VercelRequestLike): Promise<PasaportePostBody> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body as PasaportePostBody;
+  }
+  if (typeof req.body === 'string') {
+    return JSON.parse(req.body) as PasaportePostBody;
+  }
+  if (typeof req.on === 'function') {
+    const raw = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      req.on?.('data', (chunk) => {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk));
+      });
+      req.on?.('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on?.('error', (err) => reject(err));
+    });
+    return JSON.parse(raw) as PasaportePostBody;
+  }
+  return {};
 }
 
 function extractIdFromRequest(req: VercelRequestLike): string {
@@ -40,20 +262,6 @@ function extractIdFromRequest(req: VercelRequestLike): string {
     }
   }
   return '';
-}
-
-interface EventRow {
-  event_id: string;
-  seq: number;
-  prev_hash: string;
-  event_hash: string;
-  categoria_evento: string;
-  descripcion: string;
-  producto_aplicado: string | null;
-  dosis: string | null;
-  dias_retiro: number;
-  firma_hardware: string;
-  fecha_evento: string;
 }
 
 function verifyChainIntegrity(events: EventRow[], ultimoHash: string | null): {
@@ -102,22 +310,12 @@ export default async function handler(
   res: VercelResponseLike,
 ): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method === 'OPTIONS') {
     res.status(204).end();
-    return;
-  }
-
-  if (req.method !== 'GET') {
-    res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET.' });
-    return;
-  }
-
-  const id = extractIdFromRequest(req);
-  if (!id) {
-    res.status(400).json({ ok: false, error: 'Falta el parámetro `id` del pasaporte.' });
     return;
   }
 
@@ -138,90 +336,387 @@ export default async function handler(
   });
 
   try {
-    // 1. Buscar primero en `animales` por id o identificador_visual
+    await ensurePasaporteSchema(client);
+
+    // ========================================================================
+    // POST /api/pasaporte — Persistencia obligatoria en Turso antes del QR
+    // ========================================================================
+    if (req.method === 'POST') {
+      let body: PasaportePostBody;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+
+      // Upsert opcional de unidad productiva para garantizar integridad referencial
+      if (body.unidad?.id && body.unidad.nombre) {
+        await client.execute({
+          sql: `INSERT INTO unidades_produccion (
+            id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            nombre = excluded.nombre,
+            municipio = excluded.municipio,
+            propietario_nombre = excluded.propietario_nombre,
+            updated_at = excluded.updated_at`,
+          args: [
+            body.unidad.id,
+            body.unidad.nombre,
+            body.unidad.codigo_estado || 'VE-G',
+            body.unidad.municipio || '',
+            body.unidad.vocacion || 'MIXTA',
+            body.unidad.propietario_nombre || '',
+            body.unidad.created_at || nowIso,
+            body.unidad.updated_at || nowIso,
+          ],
+        });
+      }
+
+      if (body.tipo === 'ANIMAL' && body.animal) {
+        const a = body.animal;
+        const publicoVitrina = a.publico_vitrina === 0 ? 0 : 1;
+        const tokenPublico = (a.token_publico || a.id).trim();
+
+        await client.execute({
+          sql: `INSERT INTO animales (
+            id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+            nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
+            metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
+            seq_actual, publico_vitrina, token_publico, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            especie = excluded.especie,
+            modalidad_registro = excluded.modalidad_registro,
+            identificador_visual = excluded.identificador_visual,
+            nombre = excluded.nombre,
+            raza = excluded.raza,
+            sexo = excluded.sexo,
+            fecha_nacimiento = excluded.fecha_nacimiento,
+            proposito = excluded.proposito,
+            peso_actual_kg = excluded.peso_actual_kg,
+            metadatos_especie = excluded.metadatos_especie,
+            estado_sanitario = excluded.estado_sanitario,
+            fecha_fin_retiro = excluded.fecha_fin_retiro,
+            ultimo_hash = excluded.ultimo_hash,
+            seq_actual = excluded.seq_actual,
+            publico_vitrina = excluded.publico_vitrina,
+            token_publico = COALESCE(animales.token_publico, excluded.token_publico),
+            updated_at = excluded.updated_at`,
+          args: [
+            a.id,
+            a.unidad_id,
+            a.especie,
+            a.modalidad_registro || 'INDIVIDUAL',
+            a.identificador_visual,
+            a.nfc_uid ?? null,
+            a.nombre ?? null,
+            a.raza,
+            a.sexo ?? null,
+            a.fecha_nacimiento ?? null,
+            a.proposito,
+            a.peso_actual_kg ?? null,
+            a.metadatos_especie ?? null,
+            a.estado_sanitario || 'APTO',
+            a.fecha_fin_retiro ?? null,
+            a.ultimo_hash,
+            a.seq_actual || 1,
+            publicoVitrina,
+            tokenPublico,
+            a.created_at || nowIso,
+            a.updated_at || nowIso,
+          ],
+        });
+
+        if (body.evento) {
+          const ev = body.evento;
+          await client.execute({
+            sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
+              event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+              prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+              dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              ev.event_id,
+              ev.unidad_id,
+              ev.credential_id,
+              ev.entidad_tipo,
+              ev.entidad_id,
+              ev.seq,
+              ev.prev_hash,
+              ev.event_hash,
+              ev.categoria_evento,
+              ev.descripcion,
+              ev.producto_aplicado ?? null,
+              ev.dosis ?? null,
+              ev.dias_retiro ?? 0,
+              ev.firma_hardware,
+              ev.fecha_evento,
+              ev.created_at || nowIso,
+            ],
+          });
+        }
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          id: a.id,
+          token_publico: tokenPublico,
+          publico_vitrina: publicoVitrina,
+        });
+        return;
+      }
+
+      if (body.tipo === 'LOTE' && body.lote) {
+        const l = body.lote;
+        const publicoVitrina = l.publico_vitrina === 0 ? 0 : 1;
+        const tokenPublico = (l.token_publico || l.id).trim();
+
+        await client.execute({
+          sql: `INSERT INTO lotes_cultivo (
+            id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+            fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
+            seq_actual, publico_vitrina, token_publico, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            codigo_lote = excluded.codigo_lote,
+            rubro = excluded.rubro,
+            variedad = excluded.variedad,
+            superficie_ha = excluded.superficie_ha,
+            fecha_siembra = excluded.fecha_siembra,
+            fecha_cosecha_estimada = excluded.fecha_cosecha_estimada,
+            estado_lote = excluded.estado_lote,
+            ultimo_hash = excluded.ultimo_hash,
+            seq_actual = excluded.seq_actual,
+            publico_vitrina = excluded.publico_vitrina,
+            token_publico = COALESCE(lotes_cultivo.token_publico, excluded.token_publico),
+            updated_at = excluded.updated_at`,
+          args: [
+            l.id,
+            l.unidad_id,
+            l.codigo_lote,
+            l.nfc_uid ?? null,
+            l.rubro,
+            l.variedad ?? null,
+            l.superficie_ha,
+            l.fecha_siembra,
+            l.fecha_cosecha_estimada ?? null,
+            l.estado_lote || 'ACTIVO',
+            l.ultimo_hash,
+            l.seq_actual || 1,
+            publicoVitrina,
+            tokenPublico,
+            l.created_at || nowIso,
+            l.updated_at || nowIso,
+          ],
+        });
+
+        if (body.evento) {
+          const ev = body.evento;
+          await client.execute({
+            sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
+              event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+              prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+              dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              ev.event_id,
+              ev.unidad_id,
+              ev.credential_id,
+              ev.entidad_tipo,
+              ev.entidad_id,
+              ev.seq,
+              ev.prev_hash,
+              ev.event_hash,
+              ev.categoria_evento,
+              ev.descripcion,
+              ev.producto_aplicado ?? null,
+              ev.dosis ?? null,
+              ev.dias_retiro ?? 0,
+              ev.firma_hardware,
+              ev.fecha_evento,
+              ev.created_at || nowIso,
+            ],
+          });
+        }
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          id: l.id,
+          token_publico: tokenPublico,
+          publico_vitrina: publicoVitrina,
+        });
+        return;
+      }
+
+      if (body.tipo === 'EVENTO' && body.evento) {
+        const ev = body.evento;
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
+            event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+            prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+            dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            ev.event_id,
+            ev.unidad_id,
+            ev.credential_id,
+            ev.entidad_tipo,
+            ev.entidad_id,
+            ev.seq,
+            ev.prev_hash,
+            ev.event_hash,
+            ev.categoria_evento,
+            ev.descripcion,
+            ev.producto_aplicado ?? null,
+            ev.dosis ?? null,
+            ev.dias_retiro ?? 0,
+            ev.firma_hardware,
+            ev.fecha_evento,
+            ev.created_at || nowIso,
+          ],
+        });
+
+        if (ev.entidad_tipo === 'ANIMAL') {
+          await client.execute({
+            sql: `UPDATE animales
+                  SET ultimo_hash = ?, seq_actual = ?,
+                      estado_sanitario = COALESCE(?, estado_sanitario),
+                      fecha_fin_retiro = COALESCE(?, fecha_fin_retiro),
+                      updated_at = ?
+                  WHERE id = ?`,
+            args: [
+              ev.event_hash,
+              ev.seq,
+              body.estado_sanitario_update ?? null,
+              body.fecha_fin_retiro_update ?? null,
+              nowIso,
+              ev.entidad_id,
+            ],
+          });
+        } else {
+          await client.execute({
+            sql: `UPDATE lotes_cultivo
+                  SET ultimo_hash = ?, seq_actual = ?, updated_at = ?
+                  WHERE id = ?`,
+            args: [ev.event_hash, ev.seq, nowIso, ev.entidad_id],
+          });
+        }
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          id: ev.entidad_id,
+          token_publico: ev.entidad_id,
+        });
+        return;
+      }
+
+      res.status(400).json({ ok: false, error: 'Payload de pasaporte incompleto.' });
+      return;
+    }
+
+    // ========================================================================
+    // GET /api/pasaporte?id=... — Consulta pública multi-identificador
+    // ========================================================================
+    if (req.method !== 'GET') {
+      res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET o POST.' });
+      return;
+    }
+
+    const id = extractIdFromRequest(req);
+    if (!id) {
+      res.status(400).json({ ok: false, error: 'Falta el parámetro `id` del pasaporte.' });
+      return;
+    }
+
     let tipo: 'ANIMAL' | 'LOTE' | null = null;
     let entityId = '';
     let unidadId: string | null = null;
     let ultimoHash: string | null = null;
     let registro: Record<string, unknown> | null = null;
 
-    try {
-      const animalRes = await client.execute({
-        sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
-                     raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
-                     estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual, created_at
-              FROM animales
-              WHERE id = ? OR LOWER(identificador_visual) = LOWER(?)
+    // 1. Buscar en `animales` por id, identificador_visual o token_publico
+    const animalRes = await client.execute({
+      sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
+                   raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
+                   estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
+                   token_publico, created_at
+            FROM animales
+            WHERE id = ?
+               OR LOWER(identificador_visual) = LOWER(?)
+               OR LOWER(COALESCE(token_publico, '')) = LOWER(?)
+            LIMIT 1`,
+      args: [id, id, id],
+    });
+
+    if (animalRes.rows.length > 0) {
+      const r = animalRes.rows[0];
+      tipo = 'ANIMAL';
+      entityId = String(r.id);
+      unidadId = r.unidad_id ? String(r.unidad_id) : null;
+      ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
+      registro = {
+        id: entityId,
+        token_publico: r.token_publico ? String(r.token_publico) : entityId,
+        especie: String(r.especie ?? 'BOVINO'),
+        modalidad_registro: String(r.modalidad_registro ?? 'INDIVIDUAL'),
+        identificador_visual: String(r.identificador_visual ?? ''),
+        nombre: r.nombre ? String(r.nombre) : null,
+        raza: String(r.raza ?? ''),
+        sexo: r.sexo ? String(r.sexo) : null,
+        fecha_nacimiento: r.fecha_nacimiento ? String(r.fecha_nacimiento) : null,
+        proposito: String(r.proposito ?? ''),
+        peso_actual_kg:
+          r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
+            ? Number(r.peso_actual_kg)
+            : null,
+        estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
+        fecha_fin_retiro: r.fecha_fin_retiro ? String(r.fecha_fin_retiro) : null,
+        seq_actual: Number(r.seq_actual ?? 1),
+        created_at: r.created_at ? String(r.created_at) : null,
+      };
+    }
+
+    // 2. Si no está en animales, buscar en `lotes_cultivo` por id, codigo_lote o token_publico
+    if (!tipo) {
+      const loteRes = await client.execute({
+        sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
+                     fecha_siembra, fecha_cosecha_estimada, estado_lote,
+                     ultimo_hash, seq_actual, token_publico, created_at
+              FROM lotes_cultivo
+              WHERE id = ?
+                 OR LOWER(codigo_lote) = LOWER(?)
+                 OR LOWER(COALESCE(token_publico, '')) = LOWER(?)
               LIMIT 1`,
-        args: [id, id],
+        args: [id, id, id],
       });
 
-      if (animalRes.rows.length > 0) {
-        const r = animalRes.rows[0];
-        tipo = 'ANIMAL';
+      if (loteRes.rows.length > 0) {
+        const r = loteRes.rows[0];
+        tipo = 'LOTE';
         entityId = String(r.id);
         unidadId = r.unidad_id ? String(r.unidad_id) : null;
         ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
         registro = {
           id: entityId,
-          especie: String(r.especie ?? 'BOVINO'),
-          modalidad_registro: String(r.modalidad_registro ?? 'INDIVIDUAL'),
-          identificador_visual: String(r.identificador_visual ?? ''),
-          nombre: r.nombre ? String(r.nombre) : null,
-          raza: String(r.raza ?? ''),
-          sexo: r.sexo ? String(r.sexo) : null,
-          fecha_nacimiento: r.fecha_nacimiento ? String(r.fecha_nacimiento) : null,
-          proposito: String(r.proposito ?? ''),
-          peso_actual_kg:
-            r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
-              ? Number(r.peso_actual_kg)
-              : null,
-          estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
-          fecha_fin_retiro: r.fecha_fin_retiro ? String(r.fecha_fin_retiro) : null,
+          token_publico: r.token_publico ? String(r.token_publico) : entityId,
+          codigo_lote: String(r.codigo_lote ?? ''),
+          rubro: String(r.rubro ?? ''),
+          variedad: r.variedad ? String(r.variedad) : null,
+          superficie_ha: Number(r.superficie_ha ?? 0),
+          fecha_siembra: String(r.fecha_siembra ?? ''),
+          fecha_cosecha_estimada: r.fecha_cosecha_estimada
+            ? String(r.fecha_cosecha_estimada)
+            : null,
+          estado_lote: String(r.estado_lote ?? 'ACTIVO'),
           seq_actual: Number(r.seq_actual ?? 1),
           created_at: r.created_at ? String(r.created_at) : null,
         };
-      }
-    } catch {
-      // Tabla animales aún no inicializada
-    }
-
-    // 2. Si no está en animales, buscar en `lotes_cultivo` por id o codigo_lote
-    if (!tipo) {
-      try {
-        const loteRes = await client.execute({
-          sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
-                       fecha_siembra, fecha_cosecha_estimada, estado_lote,
-                       ultimo_hash, seq_actual, created_at
-                FROM lotes_cultivo
-                WHERE id = ? OR LOWER(codigo_lote) = LOWER(?)
-                LIMIT 1`,
-          args: [id, id],
-        });
-
-        if (loteRes.rows.length > 0) {
-          const r = loteRes.rows[0];
-          tipo = 'LOTE';
-          entityId = String(r.id);
-          unidadId = r.unidad_id ? String(r.unidad_id) : null;
-          ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
-          registro = {
-            id: entityId,
-            codigo_lote: String(r.codigo_lote ?? ''),
-            rubro: String(r.rubro ?? ''),
-            variedad: r.variedad ? String(r.variedad) : null,
-            superficie_ha: Number(r.superficie_ha ?? 0),
-            fecha_siembra: String(r.fecha_siembra ?? ''),
-            fecha_cosecha_estimada: r.fecha_cosecha_estimada
-              ? String(r.fecha_cosecha_estimada)
-              : null,
-            estado_lote: String(r.estado_lote ?? 'ACTIVO'),
-            seq_actual: Number(r.seq_actual ?? 1),
-            created_at: r.created_at ? String(r.created_at) : null,
-          };
-        }
-      } catch {
-        // Tabla lotes_cultivo aún no inicializada
       }
     }
 
@@ -350,7 +845,7 @@ export default async function handler(
   } catch (err) {
     res.status(500).json({
       ok: false,
-      error: `Error consultando pasaporte en Turso: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Error procesando pasaporte en Turso: ${err instanceof Error ? err.message : String(err)}`,
     });
   } finally {
     client.close();

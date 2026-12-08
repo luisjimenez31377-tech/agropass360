@@ -1,5 +1,5 @@
 # Estado del Proyecto — AgroPass 360
 
-- **Imágenes íntegras sin recorte (`object-contain`):** Fotografías de animales y cultivos en pasaporte público (`/v/:id`), vitrina de empresa (`/empresa/:slug`) y vista previa de registro con `object-contain`, fondo suave `rgba(15, 61, 36, 0.06)` y bordes redondeados (`16px`).
-- **Transferencia directa y flujo completo NFC (`shareNfcHelper.ts`):** Botones **Enviar / Pasar Pasaporte** (Web Share API con respaldo de portapapeles), **Grabar en Tag / Arete NFC** (`NDEFReader().write`) y **Recibir / Leer Tag NFC** (`NDEFReader().scan`) integrados en modal QR, pasaporte emitido y perfil de empresa.
-- **Vitrina Pública, QR Persistente y Galería/Cámara:** Onboarding obligatorio tras Google OAuth, QR persistente en inventario, selector dual Galería/Cámara y enfoque 100 % online (`● En Línea · Turso + R2`).
+- **Persistencia obligatoria en Turso antes del QR (`POST /api/pasaporte`):** Al crear un animal, lote o evento en `registroView.ts`, el registro se guarda en Turso con `publico_vitrina = 1` (y su foto WebP en Cloudflare R2) antes de emitir el QR con el ID/token real confirmado por Turso.
+- **Consulta pública multi-identificador sin caché local (`GET /api/pasaporte`):** Busca por `id`, `identificador_visual` / `codigo_lote` y `token_publico` con `Cache-Control: no-store`, sin falsos 404 y sin depender de `localStorage` ni `IndexedDB` en `/v/:id`.
+- **Imágenes `object-contain` y Flujo NFC/Share:** Fotografías completas sin recorte en `/v/:id` y `/empresa/:slug`, QR persistente en inventario, selector Galería/Cámara y botones de envío directo / grabación / lectura NFC.
