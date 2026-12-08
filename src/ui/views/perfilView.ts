@@ -15,6 +15,12 @@ import {
   verifyFaceIdOfflineOrOnline,
 } from '../biometricModal';
 import {
+  hasNativeWebNfc,
+  scanNfcTagAndOpen,
+  sharePassportDirect,
+  writeUrlToNfcTag,
+} from '../shareNfcHelper';
+import {
   appState,
   buildPublicUrl,
   escapeHtml,
@@ -85,7 +91,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         color: { dark: '#0f3d24', light: '#FFFFFF' },
       })
     : '';
-  const hasWebNfcApi = typeof window !== 'undefined' && 'NDEFReader' in window;
+  const hasWebNfcApi = hasNativeWebNfc();
 
   const hasCameraApi =
     typeof navigator !== 'undefined' &&
@@ -158,19 +164,25 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
                 <p class="text-[11px] font-semibold uppercase tracking-wide text-[#556159]">Enlace Público de tu Vitrina</p>
                 <p class="text-xs sm:text-sm font-mono font-bold text-[#143022] break-all">${escapeHtml(publicVitrinaUrl)}</p>
               </div>
-              <div class="flex flex-col sm:flex-row flex-wrap gap-2.5">
-                <button type="button" id="btn-copy-vitrina-link" class="agro-btn-primary w-full sm:w-auto text-xs">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button type="button" id="btn-share-vitrina" class="agro-btn-primary w-full text-xs">
+                  <span>📤 Enviar / Pasar Vitrina</span>
+                </button>
+                <button type="button" id="btn-copy-vitrina-link" class="agro-btn-secondary w-full text-xs">
                   <span>📋 Copiar Enlace</span>
                 </button>
-                <button type="button" id="btn-write-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:w-auto text-xs">
-                  <span>📡 Grabar en Tag NFC</span>
+                <button type="button" id="btn-write-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full text-xs">
+                  <span>📡 Grabar en Tag / Arete NFC</span>
+                </button>
+                <button type="button" id="btn-scan-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-amber' : 'agro-btn-secondary'} w-full text-xs">
+                  <span>📲 Recibir / Leer Tag NFC</span>
                 </button>
               </div>
               <p id="vitrina-nfc-status" class="text-[11px] text-[#556159]">
                 ${
                   hasWebNfcApi
-                    ? 'Web NFC disponible: acerca una etiqueta NTAG213/215 para grabar el enlace directo a tu vitrina.'
-                    : 'Este navegador no soporta Web NFC (requiere Chrome en Android). Comparte tu vitrina con el Código QR o el enlace copiable.'
+                    ? 'Web NFC disponible: acerca una etiqueta, tarjeta o arete NFC a la parte trasera del teléfono.'
+                    : 'Usa "Enviar / Pasar Vitrina" para compartir por WhatsApp o Nearby Share, o muestra tu Código QR.'
                 }
               </p>
             </div>
@@ -488,6 +500,16 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     </div>
   `;
 
+  // Enviar / Pasar Vitrina Pública (Web Share API + respaldo portapapeles)
+  container.querySelector('#btn-share-vitrina')?.addEventListener('click', () => {
+    if (!publicVitrinaUrl) return;
+    void sharePassportDirect({
+      title: `Vitrina AgroPass 360 — ${fincaActual || session.nombre}`,
+      text: `Visita el catálogo certificado de ${fincaActual || session.nombre}`,
+      url: publicVitrinaUrl,
+    });
+  });
+
   // Copiar Enlace de Vitrina Pública
   container.querySelector('#btn-copy-vitrina-link')?.addEventListener('click', async () => {
     if (!publicVitrinaUrl) return;
@@ -499,41 +521,20 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     }
   });
 
-  // Grabar URL de Vitrina Pública en Tag NFC (NDEFReader con respaldo visual claro)
-  container.querySelector('#btn-write-vitrina-nfc')?.addEventListener('click', async () => {
-    if (!publicVitrinaUrl) return;
+  const setVitrinaNfcStatus = (msg: string): void => {
     const statusEl = container.querySelector<HTMLElement>('#vitrina-nfc-status');
+    if (statusEl) statusEl.textContent = msg;
+  };
 
-    if (!hasWebNfcApi) {
-      const msg =
-        'Web NFC no está soportado en este navegador/dispositivo (usa Chrome en Android con NFC activo). Comparte tu vitrina usando el Código QR o el enlace.';
-      if (statusEl) statusEl.textContent = msg;
-      pushToast(msg, 'info');
-      return;
-    }
+  // Grabar URL de Vitrina Pública en Tag NFC
+  container.querySelector('#btn-write-vitrina-nfc')?.addEventListener('click', () => {
+    if (!publicVitrinaUrl) return;
+    void writeUrlToNfcTag(publicVitrinaUrl, setVitrinaNfcStatus);
+  });
 
-    try {
-      if (statusEl) {
-        statusEl.textContent = 'Acerca la etiqueta NFC (NTAG213/215) a la parte trasera del teléfono…';
-      }
-      pushToast('Acerca la etiqueta NFC para grabar el enlace de tu vitrina…', 'info');
-      const NdefCtor = (window as unknown as {
-        NDEFReader: new () => {
-          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
-        };
-      }).NDEFReader;
-      const ndef = new NdefCtor();
-      await ndef.write({
-        records: [{ recordType: 'url', data: publicVitrinaUrl }],
-      });
-      const okMsg = '✔ Enlace de vitrina pública grabado correctamente en la etiqueta NFC.';
-      if (statusEl) statusEl.textContent = okMsg;
-      pushToast(okMsg, 'success');
-    } catch (err) {
-      const errMsg = `No se pudo grabar la etiqueta NFC: ${err instanceof Error ? err.message : String(err)}`;
-      if (statusEl) statusEl.textContent = errMsg;
-      pushToast(errMsg, 'error');
-    }
+  // Recibir / Leer Tag NFC
+  container.querySelector('#btn-scan-vitrina-nfc')?.addEventListener('click', () => {
+    void scanNfcTagAndOpen(setVitrinaNfcStatus);
   });
 
   // Guardar Cambios de Perfil y Sincronizar con Turso (POST /api/empresa)

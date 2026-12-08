@@ -198,7 +198,9 @@ export async function mountPublicEmpresaView(
                           <article class="rounded-2xl bg-white/75 border border-white/80 overflow-hidden shadow-xs flex flex-col">
                             ${
                               a.foto_url
-                                ? `<img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-full h-40 object-cover" loading="lazy" />`
+                                ? `<div class="p-2 bg-[#0f3d24]/[0.06]">
+                                    <img src="${escapeHtml(a.foto_url)}" alt="${escapeHtml(a.nombre || a.identificador_visual)}" class="w-full max-h-[260px] object-contain rounded-2xl bg-[#0f3d24]/[0.06] mx-auto" loading="lazy" />
+                                  </div>`
                                 : `<div class="w-full h-28 bg-gradient-to-br from-[#0f3d24]/10 via-[#2D6A4F]/10 to-[#B85D3B]/10 flex items-center justify-center text-3xl">🐄</div>`
                             }
                             <div class="p-3.5 space-y-1.5 flex-1">
@@ -236,7 +238,9 @@ export async function mountPublicEmpresaView(
                           <article class="rounded-2xl bg-white/75 border border-white/80 overflow-hidden shadow-xs flex flex-col">
                             ${
                               l.foto_url
-                                ? `<img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-full h-40 object-cover" loading="lazy" />`
+                                ? `<div class="p-2 bg-[#0f3d24]/[0.06]">
+                                    <img src="${escapeHtml(l.foto_url)}" alt="${escapeHtml(l.rubro)}" class="w-full max-h-[260px] object-contain rounded-2xl bg-[#0f3d24]/[0.06] mx-auto" loading="lazy" />
+                                  </div>`
                                 : `<div class="w-full h-28 bg-gradient-to-br from-emerald-500/12 via-[#143022]/10 to-amber-500/10 flex items-center justify-center text-3xl">🌾</div>`
                             }
                             <div class="p-3.5 space-y-1.5 flex-1">

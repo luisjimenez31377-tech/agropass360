@@ -236,8 +236,12 @@ export async function mountPublicPasaporteView(
 
           ${
             data.foto_url
-              ? `<div class="w-full max-h-80 overflow-hidden bg-stone-100 border-b border-stone-200/70">
-                  <img src="${escapeHtml(data.foto_url)}" alt="${escapeHtml(title)}" class="w-full h-64 sm:h-80 object-cover" />
+              ? `<div class="p-3 sm:p-4 bg-[#0f3d24]/[0.06] border-b border-stone-200/70">
+                  <img
+                    src="${escapeHtml(data.foto_url)}"
+                    alt="${escapeHtml(title)}"
+                    class="w-full max-h-[360px] object-contain rounded-2xl bg-[#0f3d24]/[0.06] mx-auto"
+                  />
                 </div>`
               : ''
           }

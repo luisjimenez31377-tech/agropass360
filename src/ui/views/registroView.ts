@@ -26,6 +26,11 @@ import {
 } from '../../nfc/hybridReaderWriter';
 import { enqueueSignedEnvelope } from '../../sync/syncEngine';
 import {
+  scanNfcTagAndOpen,
+  sharePassportDirect,
+  writeUrlToNfcTag,
+} from '../shareNfcHelper';
+import {
   appState,
   buildPublicUrl,
   escapeHtml,
@@ -222,7 +227,7 @@ function renderPhotoDropzone(): string {
           ${
             stagedCompressed && stagedPhotoUrl
               ? `<div class="flex items-center gap-3">
-                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-cover border border-[#D5CEC0] shrink-0" />
+                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-contain bg-[#0f3d24]/[0.06] border border-[#D5CEC0] shrink-0" />
                   <div class="font-mono text-[11px] space-y-0.5 min-w-0">
                     <p class="font-bold text-[#1B4332]">✔ WebP ${(stagedCompressed.peso_bytes / 1024).toFixed(1)} KB (${stagedCompressed.width}×${stagedCompressed.height})</p>
                     <p class="text-[#5C645E] truncate">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
@@ -294,17 +299,26 @@ function renderPassportCard(): string {
             </div>
           </div>
 
-          <div class="flex flex-col sm:flex-row flex-wrap gap-2.5 pt-2">
-            <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:w-auto">
-              <span>📡 Grabar URL en Tag NFC${nfcSupported ? '' : ' (Android Web NFC)'}</span>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap gap-2.5 pt-2">
+            <button type="button" id="btn-share-passport" class="agro-btn-primary w-full lg:w-auto text-xs">
+              <span>📤 Enviar / Pasar Pasaporte</span>
             </button>
-            <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary w-full sm:w-auto">
+            <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full lg:w-auto text-xs">
+              <span>📡 Grabar en Tag / Arete NFC</span>
+            </button>
+            <button type="button" id="btn-scan-nfc-tag" class="${nfcSupported ? 'agro-btn-amber' : 'agro-btn-secondary'} w-full lg:w-auto text-xs">
+              <span>📲 Recibir / Leer Tag NFC</span>
+            </button>
+            <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary w-full lg:w-auto text-xs">
               <span>📋 Copiar Enlace</span>
             </button>
-            <button type="button" id="btn-send-to-audit" class="agro-btn-amber w-full sm:w-auto">
+            <button type="button" id="btn-send-to-audit" class="agro-btn-secondary w-full lg:w-auto text-xs">
               <span>🔍 Probar en Auditoría</span>
             </button>
           </div>
+          <p id="passport-nfc-status" class="text-[11px] text-[#556159]">
+            Envía el pasaporte por Nearby Share / WhatsApp, grábalo en un Tag NFC o escanéalo desde otro teléfono.
+          </p>
         </div>
       </div>
     </section>
@@ -1076,6 +1090,15 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   });
 
   // Botones de la tarjeta pasaporte emitida
+  container.querySelector('#btn-share-passport')?.addEventListener('click', () => {
+    if (!issuedPassport) return;
+    void sharePassportDirect({
+      title: `Pasaporte AgroPass 360 — ${issuedPassport.title}`,
+      text: `${issuedPassport.title} (${issuedPassport.subtitle})`,
+      url: issuedPassport.publicUrl,
+    });
+  });
+
   container.querySelector('#btn-copy-passport-payload')?.addEventListener('click', async () => {
     if (!issuedPassport) return;
     try {
@@ -1093,36 +1116,24 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     notifyState();
   });
 
+  const setPassportNfcStatus = (msg: string): void => {
+    const el = container.querySelector<HTMLElement>('#passport-nfc-status');
+    if (el) el.textContent = msg;
+  };
+
   container.querySelector('#btn-write-nfc-tag')?.addEventListener('click', async () => {
     if (!issuedPassport) return;
-    if (!isWebNfcSupported()) {
-      pushToast(
-        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR descargable o el enlace copiable.',
-        'info',
-      );
-      return;
-    }
-
-    pushToast('Acerca la etiqueta NFC (NTAG213/215) para grabar la URL pública del pasaporte…', 'info');
-    try {
-      const NdefCtor = (window as unknown as {
-        NDEFReader: new () => {
-          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
-        };
-      }).NDEFReader;
-      const ndef = new NdefCtor();
-      await ndef.write({
-        records: [{ recordType: 'url', data: issuedPassport.publicUrl }],
-      });
-
+    const ok = await writeUrlToNfcTag(issuedPassport.publicUrl, setPassportNfcStatus);
+    if (ok) {
       issuedPassport = {
         ...issuedPassport,
         nfcWrittenUid: 'URL grabada en Tag NFC',
       };
-      pushToast(`URL pública grabada en etiqueta NFC: ${issuedPassport.publicUrl}`, 'success');
       void renderRegistroView(container);
-    } catch (err) {
-      pushToast(`Error NFC: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
+  });
+
+  container.querySelector('#btn-scan-nfc-tag')?.addEventListener('click', () => {
+    void scanNfcTagAndOpen(setPassportNfcStatus);
   });
 }

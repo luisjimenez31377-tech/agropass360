@@ -2,6 +2,12 @@ import QRCode from 'qrcode';
 import { getLocalDb, type AnimalRecord, type EventoTrazabilidadRecord, type LoteCultivoRecord } from '../../db/localDb';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
+  hasNativeWebNfc,
+  scanNfcTagAndOpen,
+  sharePassportDirect,
+  writeUrlToNfcTag,
+} from '../shareNfcHelper';
+import {
   appState,
   buildPublicUrl,
   escapeHtml,
@@ -26,7 +32,7 @@ async function openPersistentQrModal(params: {
     margin: 2,
     color: { dark: '#000000', light: '#FFFFFF' },
   });
-  const hasWebNfc = typeof window !== 'undefined' && 'NDEFReader' in window;
+  const hasWebNfc = hasNativeWebNfc();
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agropass-modal', 'persistent-qr');
@@ -81,10 +87,13 @@ async function openPersistentQrModal(params: {
 
         <!-- Acciones Directas -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button type="button" id="qr-modal-share" class="agro-btn-primary w-full sm:col-span-2 text-xs">
+            <span>📤 Enviar / Pasar Pasaporte</span>
+          </button>
           <a
             href="${qrDataUrl}"
             download="agropass360-${escapeHtml(params.id.slice(0, 8))}.png"
-            class="agro-btn-primary w-full text-xs"
+            class="agro-btn-secondary w-full text-xs"
           >
             <span>⬇️ Descargar QR (PNG)</span>
           </a>
@@ -94,14 +103,21 @@ async function openPersistentQrModal(params: {
           <button
             type="button"
             id="qr-modal-nfc"
-            class="${hasWebNfc ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:col-span-2 text-xs"
+            class="${hasWebNfc ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full text-xs"
           >
-            <span>📡 Grabar en Tag NFC${hasWebNfc ? '' : ' (Solo Android Chrome)'}</span>
+            <span>📡 Grabar en Tag / Arete NFC</span>
+          </button>
+          <button
+            type="button"
+            id="qr-modal-nfc-scan"
+            class="${hasWebNfc ? 'agro-btn-amber' : 'agro-btn-secondary'} w-full text-xs"
+          >
+            <span>📲 Recibir / Leer Tag NFC</span>
           </button>
         </div>
 
         <p id="qr-modal-nfc-status" class="text-[11px] text-center text-[#556159]">
-          Escanea este QR directamente desde otro teléfono o descárgalo para imprimir.
+          Escanea este QR desde otro teléfono, envíalo por Nearby Share / WhatsApp o grábalo en un Tag NFC.
         </p>
       </div>
     </div>
@@ -109,6 +125,14 @@ async function openPersistentQrModal(params: {
 
   document.body.appendChild(overlay);
   overlay.querySelector('#qr-modal-close')?.addEventListener('click', closeModal);
+
+  overlay.querySelector('#qr-modal-share')?.addEventListener('click', () => {
+    void sharePassportDirect({
+      title: `Pasaporte AgroPass 360 — ${params.title}`,
+      text: `${params.title} (${params.subtitle})`,
+      url: publicUrl,
+    });
+  });
 
   overlay.querySelector('#qr-modal-copy')?.addEventListener('click', async () => {
     try {
@@ -119,36 +143,17 @@ async function openPersistentQrModal(params: {
     }
   });
 
-  overlay.querySelector('#qr-modal-nfc')?.addEventListener('click', async () => {
+  const setStatus = (msg: string): void => {
     const statusEl = overlay.querySelector<HTMLElement>('#qr-modal-nfc-status');
-    if (!hasWebNfc) {
-      const msg =
-        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR en pantalla o el enlace copiable.';
-      if (statusEl) statusEl.textContent = msg;
-      pushToast(msg, 'info');
-      return;
-    }
-    try {
-      if (statusEl) {
-        statusEl.textContent = 'Acerca la etiqueta NFC (NTAG213/215) al teléfono…';
-      }
-      const NdefCtor = (window as unknown as {
-        NDEFReader: new () => {
-          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
-        };
-      }).NDEFReader;
-      const ndef = new NdefCtor();
-      await ndef.write({
-        records: [{ recordType: 'url', data: publicUrl }],
-      });
-      const okMsg = '✔ URL pública grabada correctamente en la etiqueta NFC.';
-      if (statusEl) statusEl.textContent = okMsg;
-      pushToast(okMsg, 'success');
-    } catch (err) {
-      const errMsg = `Error NFC: ${err instanceof Error ? err.message : String(err)}`;
-      if (statusEl) statusEl.textContent = errMsg;
-      pushToast(errMsg, 'error');
-    }
+    if (statusEl) statusEl.textContent = msg;
+  };
+
+  overlay.querySelector('#qr-modal-nfc')?.addEventListener('click', () => {
+    void writeUrlToNfcTag(publicUrl, setStatus);
+  });
+
+  overlay.querySelector('#qr-modal-nfc-scan')?.addEventListener('click', () => {
+    void scanNfcTagAndOpen(setStatus);
   });
 }
 
