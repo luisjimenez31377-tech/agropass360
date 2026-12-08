@@ -60,8 +60,7 @@ const BUYER_MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }
   { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Comercial Pública' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar Pasaporte QR/NFC' },
   { id: 'ordenes', label: 'Órdenes', title: 'Órdenes y Guías' },
-  { id: 'perfil', label: 'Mi Finca', title: 'Activar Modo Finca o Empresa' },
-  { id: 'perfil', label: 'Perfil', title: 'Mi Perfil Comprador' },
+  { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Activar Finca' },
 ];
 
 const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
@@ -79,9 +78,6 @@ const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
   { id: 'ordenes', label: 'Órdenes', title: 'Órdenes y Guías' },
   { id: 'panel', label: 'Mi Finca', title: 'Mi Finca / Producción' },
-  { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
-  { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
-  { id: 'pqc', label: 'API/PQC', title: 'Consola API & PQC' },
 ];
 
 let lastRenderedTab: AppTab | null = null;
@@ -176,8 +172,8 @@ function updateTelemetryAndChrome(): void {
   if (perfilHeaderBtn) {
     const isPerfilActive = appState.activeTab === 'perfil';
     perfilHeaderBtn.className = isPerfilActive
-      ? 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
-      : 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
+      ? 'hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
+      : 'hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
   }
 
   const cartBadge = rootContainer.querySelector<HTMLElement>('#header-cart-badge');
@@ -515,14 +511,8 @@ export async function mountAgroPassApp(
       : DESKTOP_NAV_ITEMS.filter((item) => item.id !== 'admin' && item.id !== 'pqc');
   const visibleMobileNav = isComprador
     ? BUYER_MOBILE_NAV_ITEMS
-    : canAccessSuperAdmin
-      ? MOBILE_NAV_ITEMS
-      : MOBILE_NAV_ITEMS.filter((item) => item.id !== 'admin' && item.id !== 'pqc');
-  const mobileGridClass = isComprador
-    ? 'grid-cols-5'
-    : canAccessSuperAdmin
-      ? 'grid-cols-7'
-      : 'grid-cols-5';
+    : MOBILE_NAV_ITEMS;
+  const mobileGridClass = 'grid-cols-4';
 
   root.innerHTML = `
     <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
@@ -591,12 +581,11 @@ export async function mountAgroPassApp(
               data-action="open-perfil"
               title="Mi Perfil / Biometría"
               aria-label="Mi Perfil y Biometría"
-              class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              class="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
             >
               <span class="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">${NAV_ICONS.perfil}</span>
               <span class="hidden lg:inline">Mi Perfil / Biometría</span>
-              <span class="hidden sm:inline lg:hidden">Perfil</span>
-              <span class="sm:hidden">Perfil</span>
+              <span class="lg:hidden">Perfil</span>
             </button>
 
             <button
@@ -605,13 +594,54 @@ export async function mountAgroPassApp(
               data-action="logout"
               title="Cerrar Sesión"
               aria-label="Cerrar Sesión"
-              class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 border border-stone-200/80 text-[#556159] hover:bg-red-50 hover:text-red-700 hover:border-red-200/80 active:bg-red-100/80 text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              class="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 border border-stone-200/80 text-[#556159] hover:bg-red-50 hover:text-red-700 hover:border-red-200/80 active:bg-red-100/80 text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
             >
               ${LOGOUT_ICON_SVG}
-              <span class="sm:hidden">Salir</span>
-              <span class="hidden sm:inline">Cerrar Sesión</span>
+              <span>Cerrar Sesión</span>
+            </button>
+
+            <button
+              type="button"
+              id="btn-mobile-menu"
+              data-action="toggle-mobile-menu"
+              aria-expanded="false"
+              aria-label="Menú de opciones"
+              class="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-full bg-white/85 border border-[#1B4332]/20 text-[#1B4332] text-base font-bold cursor-pointer"
+            >
+              ☰
             </button>
           </div>
+        </div>
+
+        <!-- Menú desplegable móvil (opciones secundarias) -->
+        <div
+          id="mobile-shell-menu"
+          class="hidden md:hidden absolute right-3 top-16 mt-1.5 w-60 rounded-2xl bg-white/95 backdrop-blur-xl border border-stone-200/90 shadow-2xl p-2 space-y-1 z-50"
+        >
+          <button type="button" data-mobile-menu-tab="perfil" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
+            <span>👤</span><span>Mi Perfil / Biometría</span>
+          </button>
+          ${
+            !isComprador
+              ? `<button type="button" data-mobile-menu-tab="registro" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
+                  <span>➕</span><span>Registrar Animal / Lote</span>
+                </button>`
+              : ''
+          }
+          ${
+            canAccessSuperAdmin
+              ? `<button type="button" data-mobile-menu-tab="admin" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
+                  <span>⚙️</span><span>Panel SUPER_ADMIN</span>
+                </button>
+                <button type="button" data-mobile-menu-tab="pqc" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
+                  <span>🛡️</span><span>Consola API & PQC</span>
+                </button>`
+              : ''
+          }
+          <div class="my-1 border-t border-stone-200"></div>
+          <button type="button" data-action="logout" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-red-700 hover:bg-red-50 text-left cursor-pointer">
+            <span>🚪</span><span>Cerrar Sesión</span>
+          </button>
         </div>
       </header>
 
@@ -713,6 +743,37 @@ export async function mountAgroPassApp(
       event.preventDefault();
       openShoppingCartModal();
       return;
+    }
+
+    const mobileMenuEl = rootContainer?.querySelector<HTMLElement>('#mobile-shell-menu');
+    const mobileMenuBtn = rootContainer?.querySelector<HTMLButtonElement>('#btn-mobile-menu');
+
+    if (target.closest('[data-action="toggle-mobile-menu"]')) {
+      event.preventDefault();
+      if (mobileMenuEl) {
+        const nextOpen = mobileMenuEl.classList.contains('hidden');
+        mobileMenuEl.classList.toggle('hidden', !nextOpen);
+        mobileMenuBtn?.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      }
+      return;
+    }
+
+    const menuTabBtn = target.closest<HTMLButtonElement>('[data-mobile-menu-tab]');
+    if (menuTabBtn) {
+      event.preventDefault();
+      const tab = menuTabBtn.dataset.mobileMenuTab as AppTab;
+      if (tab) {
+        appState.activeTab = tab;
+        notifyState();
+      }
+      mobileMenuEl?.classList.add('hidden');
+      mobileMenuBtn?.setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    if (mobileMenuEl && !mobileMenuEl.classList.contains('hidden') && !target.closest('#mobile-shell-menu')) {
+      mobileMenuEl.classList.add('hidden');
+      mobileMenuBtn?.setAttribute('aria-expanded', 'false');
     }
 
     if (target.closest('[data-action="open-vitrina"]')) {

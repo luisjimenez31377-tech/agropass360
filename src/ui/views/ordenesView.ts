@@ -413,14 +413,14 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
                     typeof it.unit_price_usd === 'number' &&
                     it.unit_price_usd > 0;
                   return `
-                    <div class="py-3 flex items-center justify-between gap-3">
-                      <div class="flex items-center gap-3 min-w-0">
+                    <div class="py-3 flex items-start justify-between gap-3">
+                      <div class="flex items-start gap-3 min-w-0 flex-1">
                         ${
                           it.foto_url
                             ? `<img src="${escapeHtml(it.foto_url)}" alt="${escapeHtml(it.title)}" class="w-12 h-12 rounded-xl object-cover border border-stone-200 shrink-0" />`
                             : `<div class="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-lg shrink-0">${it.tipo === 'ANIMAL' ? '🐄' : '🌱'}</div>`
                         }
-                        <div class="min-w-0">
+                        <div class="flex flex-col min-w-0 flex-1 gap-0.5">
                           <p class="font-bold text-sm text-[#143022] truncate">${escapeHtml(it.title)}</p>
                           ${it.subtitle ? `<p class="text-xs text-[#5C645E] truncate">${escapeHtml(it.subtitle)}</p>` : ''}
                           <p class="text-xs font-semibold ${hasPublicPrice ? 'text-[#1B4332]' : 'text-amber-800'}">
@@ -432,11 +432,11 @@ function paintDetailView(container: HTMLElement, order: CommercialOrderRecord): 
                           </p>
                         </div>
                       </div>
-                      <div class="shrink-0 flex items-center gap-2">
+                      <div class="w-20 shrink-0 flex flex-col items-end gap-1">
                         ${
                           isSolicitada
-                            ? `<label class="text-[11px] text-[#5C645E]">Cant.</label>
-                               <input type="number" min="1" value="${it.quantity}" data-edit-item-qty="${idx}" class="w-16 agro-input text-xs text-center py-1.5 font-bold" />`
+                            ? `<label class="text-[10px] font-semibold uppercase tracking-wide text-[#5C645E]">Cant.</label>
+                               <input type="number" min="1" value="${it.quantity}" data-edit-item-qty="${idx}" class="w-full agro-input text-xs text-center py-1.5 font-bold" />`
                             : `<span class="px-2.5 py-1 rounded-lg bg-stone-100 text-xs font-bold text-[#143022]">x${it.quantity}</span>`
                         }
                       </div>
