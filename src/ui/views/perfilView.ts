@@ -19,10 +19,12 @@ import {
   compressAndUploadEnterpriseLogo,
 } from '../logoUploadHelper';
 import {
-  hasNativeWebNfc,
-  scanNfcTagAndOpen,
+  enviarPorNfc,
+  isWebNfcAvailable,
+  recibirPorNfc,
+} from '../../lib/nfcShare';
+import {
   sharePassportDirect,
-  writeUrlToNfcTag,
 } from '../shareNfcHelper';
 import {
   appState,
@@ -106,7 +108,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         color: { dark: '#0f3d24', light: '#FFFFFF' },
       })
     : '';
-  const hasWebNfcApi = hasNativeWebNfc();
+  const hasWebNfcApi = isWebNfcAvailable();
 
   const hasCameraApi =
     typeof navigator !== 'undefined' &&
@@ -245,20 +247,35 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
                 <button type="button" id="btn-copy-vitrina-link" class="agro-btn-secondary w-full text-xs">
                   <span>📋 Copiar Enlace</span>
                 </button>
-                <button type="button" id="btn-write-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full text-xs">
-                  <span>📡 Grabar en Tag / Arete NFC</span>
-                </button>
-                <button type="button" id="btn-scan-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-amber' : 'agro-btn-secondary'} w-full text-xs">
-                  <span>📲 Recibir / Leer Tag NFC</span>
+                <button
+                  type="button"
+                  id="btn-vitrina-nfc-toggle"
+                  aria-expanded="false"
+                  class="${hasWebNfcApi ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:col-span-2 text-xs"
+                >
+                  <span>📡 Enviar o recibir por NFC</span>
                 </button>
               </div>
-              <p id="vitrina-nfc-status" class="text-[11px] text-[#556159]">
-                ${
-                  hasWebNfcApi
-                    ? 'Web NFC disponible: acerca una etiqueta, tarjeta o arete NFC a la parte trasera del teléfono.'
-                    : 'Usa "Enviar / Pasar Vitrina" para compartir por WhatsApp o Nearby Share, o muestra tu Código QR.'
-                }
-              </p>
+              <div
+                id="vitrina-nfc-panel"
+                class="hidden p-3.5 rounded-2xl bg-[#F5F7F2] border border-[#DCE4DA] space-y-2.5"
+              >
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button type="button" id="btn-write-vitrina-nfc" class="agro-btn-leather w-full text-xs">
+                    <span>📤 Enviar por NFC</span>
+                  </button>
+                  <button type="button" id="btn-scan-vitrina-nfc" class="agro-btn-amber w-full text-xs">
+                    <span>📥 Recibir por NFC</span>
+                  </button>
+                </div>
+                <p id="vitrina-nfc-status" class="text-[11px] text-[#556159]">
+                  ${
+                    hasWebNfcApi
+                      ? 'Acerca una etiqueta NFC o teléfono receptor para enviar tu vitrina o recibir cualquier pasaporte.'
+                      : 'Si tu dispositivo no tiene Web NFC, "Enviar por NFC" abrirá el respaldo de Compartir o Copiar Enlace.'
+                  }
+                </p>
+              </div>
             </div>
           </div>
         `
@@ -627,20 +644,39 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     }
   });
 
-  const setVitrinaNfcStatus = (msg: string): void => {
+  const setVitrinaNfcStatus = (msg: string, tone: 'info' | 'success' | 'warning' = 'info'): void => {
     const statusEl = container.querySelector<HTMLElement>('#vitrina-nfc-status');
-    if (statusEl) statusEl.textContent = msg;
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = `text-[11px] font-medium ${
+      tone === 'success'
+        ? 'text-emerald-800'
+        : tone === 'warning'
+          ? 'text-amber-800'
+          : 'text-[#556159]'
+    }`;
   };
 
-  // Grabar URL de Vitrina Pública en Tag NFC
-  container.querySelector('#btn-write-vitrina-nfc')?.addEventListener('click', () => {
-    if (!publicVitrinaUrl) return;
-    void writeUrlToNfcTag(publicVitrinaUrl, setVitrinaNfcStatus);
+  // Botón desplegable "📡 Enviar o recibir por NFC" en Tarjeta Comercial de Empresa
+  container.querySelector('#btn-vitrina-nfc-toggle')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const btn = e.currentTarget as HTMLButtonElement;
+    const panel = container.querySelector<HTMLElement>('#vitrina-nfc-panel');
+    if (!panel) return;
+    const isOpening = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !isOpening);
+    btn.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
   });
 
-  // Recibir / Leer Tag NFC
+  // Enviar URL de Vitrina Pública por NFC (universal sin llave pre-vinculada)
+  container.querySelector('#btn-write-vitrina-nfc')?.addEventListener('click', () => {
+    if (!publicVitrinaUrl) return;
+    void enviarPorNfc(publicVitrinaUrl, fincaActual || session.nombre, setVitrinaNfcStatus);
+  });
+
+  // Recibir / Leer cualquier pasaporte o vitrina por NFC
   container.querySelector('#btn-scan-vitrina-nfc')?.addEventListener('click', () => {
-    void scanNfcTagAndOpen(setVitrinaNfcStatus);
+    void recibirPorNfc(setVitrinaNfcStatus);
   });
 
   let stagedLogoUrl = logoEmpresaActual;

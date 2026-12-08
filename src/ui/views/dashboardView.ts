@@ -7,12 +7,11 @@ import {
   type UnidadProduccionRecord,
 } from '../../db/localDb';
 import { compressImageToWebP } from '../../media/imageProcessor';
+import { enviarPorNfc, recibirPorNfc } from '../../lib/nfcShare';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
   hasNativeWebNfc,
-  scanNfcTagAndOpen,
   sharePassportDirect,
-  writeUrlToNfcTag,
 } from '../shareNfcHelper';
 import {
   appState,
@@ -156,11 +155,11 @@ async function openPersistentQrModal(params: {
   };
 
   overlay.querySelector('#qr-modal-nfc')?.addEventListener('click', () => {
-    void writeUrlToNfcTag(publicUrl, setStatus);
+    void enviarPorNfc(publicUrl, params.title, setStatus);
   });
 
   overlay.querySelector('#qr-modal-nfc-scan')?.addEventListener('click', () => {
-    void scanNfcTagAndOpen(setStatus);
+    void recibirPorNfc(setStatus);
   });
 }
 
@@ -772,48 +771,84 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                             : 'bg-red-100 text-red-800';
                       const displayTitle = animal.nombre || animal.identificador_visual;
                       const displaySub = `${animal.especie} · ID ${animal.identificador_visual} · Raza ${animal.raza}`;
+                      const animalPublicUrl = buildPublicUrl(`/v/${encodeURIComponent(animal.id)}`);
+                      const nfcKey = `animal-${animal.id}`;
                       return `
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/65 border border-white/75">
-                          <div class="min-w-0">
-                            <div class="flex items-center flex-wrap gap-1.5">
-                              <span class="text-base leading-none">${sp?.icon ?? '🐾'}</span>
-                              <span class="font-semibold text-sm text-[#1F2421] truncate max-w-full">${escapeHtml(displayTitle)}</span>
-                              <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(animal.especie)}</span>
+                        <div class="p-3 rounded-2xl bg-white/65 border border-white/75 space-y-2.5">
+                          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div class="min-w-0">
+                              <div class="flex items-center flex-wrap gap-1.5">
+                                <span class="text-base leading-none">${sp?.icon ?? '🐾'}</span>
+                                <span class="font-semibold text-sm text-[#1F2421] truncate max-w-full">${escapeHtml(displayTitle)}</span>
+                                <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(animal.especie)}</span>
+                              </div>
+                              <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
+                                ID: ${escapeHtml(animal.identificador_visual)} · ${escapeHtml(animal.modalidad_registro)} · seq #${animal.seq_actual}
+                              </p>
                             </div>
-                            <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
-                              ID: ${escapeHtml(animal.identificador_visual)} · ${escapeHtml(animal.modalidad_registro)} · seq #${animal.seq_actual}
-                            </p>
+                            <div class="flex items-center flex-wrap gap-1.5 shrink-0">
+                              <span class="text-[10px] font-bold px-2.5 py-1 rounded-full ${statusClass}">
+                                ${escapeHtml(animal.estado_sanitario)}
+                              </span>
+                              <button
+                                type="button"
+                                data-open-qr-id="${escapeHtml(animal.id)}"
+                                data-open-qr-title="${escapeHtml(displayTitle)}"
+                                data-open-qr-subtitle="${escapeHtml(displaySub)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📱 Ver QR</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-nfc-toggle="${escapeHtml(nfcKey)}"
+                                aria-expanded="false"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#7F4F24]/12 hover:bg-[#7F4F24] hover:text-white border border-[#7F4F24]/30 text-[#7F4F24] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📡 Enviar o recibir por NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-edit-tipo="ANIMAL"
+                                data-edit-id="${escapeHtml(animal.id)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>✏️ Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-delete-tipo="ANIMAL"
+                                data-delete-id="${escapeHtml(animal.id)}"
+                                data-delete-label="${escapeHtml(displayTitle)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>🗑️ Eliminar</span>
+                              </button>
+                            </div>
                           </div>
-                          <div class="flex items-center flex-wrap gap-1.5 shrink-0">
-                            <span class="text-[10px] font-bold px-2.5 py-1 rounded-full ${statusClass}">
-                              ${escapeHtml(animal.estado_sanitario)}
-                            </span>
-                            <button
-                              type="button"
-                              data-open-qr-id="${escapeHtml(animal.id)}"
-                              data-open-qr-title="${escapeHtml(displayTitle)}"
-                              data-open-qr-subtitle="${escapeHtml(displaySub)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>📱 Ver QR / NFC</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-edit-tipo="ANIMAL"
-                              data-edit-id="${escapeHtml(animal.id)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>✏️ Editar</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-delete-tipo="ANIMAL"
-                              data-delete-id="${escapeHtml(animal.id)}"
-                              data-delete-label="${escapeHtml(displayTitle)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>🗑️ Eliminar</span>
-                            </button>
+                          <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                data-nfc-send-url="${escapeHtml(animalPublicUrl)}"
+                                data-nfc-send-title="${escapeHtml(displayTitle)}"
+                                data-nfc-panel-key="${escapeHtml(nfcKey)}"
+                                class="agro-btn-leather w-full text-xs py-2"
+                              >
+                                <span>📤 Enviar por NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-nfc-receive="1"
+                                data-nfc-panel-key="${escapeHtml(nfcKey)}"
+                                class="agro-btn-amber w-full text-xs py-2"
+                              >
+                                <span>📥 Recibir por NFC</span>
+                              </button>
+                            </div>
+                            <p data-nfc-status="${escapeHtml(nfcKey)}" class="text-[11px] text-[#556159]">
+                              Acerca una etiqueta NFC o teléfono receptor para transmitir o recibir el pasaporte al instante.
+                            </p>
                           </div>
                         </div>
                       `;
@@ -841,47 +876,83 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                     .map((lote: LoteCultivoRecord) => {
                       const displayTitle = `${lote.rubro}${lote.variedad ? ` (${lote.variedad})` : ''}`;
                       const displaySub = `Lote ${lote.codigo_lote} · ${lote.superficie_ha} ha · Siembra ${lote.fecha_siembra}`;
+                      const lotePublicUrl = buildPublicUrl(`/v/${encodeURIComponent(lote.id)}`);
+                      const nfcKey = `lote-${lote.id}`;
                       return `
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/65 border border-white/75">
-                          <div class="min-w-0">
-                            <div class="flex items-center gap-1.5 min-w-0">
-                              <span class="shrink-0">🌾</span>
-                              <span class="font-semibold text-sm text-[#1F2421] truncate">${escapeHtml(displayTitle)}</span>
+                        <div class="p-3 rounded-2xl bg-white/65 border border-white/75 space-y-2.5">
+                          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="shrink-0">🌾</span>
+                                <span class="font-semibold text-sm text-[#1F2421] truncate">${escapeHtml(displayTitle)}</span>
+                              </div>
+                              <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
+                                ${escapeHtml(lote.codigo_lote)} · ${lote.superficie_ha} ha · hash ${escapeHtml(shortHash(lote.ultimo_hash, 6))}
+                              </p>
                             </div>
-                            <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
-                              ${escapeHtml(lote.codigo_lote)} · ${lote.superficie_ha} ha · hash ${escapeHtml(shortHash(lote.ultimo_hash, 6))}
-                            </p>
+                            <div class="flex items-center flex-wrap gap-1.5 shrink-0">
+                              <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/14 text-emerald-900">
+                                ${escapeHtml(lote.estado_lote)}
+                              </span>
+                              <button
+                                type="button"
+                                data-open-qr-id="${escapeHtml(lote.id)}"
+                                data-open-qr-title="${escapeHtml(displayTitle)}"
+                                data-open-qr-subtitle="${escapeHtml(displaySub)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📱 Ver QR</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-nfc-toggle="${escapeHtml(nfcKey)}"
+                                aria-expanded="false"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#7F4F24]/12 hover:bg-[#7F4F24] hover:text-white border border-[#7F4F24]/30 text-[#7F4F24] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📡 Enviar o recibir por NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-edit-tipo="LOTE"
+                                data-edit-id="${escapeHtml(lote.id)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>✏️ Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-delete-tipo="LOTE"
+                                data-delete-id="${escapeHtml(lote.id)}"
+                                data-delete-label="${escapeHtml(displayTitle)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>🗑️ Eliminar</span>
+                              </button>
+                            </div>
                           </div>
-                          <div class="flex items-center flex-wrap gap-1.5 shrink-0">
-                            <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/14 text-emerald-900">
-                              ${escapeHtml(lote.estado_lote)}
-                            </span>
-                            <button
-                              type="button"
-                              data-open-qr-id="${escapeHtml(lote.id)}"
-                              data-open-qr-title="${escapeHtml(displayTitle)}"
-                              data-open-qr-subtitle="${escapeHtml(displaySub)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>📱 Ver QR / NFC</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-edit-tipo="LOTE"
-                              data-edit-id="${escapeHtml(lote.id)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>✏️ Editar</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-delete-tipo="LOTE"
-                              data-delete-id="${escapeHtml(lote.id)}"
-                              data-delete-label="${escapeHtml(displayTitle)}"
-                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                            >
-                              <span>🗑️ Eliminar</span>
-                            </button>
+                          <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                data-nfc-send-url="${escapeHtml(lotePublicUrl)}"
+                                data-nfc-send-title="${escapeHtml(displayTitle)}"
+                                data-nfc-panel-key="${escapeHtml(nfcKey)}"
+                                class="agro-btn-leather w-full text-xs py-2"
+                              >
+                                <span>📤 Enviar por NFC</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-nfc-receive="1"
+                                data-nfc-panel-key="${escapeHtml(nfcKey)}"
+                                class="agro-btn-amber w-full text-xs py-2"
+                              >
+                                <span>📥 Recibir por NFC</span>
+                              </button>
+                            </div>
+                            <p data-nfc-status="${escapeHtml(nfcKey)}" class="text-[11px] text-[#556159]">
+                              Acerca una etiqueta NFC o teléfono receptor para transmitir o recibir este lote al instante.
+                            </p>
                           </div>
                         </div>
                       `;
@@ -1001,6 +1072,59 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
         title: btn.dataset.openQrTitle ?? 'Pasaporte AgroPass 360',
         subtitle: btn.dataset.openQrSubtitle ?? '',
       });
+    });
+  });
+
+  // Botón desplegable "📡 Enviar o recibir por NFC" en tarjetas de animales y lotes
+  container.querySelectorAll<HTMLButtonElement>('[data-nfc-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const key = btn.dataset.nfcToggle ?? '';
+      if (!key) return;
+      const panel = container.querySelector<HTMLElement>(`[data-nfc-panel="${CSS.escape(key)}"]`);
+      if (!panel) return;
+      const isOpening = panel.classList.contains('hidden');
+      // Cierra otros paneles NFC abiertos para mantener la vista limpia
+      container.querySelectorAll<HTMLElement>('[data-nfc-panel]').forEach((p) => {
+        if (p !== panel) p.classList.add('hidden');
+      });
+      container.querySelectorAll<HTMLButtonElement>('[data-nfc-toggle]').forEach((b) => {
+        if (b !== btn) b.setAttribute('aria-expanded', 'false');
+      });
+      panel.classList.toggle('hidden', !isOpening);
+      btn.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
+    });
+  });
+
+  const setCardNfcStatus = (key: string, msg: string, tone: 'info' | 'success' | 'warning' = 'info'): void => {
+    const el = container.querySelector<HTMLElement>(`[data-nfc-status="${CSS.escape(key)}"]`);
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `text-[11px] font-medium ${
+      tone === 'success'
+        ? 'text-emerald-800'
+        : tone === 'warning'
+          ? 'text-amber-800'
+          : 'text-[#556159]'
+    }`;
+  };
+
+  container.querySelectorAll<HTMLButtonElement>('[data-nfc-send-url]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const url = btn.dataset.nfcSendUrl ?? '';
+      const title = btn.dataset.nfcSendTitle ?? 'Pasaporte AgroPass 360';
+      const key = btn.dataset.nfcPanelKey ?? '';
+      if (!url) return;
+      void enviarPorNfc(url, title, (msg, tone) => setCardNfcStatus(key, msg, tone));
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-nfc-receive]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const key = btn.dataset.nfcPanelKey ?? '';
+      void recibirPorNfc((msg, tone) => setCardNfcStatus(key, msg, tone));
     });
   });
 

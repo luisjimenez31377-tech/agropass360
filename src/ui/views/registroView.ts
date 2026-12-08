@@ -32,6 +32,7 @@ import {
   appState,
   buildPublicUrl,
   escapeHtml,
+  isSuperAdminSession,
   notifyState,
   pushToast,
   refreshTelemetry,
@@ -527,6 +528,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   }
 
   const session = appState.currentSession;
+  const canUseDemoMode = isSuperAdminSession();
   if (unidades.length === 0) {
     const now = new Date().toISOString();
     unidades = [
@@ -586,7 +588,10 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           </div>
         </div>
 
-        <!-- Modo Demo Guiado en Vivo (Discreto para presentación) -->
+        ${
+          canUseDemoMode
+            ? `
+        <!-- Modo Demo Guiado en Vivo (Exclusivo SUPER_ADMIN) -->
         <div class="mb-5 px-3.5 py-2.5 rounded-2xl bg-[#1B4332]/[0.04] border border-[#1B4332]/12 flex flex-wrap items-center justify-between gap-2">
           <span class="text-[11px] font-semibold text-[#1B4332] flex items-center gap-1.5">
             <span>✨</span>
@@ -608,7 +613,9 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
               🌾 Cacao Porcelana (Puerto Cabello)
             </button>
           </div>
-        </div>
+        </div>`
+            : ''
+        }
 
         ${
           activeSubTab === 'pecuario'
@@ -927,11 +934,12 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     container.querySelector<HTMLFormElement>('#form-evento');
 
   if (activeFormEl) {
-    if (pendingDemoPreset) {
+    if (pendingDemoPreset && canUseDemoMode) {
       const presetToApply = pendingDemoPreset;
       pendingDemoPreset = null;
       applyDemoPresetToForm(activeFormEl, presetToApply);
     } else {
+      pendingDemoPreset = null;
       restoreRegistroDraft(activeFormEl);
     }
     activeFormEl.addEventListener('input', () => saveRegistroDraft(activeFormEl));
@@ -942,36 +950,38 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     });
   }
 
-  // Botones Modo Demo Guiado en Vivo
-  container.querySelector('#btn-demo-pecuario')?.addEventListener('click', (e) => {
-    e.preventDefault();
-    if (activeSubTab === 'pecuario' && selectedSpecies === 'BOVINO' && selectedModalidad === 'INDIVIDUAL' && activeFormEl) {
-      applyDemoPresetToForm(activeFormEl, 'pecuario');
-      pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
-    } else {
-      activeSubTab = 'pecuario';
-      selectedSpecies = 'BOVINO';
-      selectedModalidad = 'INDIVIDUAL';
-      pendingDemoPreset = 'pecuario';
-      clearStagedPhoto();
-      pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
-      void renderRegistroView(container);
-    }
-  });
+  // Botones Modo Demo Guiado en Vivo (Exclusivo SUPER_ADMIN)
+  if (canUseDemoMode) {
+    container.querySelector('#btn-demo-pecuario')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (activeSubTab === 'pecuario' && selectedSpecies === 'BOVINO' && selectedModalidad === 'INDIVIDUAL' && activeFormEl) {
+        applyDemoPresetToForm(activeFormEl, 'pecuario');
+        pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
+      } else {
+        activeSubTab = 'pecuario';
+        selectedSpecies = 'BOVINO';
+        selectedModalidad = 'INDIVIDUAL';
+        pendingDemoPreset = 'pecuario';
+        clearStagedPhoto();
+        pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
+        void renderRegistroView(container);
+      }
+    });
 
-  container.querySelector('#btn-demo-agricola')?.addEventListener('click', (e) => {
-    e.preventDefault();
-    if (activeSubTab === 'cultivos' && activeFormEl) {
-      applyDemoPresetToForm(activeFormEl, 'agricola');
-      pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
-    } else {
-      activeSubTab = 'cultivos';
-      pendingDemoPreset = 'agricola';
-      clearStagedPhoto();
-      pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
-      void renderRegistroView(container);
-    }
-  });
+    container.querySelector('#btn-demo-agricola')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (activeSubTab === 'cultivos' && activeFormEl) {
+        applyDemoPresetToForm(activeFormEl, 'agricola');
+        pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
+      } else {
+        activeSubTab = 'cultivos';
+        pendingDemoPreset = 'agricola';
+        clearStagedPhoto();
+        pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
+        void renderRegistroView(container);
+      }
+    });
+  }
 
   // Sub-tabs
   container.querySelectorAll<HTMLButtonElement>('[data-subtab]').forEach((btn) => {
