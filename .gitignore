@@ -159,3 +159,9 @@ vite.config.ts.timestamp-*
 .nx/migrate-runs
 .vercel
 .env*
+
+# Android TWA build artifacts and signing keys (NEVER commit)
+android-twa/
+*.keystore
+*.jks
+*.apk

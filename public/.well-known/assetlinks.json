@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.agropass360.twa",
+      "sha256_cert_fingerprints": [
+        "3F:E3:FB:B5:CF:2B:C5:98:71:5A:BE:70:C3:95:C8:A6:AD:6A:42:58:85:32:F4:C6:97:08:24:A9:06:A1:0B:BB"
+      ]
+    }
+  }
+]
