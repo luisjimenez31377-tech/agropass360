@@ -50,36 +50,35 @@ const NAV_ICONS: Record<AppTab, string> = {
 const LOGOUT_ICON_SVG = `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`;
 
 const BUYER_DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
-  { id: 'vitrina', label: 'Vitrina Pública' },
-  { id: 'ordenes', label: 'Mis Compras' },
-  { id: 'auditoria', label: 'Auditar QR/NFC' },
-  { id: 'favoritos', label: 'Mis Favoritos' },
+  { id: 'vitrina', label: 'Vitrina' },
+  { id: 'auditoria', label: 'Auditar' },
+  { id: 'ordenes', label: 'Órdenes y Guías' },
+  { id: 'perfil', label: 'Activar Finca' },
 ];
 
 const BUYER_MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Comercial Pública' },
-  { id: 'ordenes', label: 'Compras', title: 'Mis Compras y Acuerdos' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar Pasaporte QR/NFC' },
-  { id: 'favoritos', label: 'Favoritos', title: 'Mis Favoritos y Contactos' },
+  { id: 'ordenes', label: 'Órdenes', title: 'Órdenes y Guías' },
+  { id: 'perfil', label: 'Mi Finca', title: 'Activar Modo Finca o Empresa' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil Comprador' },
 ];
 
 const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
-  { id: 'panel', label: 'Inicio' },
-  { id: 'registro', label: 'Registrar' },
-  { id: 'auditoria', label: 'Auditar QR/NFC' },
-  { id: 'vitrina', label: 'Vitrina Pública' },
-  { id: 'ordenes', label: 'Órdenes' },
+  { id: 'vitrina', label: 'Vitrina' },
+  { id: 'auditoria', label: 'Auditar' },
+  { id: 'ordenes', label: 'Órdenes y Guías' },
+  { id: 'panel', label: 'Mi Finca' },
+  { id: 'perfil', label: 'Perfil' },
   { id: 'admin', label: 'Admin' },
   { id: 'pqc', label: 'Consola API & PQC' },
 ];
 
 const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
-  { id: 'panel', label: 'Inicio', title: 'Inicio' },
-  { id: 'registro', label: 'Registrar', title: 'Registrar' },
   { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Pública / Mercado' },
-  { id: 'ordenes', label: 'Órdenes', title: 'Órdenes Comerciales y Acuerdos' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
+  { id: 'ordenes', label: 'Órdenes', title: 'Órdenes y Guías' },
+  { id: 'panel', label: 'Mi Finca', title: 'Mi Finca / Producción' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
   { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
   { id: 'pqc', label: 'API/PQC', title: 'Consola API & PQC' },
@@ -522,8 +521,8 @@ export async function mountAgroPassApp(
   const mobileGridClass = isComprador
     ? 'grid-cols-5'
     : canAccessSuperAdmin
-      ? 'grid-cols-8'
-      : 'grid-cols-6';
+      ? 'grid-cols-7'
+      : 'grid-cols-5';
 
   root.innerHTML = `
     <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
