@@ -137,31 +137,148 @@ const PEC_ESPECIE_CONFIG: Record<EspeciePecuaria, EspecieFormConfig> = {
   },
 };
 
-const CULTIVO_RUBRO_CONFIG: Array<{ key: string; label: string; variedadPlaceholder: string }> = [
-  { key: 'maiz', label: 'Maíz', variedadPlaceholder: 'Ej. Himeca 3005, Turén 2000, INIA-7' },
-  { key: 'cafe', label: 'Café', variedadPlaceholder: 'Ej. Caturra, Catuaí, Castillo' },
-  { key: 'cacao', label: 'Cacao', variedadPlaceholder: 'Ej. Criollo Chuao, Ocumare 61, Trinitario' },
-  { key: 'arroz', label: 'Arroz', variedadPlaceholder: 'Ej. Fundación Danac, INIA-100, Cimarrón' },
-  { key: 'papa', label: 'Papa', variedadPlaceholder: 'Ej. Granola, María Bonita, Única' },
-  { key: 'platano', label: 'Plátano', variedadPlaceholder: 'Ej. Hartón Gigante, Dominico, Pineo' },
-  { key: 'caraota', label: 'Caraota', variedadPlaceholder: 'Ej. Tacarigua, Montalbán, Tuy' },
-  { key: 'cana', label: 'Caña de Azúcar', variedadPlaceholder: 'Ej. V75-6, CR74-250, PR69-2176' },
-  { key: 'yuca', label: 'Yuca', variedadPlaceholder: 'Ej. Valencia, Llanera, Señorita' },
+interface CultivoRubroConfig {
+  key: string;
+  icon: string;
+  label: string;
+  subtitle: string;
+  lotePlaceholder: string;
+  variedadPlaceholder: string;
+  insumosPlaceholder: string;
+}
+
+const CULTIVO_RUBRO_CONFIG: CultivoRubroConfig[] = [
+  {
+    key: 'maiz',
+    icon: '🌽',
+    label: 'Maíz',
+    subtitle: 'Blanco / Amarillo',
+    lotePlaceholder: 'PARC-MAIZ-2026-A',
+    variedadPlaceholder: 'Ej. Himeca 3005, Turén 2000, INIA-7',
+    insumosPlaceholder: 'Ej. Urea + Fórmula Completa NPK 15-15-15',
+  },
+  {
+    key: 'arroz',
+    icon: '🌾',
+    label: 'Arroz',
+    subtitle: 'Paddy / Riego',
+    lotePlaceholder: 'PARC-ARROZ-2026-01',
+    variedadPlaceholder: 'Ej. Araure 4, Fonaiap 1, SD-20A',
+    insumosPlaceholder: 'Ej. Biofertilizante + Control Biológico',
+  },
+  {
+    key: 'cafe',
+    icon: '☕',
+    label: 'Café',
+    subtitle: 'Arábica / Caturra',
+    lotePlaceholder: 'FINCA-CAFE-2026-B',
+    variedadPlaceholder: 'Ej. Caturra Rojo, Catuaí, Bourbon',
+    insumosPlaceholder: 'Ej. Compost Orgánico + Caldo Bordelés',
+  },
+  {
+    key: 'cacao',
+    icon: '🍫',
+    label: 'Cacao',
+    subtitle: 'Criollo Porcelana / Chuao',
+    lotePlaceholder: 'CAC-PORCELANA-2026',
+    variedadPlaceholder: 'Ej. Criollo Porcelana, Chuao, Ocumare 61',
+    insumosPlaceholder: 'Ej. Trichoderma harzianum + Abono Orgánico',
+  },
+  {
+    key: 'cana',
+    icon: '🎋',
+    label: 'Caña de Azúcar',
+    subtitle: 'Centrales Azucareros',
+    lotePlaceholder: 'TABLON-CANA-2026-04',
+    variedadPlaceholder: 'Ej. V75-6, PR61-632, C323-68',
+    insumosPlaceholder: 'Ej. Madurante + Fertilización Foliar',
+  },
+  {
+    key: 'platano',
+    icon: '🍌',
+    label: 'Plátano y Cambur',
+    subtitle: 'Hartón / Cavendish',
+    lotePlaceholder: 'PLAT-HARTON-2026-02',
+    variedadPlaceholder: 'Ej. Plátano Hartón, Cambur Pineo Gigante',
+    insumosPlaceholder: 'Ej. Potasio + Control Sigatoka Negra',
+  },
+  {
+    key: 'papa',
+    icon: '🥔',
+    label: 'Papa',
+    subtitle: 'Granola / Andina',
+    lotePlaceholder: 'PAPA-ANDINA-2026-03',
+    variedadPlaceholder: 'Ej. Granola, Única, Andinita',
+    insumosPlaceholder: 'Ej. Micorrizas + Fungicida Preventivo',
+  },
+  {
+    key: 'yuca',
+    icon: '🌿',
+    label: 'Yuca',
+    subtitle: 'Dulce / Amarga',
+    lotePlaceholder: 'YUCA-DULCE-2026-01',
+    variedadPlaceholder: 'Ej. Valenciana, Tempranita, Bolívar 32',
+    insumosPlaceholder: 'Ej. Enraizante Natural + Materia Orgánica',
+  },
+  {
+    key: 'tomate',
+    icon: '🍅',
+    label: 'Tomate',
+    subtitle: 'Perita / Manzano',
+    lotePlaceholder: 'INV-TOMATE-2026-05',
+    variedadPlaceholder: 'Ej. Río Grande, Perita, Santa Clara',
+    insumosPlaceholder: 'Ej. Calcio-Boro + Extracto de Neem',
+  },
+  {
+    key: 'cebolla',
+    icon: '🧅',
+    label: 'Cebolla',
+    subtitle: 'Roja / Blanca',
+    lotePlaceholder: 'CEB-QUIBOR-2026-02',
+    variedadPlaceholder: 'Ej. Texas Early Grano, Roja Criolla',
+    insumosPlaceholder: 'Ej. Azufre Agrícola + Humus de Lombriz',
+  },
+  {
+    key: 'pimenton',
+    icon: '🫑',
+    label: 'Pimentón',
+    subtitle: 'Californiano / Híbrido',
+    lotePlaceholder: 'PIM-LOTE-2026-03',
+    variedadPlaceholder: 'Ej. Cacique, Natalia, Magali',
+    insumosPlaceholder: 'Ej. Fertirriego NPK + Trichoderma',
+  },
+  {
+    key: 'aguacate',
+    icon: '🥑',
+    label: 'Aguacate',
+    subtitle: 'Choquette / Hass',
+    lotePlaceholder: 'AGUA-HASS-2026-01',
+    variedadPlaceholder: 'Ej. Choquette, Hass, Pollock',
+    insumosPlaceholder: 'Ej. Quelatos de Zinc + Abono Orgánico',
+  },
 ];
 
-function getVariedadPlaceholderForRubro(rubroInput: string): string {
+function findCultivoConfig(rubroInput: string): CultivoRubroConfig | null {
   const normalized = rubroInput
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
-  if (!normalized) {
-    return 'Ej. Himeca 3005, Caturra, Criollo Chuao';
-  }
-  const match = CULTIVO_RUBRO_CONFIG.find(
-    (item) => normalized.includes(item.key) || item.key.includes(normalized),
+  if (!normalized) return null;
+  return (
+    CULTIVO_RUBRO_CONFIG.find((item) => {
+      const labelNorm = item.label
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return (
+        normalized === item.key ||
+        normalized.includes(item.key) ||
+        labelNorm.includes(normalized) ||
+        normalized.includes(labelNorm)
+      );
+    }) ?? null
   );
-  return match?.variedadPlaceholder ?? 'Ej. Himeca 3005, Turén 2000, Criollo INIA';
 }
 
 interface IssuedPassportState {
@@ -258,6 +375,7 @@ const DRAFT_STORAGE_KEY = 'agropass_draft_registro';
 let activeSubTab: RegistroSubTab = 'pecuario';
 let selectedSpecies: EspeciePecuaria = 'BOVINO';
 let selectedModalidad: ModalidadRegistro = 'INDIVIDUAL';
+let selectedCultivoKey = 'maiz';
 let stagedPhotoFile: File | null = null;
 let stagedCompressed: CompressedWebPResult | null = null;
 let stagedPhotoUrl: string | null = null;
@@ -548,6 +666,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   const activeSpeciesMeta =
     SPECIES_CATALOG.find((s) => s.code === selectedSpecies) ?? SPECIES_CATALOG[0];
   const activeSpeciesConfig = PEC_ESPECIE_CONFIG[selectedSpecies] ?? PEC_ESPECIE_CONFIG.BOVINO;
+  const activeCultivoConfig =
+    CULTIVO_RUBRO_CONFIG.find((c) => c.key === selectedCultivoKey) ?? CULTIVO_RUBRO_CONFIG[0];
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const unitOptions = unidades
@@ -768,25 +888,34 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             : activeSubTab === 'cultivos'
               ? `
             <form id="form-cultivo" class="space-y-5 view-enter">
-              <!-- Selección Rápida de Rubros Venezolanos -->
+              <!-- Selector Visual de 12 Rubros Agrícolas de Venezuela -->
               <div>
-                <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332] mb-2">
-                  Rubros Frecuentes en Venezuela (Sugerencia de Variedad)
+                <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332] mb-2.5">
+                  1. Rubros Frecuentes en Venezuela (12 Rubros · Sugerencia Dinámica)
                 </label>
-                <div class="flex flex-wrap gap-1.5">
-                  ${CULTIVO_RUBRO_CONFIG.slice(0, 6)
-                    .map(
-                      (rub) => `
-                        <button
-                          type="button"
-                          data-cultivo-chip="${escapeHtml(rub.label)}"
-                          class="px-3 py-1.5 rounded-full text-xs font-semibold bg-white/80 hover:bg-[#1B4332] hover:text-white border border-[#1B4332]/20 text-[#1B4332] transition-all duration-200 active:scale-[0.98] cursor-pointer"
-                        >
-                          🌾 ${escapeHtml(rub.label)}
-                        </button>
-                      `,
-                    )
-                    .join('')}
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                  ${CULTIVO_RUBRO_CONFIG.map((rub) => {
+                    const isActive = rub.key === activeCultivoConfig.key;
+                    return `
+                      <button
+                        type="button"
+                        data-cultivo-chip="${escapeHtml(rub.key)}"
+                        data-cultivo-label="${escapeHtml(rub.label)}"
+                        aria-pressed="${isActive ? 'true' : 'false'}"
+                        class="flex flex-col items-center justify-center p-2.5 rounded-2xl text-center transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+                          isActive
+                            ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-md'
+                            : 'bg-white/80 text-[#1F2421] border border-[#DCE4DA] hover:border-[#1b4332]/50 hover:bg-emerald-50/40'
+                        }"
+                      >
+                        <span class="text-xl sm:text-2xl leading-none">${rub.icon}</span>
+                        <span class="mt-1.5 text-[11px] font-bold leading-tight truncate max-w-full">${escapeHtml(rub.label)}</span>
+                        <span data-cultivo-sub class="mt-0.5 text-[10px] leading-tight truncate max-w-full ${
+                          isActive ? 'text-[#f0d878]' : 'text-[#556159]'
+                        }">${escapeHtml(rub.subtitle)}</span>
+                      </button>
+                    `;
+                  }).join('')}
                 </div>
               </div>
 
@@ -797,7 +926,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-[#556159] mb-1">Código de Parcela / Lote *</label>
-                  <input name="codigo_lote" type="text" required class="agro-input font-mono" placeholder="PARC-MAIZ-2026-A" />
+                  <input id="cultivo-lote-input" name="codigo_lote" type="text" required class="agro-input font-mono" placeholder="${escapeHtml(activeCultivoConfig.lotePlaceholder)}" />
                 </div>
               </div>
 
@@ -811,7 +940,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                     list="cultivo-rubros-list"
                     required
                     class="agro-input"
-                    placeholder="Ej. Maíz, Café, Cacao, Arroz, Papa"
+                    placeholder="Ej. Maíz, Arroz, Café, Cacao, Aguacate"
                   />
                   <datalist id="cultivo-rubros-list">
                     ${CULTIVO_RUBRO_CONFIG.map((r) => `<option value="${escapeHtml(r.label)}"></option>`).join('')}
@@ -824,7 +953,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                     name="variedad"
                     type="text"
                     class="agro-input"
-                    placeholder="Ej. Himeca 3005, Turén 2000, INIA-7"
+                    placeholder="${escapeHtml(activeCultivoConfig.variedadPlaceholder)}"
                   />
                 </div>
                 <div>
@@ -844,7 +973,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-[#556159] mb-1">Agroinsumos Aplicados</label>
-                  <input name="agroinsumos" type="text" class="agro-input" placeholder="Ej. Biofertilizante NPK + Trichoderma" />
+                  <input id="cultivo-insumos-input" name="agroinsumos" type="text" class="agro-input" placeholder="${escapeHtml(activeCultivoConfig.insumosPlaceholder)}" />
                 </div>
               </div>
 
@@ -1016,27 +1145,58 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     });
   });
 
-  // Sugerencias dinámicas de variedades venezolanas según rubro agrícola
+  // Sugerencias dinámicas de lote, variedad e insumos según rubro agrícola venezolano
   const rubroInputEl = container.querySelector<HTMLInputElement>('#cultivo-rubro-input');
+  const loteInputEl = container.querySelector<HTMLInputElement>('#cultivo-lote-input');
   const variedadInputEl = container.querySelector<HTMLInputElement>('#cultivo-variedad-input');
-  const syncVariedadPlaceholder = (): void => {
-    if (!rubroInputEl || !variedadInputEl) return;
-    variedadInputEl.placeholder = getVariedadPlaceholderForRubro(rubroInputEl.value);
+  const insumosInputEl = container.querySelector<HTMLInputElement>('#cultivo-insumos-input');
+
+  const updateCultivoChipStyles = (activeKey: string): void => {
+    container.querySelectorAll<HTMLButtonElement>('[data-cultivo-chip]').forEach((btn) => {
+      const isActive = btn.dataset.cultivoChip === activeKey;
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      btn.className = `flex flex-col items-center justify-center p-2.5 rounded-2xl text-center transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+        isActive
+          ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-md'
+          : 'bg-white/80 text-[#1F2421] border border-[#DCE4DA] hover:border-[#1b4332]/50 hover:bg-emerald-50/40'
+      }`;
+      const subEl = btn.querySelector<HTMLElement>('[data-cultivo-sub]');
+      if (subEl) {
+        subEl.className = `mt-0.5 text-[10px] leading-tight truncate max-w-full ${
+          isActive ? 'text-[#f0d878]' : 'text-[#556159]'
+        }`;
+      }
+    });
   };
-  rubroInputEl?.addEventListener('input', syncVariedadPlaceholder);
-  rubroInputEl?.addEventListener('change', syncVariedadPlaceholder);
+
+  const applyCultivoPlaceholders = (cfg: CultivoRubroConfig): void => {
+    selectedCultivoKey = cfg.key;
+    updateCultivoChipStyles(cfg.key);
+    if (loteInputEl) loteInputEl.placeholder = cfg.lotePlaceholder;
+    if (variedadInputEl) variedadInputEl.placeholder = cfg.variedadPlaceholder;
+    if (insumosInputEl) insumosInputEl.placeholder = cfg.insumosPlaceholder;
+  };
+
+  const syncCultivoFromInput = (): void => {
+    if (!rubroInputEl) return;
+    const matched = findCultivoConfig(rubroInputEl.value);
+    if (matched) {
+      applyCultivoPlaceholders(matched);
+    }
+  };
+  rubroInputEl?.addEventListener('input', syncCultivoFromInput);
+  rubroInputEl?.addEventListener('change', syncCultivoFromInput);
 
   container.querySelectorAll<HTMLButtonElement>('[data-cultivo-chip]').forEach((chip) => {
     chip.addEventListener('click', (e) => {
       e.preventDefault();
-      const rubro = chip.dataset.cultivoChip ?? '';
+      const key = chip.dataset.cultivoChip ?? '';
+      const cfg = CULTIVO_RUBRO_CONFIG.find((c) => c.key === key);
+      if (!cfg) return;
       if (rubroInputEl) {
-        rubroInputEl.value = rubro;
+        rubroInputEl.value = cfg.label;
       }
-      if (variedadInputEl) {
-        variedadInputEl.value = '';
-        variedadInputEl.placeholder = getVariedadPlaceholderForRubro(rubro);
-      }
+      applyCultivoPlaceholders(cfg);
       if (activeFormEl) saveRegistroDraft(activeFormEl);
     });
   });
