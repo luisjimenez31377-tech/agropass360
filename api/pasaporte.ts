@@ -113,6 +113,9 @@ interface PasaportePostBody {
     seq_actual: number;
     publico_vitrina?: number;
     token_publico?: string;
+    price_usd?: number | null;
+    price_unit?: string | null;
+    show_price_public?: number | boolean;
     created_at?: string;
     updated_at?: string;
   };
@@ -131,6 +134,9 @@ interface PasaportePostBody {
     seq_actual: number;
     publico_vitrina?: number;
     token_publico?: string;
+    price_usd?: number | null;
+    price_unit?: string | null;
+    show_price_public?: number | boolean;
     created_at?: string;
     updated_at?: string;
   };
@@ -316,6 +322,9 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
     `ALTER TABLE animales ADD COLUMN firma_mldsa65 TEXT`,
     `ALTER TABLE animales ADD COLUMN pqc_algoritmo TEXT`,
     `ALTER TABLE animales ADD COLUMN nonce_unico TEXT`,
+    `ALTER TABLE animales ADD COLUMN price_usd REAL`,
+    `ALTER TABLE animales ADD COLUMN price_unit TEXT`,
+    `ALTER TABLE animales ADD COLUMN show_price_public INTEGER DEFAULT 0`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN token_publico TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN hash_sha3_256 TEXT`,
@@ -323,6 +332,9 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
     `ALTER TABLE lotes_cultivo ADD COLUMN firma_mldsa65 TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN pqc_algoritmo TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN nonce_unico TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN price_usd REAL`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN price_unit TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN show_price_public INTEGER DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS idx_unidades_owner_id ON unidades_produccion(owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_animales_owner_id ON animales(owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_lotes_owner_id ON lotes_cultivo(owner_id)`,
@@ -566,6 +578,9 @@ interface PasaportePutBody {
     estado_lote?: string;
     fecha_cosecha_estimada?: string | null;
     publico_vitrina?: number | boolean;
+    price_usd?: number | null;
+    price_unit?: string | null;
+    show_price_public?: number | boolean;
   };
   nuevo_evento?: {
     categoria_evento?: string;
@@ -957,15 +972,24 @@ export default async function handler(
           }
         }
 
+        const cleanPriceUsd =
+          typeof a.price_usd === 'number' && Number.isFinite(a.price_usd) && a.price_usd > 0
+            ? Number(a.price_usd.toFixed(2))
+            : null;
+        const cleanPriceUnit = sanitizeOptionalText(a.price_unit, 40) || (cleanPriceUsd ? 'por ejemplar' : null);
+        const showPricePublic =
+          a.show_price_public === true || a.show_price_public === 1 ? 1 : 0;
+
         await client.execute({
           sql: `INSERT INTO animales (
             id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
             nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
             metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
+            price_usd, price_unit, show_price_public,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             owner_id = COALESCE(animales.owner_id, excluded.owner_id),
             especie = excluded.especie,
@@ -984,6 +1008,9 @@ export default async function handler(
             seq_actual = excluded.seq_actual,
             publico_vitrina = excluded.publico_vitrina,
             token_publico = COALESCE(animales.token_publico, excluded.token_publico),
+            price_usd = excluded.price_usd,
+            price_unit = excluded.price_unit,
+            show_price_public = excluded.show_price_public,
             hash_sha3_256 = excluded.hash_sha3_256,
             firma_ed25519 = excluded.firma_ed25519,
             firma_mldsa65 = excluded.firma_mldsa65,
@@ -1011,6 +1038,9 @@ export default async function handler(
             a.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
+            cleanPriceUsd,
+            cleanPriceUnit,
+            showPricePublic,
             pqc.hash_sha3_256,
             pqc.firma_ed25519,
             pqc.firma_mldsa65,
@@ -1137,14 +1167,23 @@ export default async function handler(
           }
         }
 
+        const cleanLotePriceUsd =
+          typeof l.price_usd === 'number' && Number.isFinite(l.price_usd) && l.price_usd > 0
+            ? Number(l.price_usd.toFixed(2))
+            : null;
+        const cleanLotePriceUnit = sanitizeOptionalText(l.price_unit, 40) || (cleanLotePriceUsd ? 'por lote' : null);
+        const showLotePricePublic =
+          l.show_price_public === true || l.show_price_public === 1 ? 1 : 0;
+
         await client.execute({
           sql: `INSERT INTO lotes_cultivo (
             id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
             fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
+            price_usd, price_unit, show_price_public,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             owner_id = COALESCE(lotes_cultivo.owner_id, excluded.owner_id),
             codigo_lote = excluded.codigo_lote,
@@ -1158,6 +1197,9 @@ export default async function handler(
             seq_actual = excluded.seq_actual,
             publico_vitrina = excluded.publico_vitrina,
             token_publico = COALESCE(lotes_cultivo.token_publico, excluded.token_publico),
+            price_usd = excluded.price_usd,
+            price_unit = excluded.price_unit,
+            show_price_public = excluded.show_price_public,
             hash_sha3_256 = excluded.hash_sha3_256,
             firma_ed25519 = excluded.firma_ed25519,
             firma_mldsa65 = excluded.firma_mldsa65,
@@ -1180,6 +1222,9 @@ export default async function handler(
             l.seq_actual || 1,
             publicoVitrina,
             tokenPublico,
+            cleanLotePriceUsd,
+            cleanLotePriceUnit,
+            showLotePricePublic,
             pqc.hash_sha3_256,
             pqc.firma_ed25519,
             pqc.firma_mldsa65,
@@ -1549,7 +1594,8 @@ export default async function handler(
         const existingRes = await client.execute({
           sql: `SELECT id, owner_id, unidad_id, especie, nombre, identificador_visual, raza, proposito, peso_actual_kg,
                        estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
-                       publico_vitrina, token_publico, nonce_unico
+                       publico_vitrina, token_publico, nonce_unico,
+                       price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public
                 FROM animales WHERE id = ? LIMIT 1`,
           args: [id],
         });
@@ -1619,6 +1665,26 @@ export default async function handler(
               ? 1
               : 0
             : Number(row.publico_vitrina ?? 1);
+        const newPriceUsd =
+          updates.price_usd !== undefined
+            ? typeof updates.price_usd === 'number' && Number.isFinite(updates.price_usd) && updates.price_usd > 0
+              ? Number(updates.price_usd.toFixed(2))
+              : null
+            : row.price_usd !== null && row.price_usd !== undefined
+              ? Number(row.price_usd)
+              : null;
+        const newPriceUnit =
+          updates.price_unit !== undefined
+            ? sanitizeOptionalText(updates.price_unit, 40)
+            : row.price_unit
+              ? String(row.price_unit)
+              : null;
+        const newShowPrice =
+          updates.show_price_public !== undefined
+            ? updates.show_price_public === true || updates.show_price_public === 1
+              ? 1
+              : 0
+            : Number(row.show_price_public ?? 0);
 
         let nextHash = String(row.ultimo_hash ?? '');
         let nextSeq = Number(row.seq_actual ?? 1);
@@ -1687,7 +1753,8 @@ export default async function handler(
               sql: `UPDATE animales
                     SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
                         peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
-                        publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
+                        publico_vitrina = ?, price_usd = ?, price_unit = ?, show_price_public = ?,
+                        ultimo_hash = ?, seq_actual = ?,
                         hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
                         pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
                     WHERE id = ?`,
@@ -1700,6 +1767,9 @@ export default async function handler(
                 newEstado,
                 newFechaRetiro,
                 newPublico,
+                newPriceUsd,
+                newPriceUnit,
+                newShowPrice,
                 nextHash,
                 nextSeq,
                 pqcUpdated.hash_sha3_256,
@@ -1715,7 +1785,8 @@ export default async function handler(
               sql: `UPDATE animales
                     SET nombre = ?, identificador_visual = ?, raza = ?, proposito = ?,
                         peso_actual_kg = ?, estado_sanitario = ?, fecha_fin_retiro = ?,
-                        publico_vitrina = ?, ultimo_hash = ?, seq_actual = ?,
+                        publico_vitrina = ?, price_usd = ?, price_unit = ?, show_price_public = ?,
+                        ultimo_hash = ?, seq_actual = ?,
                         hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
                         pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
                     WHERE id = ? AND owner_id = ?`,
@@ -1728,6 +1799,9 @@ export default async function handler(
                 newEstado,
                 newFechaRetiro,
                 newPublico,
+                newPriceUsd,
+                newPriceUnit,
+                newShowPrice,
                 nextHash,
                 nextSeq,
                 pqcUpdated.hash_sha3_256,
@@ -1774,7 +1848,8 @@ export default async function handler(
       const existingRes = await client.execute({
         sql: `SELECT id, owner_id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
                      fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash, seq_actual,
-                     publico_vitrina, token_publico, nonce_unico
+                     publico_vitrina, token_publico, nonce_unico,
+                     price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public
               FROM lotes_cultivo WHERE id = ? LIMIT 1`,
         args: [id],
       });
@@ -1833,6 +1908,26 @@ export default async function handler(
             ? 1
             : 0
           : Number(row.publico_vitrina ?? 1);
+      const newLotePriceUsd =
+        updates.price_usd !== undefined
+          ? typeof updates.price_usd === 'number' && Number.isFinite(updates.price_usd) && updates.price_usd > 0
+            ? Number(updates.price_usd.toFixed(2))
+            : null
+          : row.price_usd !== null && row.price_usd !== undefined
+            ? Number(row.price_usd)
+            : null;
+      const newLotePriceUnit =
+        updates.price_unit !== undefined
+          ? sanitizeOptionalText(updates.price_unit, 40)
+          : row.price_unit
+            ? String(row.price_unit)
+            : null;
+      const newLoteShowPrice =
+        updates.show_price_public !== undefined
+          ? updates.show_price_public === true || updates.show_price_public === 1
+            ? 1
+            : 0
+          : Number(row.show_price_public ?? 0);
 
       let nextHash = String(row.ultimo_hash ?? '');
       let nextSeq = Number(row.seq_actual ?? 1);
@@ -1899,6 +1994,7 @@ export default async function handler(
             sql: `UPDATE lotes_cultivo
                   SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
                       estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
+                      price_usd = ?, price_unit = ?, show_price_public = ?,
                       ultimo_hash = ?, seq_actual = ?,
                       hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
                       pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
@@ -1911,6 +2007,9 @@ export default async function handler(
               newEstadoLote,
               newFechaCosecha,
               newPublico,
+              newLotePriceUsd,
+              newLotePriceUnit,
+              newLoteShowPrice,
               nextHash,
               nextSeq,
               pqcLoteUpdated.hash_sha3_256,
@@ -1926,6 +2025,7 @@ export default async function handler(
             sql: `UPDATE lotes_cultivo
                   SET codigo_lote = ?, rubro = ?, variedad = ?, superficie_ha = ?,
                       estado_lote = ?, fecha_cosecha_estimada = ?, publico_vitrina = ?,
+                      price_usd = ?, price_unit = ?, show_price_public = ?,
                       ultimo_hash = ?, seq_actual = ?,
                       hash_sha3_256 = ?, firma_ed25519 = ?, firma_mldsa65 = ?,
                       pqc_algoritmo = ?, nonce_unico = ?, updated_at = ?
@@ -1938,6 +2038,9 @@ export default async function handler(
               newEstadoLote,
               newFechaCosecha,
               newPublico,
+              newLotePriceUsd,
+              newLotePriceUnit,
+              newLoteShowPrice,
               nextHash,
               nextSeq,
               pqcLoteUpdated.hash_sha3_256,
@@ -2170,14 +2273,18 @@ export default async function handler(
               sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
                            nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                            metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina,
+                           price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public,
+                           created_at, updated_at
                     FROM animales ORDER BY updated_at DESC LIMIT 100`,
               args: [],
             }),
             client.execute({
               sql: `SELECT id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
                            fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina,
+                           price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public,
+                           created_at, updated_at
                     FROM lotes_cultivo ORDER BY updated_at DESC LIMIT 100`,
               args: [],
             }),
@@ -2205,7 +2312,9 @@ export default async function handler(
               sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
                            nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                            metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina,
+                           price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public,
+                           created_at, updated_at
                     FROM animales
                     WHERE owner_id = ?
                     ORDER BY updated_at DESC LIMIT 100`,
@@ -2214,7 +2323,9 @@ export default async function handler(
             client.execute({
               sql: `SELECT id, owner_id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
                            fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
-                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina, created_at, updated_at
+                           seq_actual, COALESCE(publico_vitrina, 1) AS publico_vitrina,
+                           price_usd, price_unit, COALESCE(show_price_public, 0) AS show_price_public,
+                           created_at, updated_at
                     FROM lotes_cultivo
                     WHERE owner_id = ?
                     ORDER BY updated_at DESC LIMIT 100`,
@@ -2280,12 +2391,14 @@ export default async function handler(
     } | null = null;
 
     // 1. Buscar en `animales` por id, identificador_visual o token_publico
+    let recordOwnerId: string | null = null;
     const animalRes = await client.execute({
-      sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
+      sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
                    raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                    estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
                    token_publico, hash_sha3_256, firma_ed25519, firma_mldsa65,
-                   pqc_algoritmo, nonce_unico, created_at
+                   pqc_algoritmo, nonce_unico, price_usd, price_unit,
+                   COALESCE(show_price_public, 0) AS show_price_public, created_at
             FROM animales
             WHERE id = ?
                OR LOWER(identificador_visual) = LOWER(?)
@@ -2298,12 +2411,21 @@ export default async function handler(
       const r = animalRes.rows[0];
       tipo = 'ANIMAL';
       entityId = String(r.id);
+      recordOwnerId = r.owner_id ? String(r.owner_id) : null;
       unidadId = r.unidad_id ? String(r.unidad_id) : null;
       ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
       const pesoNum =
         r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
           ? Number(r.peso_actual_kg)
           : null;
+      const showPublic = Number(r.show_price_public ?? 0) === 1;
+      const rawPrice =
+        r.price_usd !== null && r.price_usd !== undefined ? Number(r.price_usd) : null;
+      const publicPrice =
+        showPublic && rawPrice !== null && Number.isFinite(rawPrice) && rawPrice > 0
+          ? Number(rawPrice.toFixed(2))
+          : null;
+
       registro = {
         id: entityId,
         token_publico: r.token_publico ? String(r.token_publico) : entityId,
@@ -2319,6 +2441,9 @@ export default async function handler(
         estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
         fecha_fin_retiro: r.fecha_fin_retiro ? String(r.fecha_fin_retiro) : null,
         seq_actual: Number(r.seq_actual ?? 1),
+        price_usd: publicPrice,
+        price_unit: publicPrice !== null ? (r.price_unit ? String(r.price_unit) : 'por ejemplar') : null,
+        show_price_public: publicPrice !== null ? 1 : 0,
         created_at: r.created_at ? String(r.created_at) : null,
       };
 
@@ -2364,11 +2489,12 @@ export default async function handler(
     // 2. Si no está en animales, buscar en `lotes_cultivo` por id, codigo_lote o token_publico
     if (!tipo) {
       const loteRes = await client.execute({
-        sql: `SELECT id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
+        sql: `SELECT id, owner_id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
                      fecha_siembra, fecha_cosecha_estimada, estado_lote,
                      ultimo_hash, seq_actual, token_publico,
                      hash_sha3_256, firma_ed25519, firma_mldsa65,
-                     pqc_algoritmo, nonce_unico, created_at
+                     pqc_algoritmo, nonce_unico, price_usd, price_unit,
+                     COALESCE(show_price_public, 0) AS show_price_public, created_at
               FROM lotes_cultivo
               WHERE id = ?
                  OR LOWER(codigo_lote) = LOWER(?)
@@ -2381,8 +2507,17 @@ export default async function handler(
         const r = loteRes.rows[0];
         tipo = 'LOTE';
         entityId = String(r.id);
+        recordOwnerId = r.owner_id ? String(r.owner_id) : null;
         unidadId = r.unidad_id ? String(r.unidad_id) : null;
         ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
+        const showPublicLote = Number(r.show_price_public ?? 0) === 1;
+        const rawPriceLote =
+          r.price_usd !== null && r.price_usd !== undefined ? Number(r.price_usd) : null;
+        const publicPriceLote =
+          showPublicLote && rawPriceLote !== null && Number.isFinite(rawPriceLote) && rawPriceLote > 0
+            ? Number(rawPriceLote.toFixed(2))
+            : null;
+
         registro = {
           id: entityId,
           token_publico: r.token_publico ? String(r.token_publico) : entityId,
@@ -2396,6 +2531,9 @@ export default async function handler(
             : null,
           estado_lote: String(r.estado_lote ?? 'ACTIVO'),
           seq_actual: Number(r.seq_actual ?? 1),
+          price_usd: publicPriceLote,
+          price_unit: publicPriceLote !== null ? (r.price_unit ? String(r.price_unit) : 'por lote') : null,
+          show_price_public: publicPriceLote !== null ? 1 : 0,
           created_at: r.created_at ? String(r.created_at) : null,
         };
 
@@ -2494,6 +2632,7 @@ export default async function handler(
 
     // 5. Datos públicos básicos de la finca / empresa propietaria (incluyendo mapa público si autorizado)
     let empresa: {
+      seller_owner_id?: string | null;
       finca: string;
       ubicacion: string;
       propietario_nombre: string;
@@ -2504,15 +2643,23 @@ export default async function handler(
       longitud?: number | null;
     } | null = null;
 
-    if (unidadId) {
+    if (unidadId || recordOwnerId) {
       try {
         const userRes = await client.execute({
-          sql: `SELECT finca, ubicacion, nombre, telefono, empresa_slug,
+          sql: `SELECT id, finca, ubicacion, nombre, telefono, empresa_slug,
                        latitud, longitud, ubicacion_publica
                 FROM usuarios
-                WHERE unidad_id = ?
+                WHERE (id = ? AND ? != '')
+                   OR (unidad_id = ? AND ? != '')
+                ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
                 LIMIT 1`,
-          args: [unidadId],
+          args: [
+            recordOwnerId ?? '',
+            recordOwnerId ?? '',
+            unidadId ?? '',
+            unidadId ?? '',
+            recordOwnerId ?? '',
+          ],
         });
         if (userRes.rows.length > 0) {
           const u = userRes.rows[0];
@@ -2520,6 +2667,7 @@ export default async function handler(
           const rawLat = u.latitud !== null && u.latitud !== undefined ? Number(u.latitud) : null;
           const rawLng = u.longitud !== null && u.longitud !== undefined ? Number(u.longitud) : null;
           empresa = {
+            seller_owner_id: String(u.id ?? recordOwnerId ?? ''),
             finca: String(u.finca ?? 'Unidad Productiva AgroPass 360'),
             ubicacion: String(u.ubicacion ?? ''),
             propietario_nombre: String(u.nombre ?? ''),

@@ -1,6 +1,7 @@
 import { createClient, type Client } from '@libsql/client';
 import handleEquipoRequest from '../src/server/equipoHandler.js';
 import handleIaRequest from '../src/server/iaHandler.js';
+import handleOrdenesRequest from '../src/server/ordenesHandler.js';
 import handlePagosRequest from '../src/server/pagosHandler.js';
 import {
   enforceRateLimit,
@@ -124,7 +125,13 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+    `ALTER TABLE animales ADD COLUMN price_usd REAL`,
+    `ALTER TABLE animales ADD COLUMN price_unit TEXT`,
+    `ALTER TABLE animales ADD COLUMN show_price_public INTEGER DEFAULT 0`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN price_usd REAL`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN price_unit TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN show_price_public INTEGER DEFAULT 0`,
   ];
 
   for (const stmt of alterStatements) {
@@ -263,6 +270,14 @@ export default async function handler(
     Boolean(req.url && /^\/api\/ia(\?|$|\/)/i.test(req.url));
   if (isIaRoute) {
     await handleIaRequest(req, res);
+    return;
+  }
+
+  const isOrdenesRoute =
+    extractQueryParam(req, '__ordenes') === '1' ||
+    Boolean(req.url && /^\/api\/ordenes(\?|$|\/)/i.test(req.url));
+  if (isOrdenesRoute) {
+    await handleOrdenesRequest(req, res);
     return;
   }
 
@@ -1055,6 +1070,24 @@ export default async function handler(
         };
       });
 
+      const sanitizePublicPrice = (
+        rawPriceVal: unknown,
+        rawUnitVal: unknown,
+        rawShowVal: unknown,
+      ): { price_usd: number | null; price_unit: string | null; show_price_public: number } => {
+        const show = Number(rawShowVal ?? 0) === 1;
+        const parsed =
+          rawPriceVal !== null && rawPriceVal !== undefined ? Number(rawPriceVal) : null;
+        if (!show || parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+          return { price_usd: null, price_unit: null, show_price_public: 0 };
+        }
+        return {
+          price_usd: Number(parsed.toFixed(2)),
+          price_unit: rawUnitVal ? String(rawUnitVal) : 'por ejemplar',
+          show_price_public: 1,
+        };
+      };
+
       const marketAnimales: Array<Record<string, unknown>> = [];
       const marketLotes: Array<Record<string, unknown>> = [];
 
@@ -1062,16 +1095,21 @@ export default async function handler(
         const aRes = await client.execute({
           sql: `SELECT a.id, a.especie, a.nombre, a.identificador_visual, a.raza, a.proposito,
                        a.estado_sanitario, a.peso_actual_kg,
+                       a.price_usd, a.price_unit, COALESCE(a.show_price_public, 0) AS show_price_public,
+                       COALESCE(a.owner_id, u.id) AS seller_owner_id,
+                       u.finca AS seller_finca, u.telefono AS seller_phone, u.empresa_slug AS seller_slug,
                        (SELECT e.url_r2 FROM evidencias_multimedia e
                         WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
                         ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                 FROM animales a
+                LEFT JOIN usuarios u ON u.id = a.owner_id
                 WHERE COALESCE(a.publico_vitrina, 1) = 1
                 ORDER BY a.updated_at DESC
                 LIMIT 24`,
           args: [],
         });
         for (const r of aRes.rows) {
+          const pubPrice = sanitizePublicPrice(r.price_usd, r.price_unit, r.show_price_public);
           marketAnimales.push({
             id: String(r.id),
             especie: String(r.especie ?? 'BOVINO'),
@@ -1085,6 +1123,11 @@ export default async function handler(
                 ? Number(r.peso_actual_kg)
                 : null,
             foto_url: r.foto_url ? String(r.foto_url) : null,
+            seller_owner_id: r.seller_owner_id ? String(r.seller_owner_id) : null,
+            seller_finca: r.seller_finca ? String(r.seller_finca) : null,
+            seller_phone: r.seller_phone ? String(r.seller_phone) : null,
+            seller_slug: r.seller_slug ? String(r.seller_slug) : null,
+            ...pubPrice,
           });
         }
       } catch {
@@ -1095,16 +1138,25 @@ export default async function handler(
         const lRes = await client.execute({
           sql: `SELECT l.id, l.codigo_lote, l.rubro, l.variedad, l.superficie_ha,
                        l.estado_lote, l.fecha_siembra,
+                       l.price_usd, l.price_unit, COALESCE(l.show_price_public, 0) AS show_price_public,
+                       COALESCE(l.owner_id, u.id) AS seller_owner_id,
+                       u.finca AS seller_finca, u.telefono AS seller_phone, u.empresa_slug AS seller_slug,
                        (SELECT e.url_r2 FROM evidencias_multimedia e
                         WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
                         ORDER BY e.created_at DESC LIMIT 1) AS foto_url
                 FROM lotes_cultivo l
+                LEFT JOIN usuarios u ON u.id = l.owner_id
                 WHERE COALESCE(l.publico_vitrina, 1) = 1
                 ORDER BY l.updated_at DESC
                 LIMIT 24`,
           args: [],
         });
         for (const r of lRes.rows) {
+          const pubPrice = sanitizePublicPrice(
+            r.price_usd,
+            r.price_unit ?? 'por lote',
+            r.show_price_public,
+          );
           marketLotes.push({
             id: String(r.id),
             codigo_lote: String(r.codigo_lote ?? ''),
@@ -1114,6 +1166,11 @@ export default async function handler(
             estado_lote: String(r.estado_lote ?? 'ACTIVO'),
             fecha_siembra: String(r.fecha_siembra ?? ''),
             foto_url: r.foto_url ? String(r.foto_url) : null,
+            seller_owner_id: r.seller_owner_id ? String(r.seller_owner_id) : null,
+            seller_finca: r.seller_finca ? String(r.seller_finca) : null,
+            seller_phone: r.seller_phone ? String(r.seller_phone) : null,
+            seller_slug: r.seller_slug ? String(r.seller_slug) : null,
+            ...pubPrice,
           });
         }
       } catch {
@@ -1130,7 +1187,7 @@ export default async function handler(
     }
 
     const userRes = await client.execute({
-      sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
+      sql: `SELECT id, nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
                    descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
                    unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
                    entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
@@ -1146,6 +1203,7 @@ export default async function handler(
     }
 
     const row = userRes.rows[0];
+    const sellerOwnerId = String(row.id ?? '');
     const unidadId = row.unidad_id ? String(row.unidad_id) : null;
     const isPublicGps = Number(row.ubicacion_publica ?? 0) === 1;
     const rawLat = parseFiniteCoord(row.latitud, row.latitude);
@@ -1155,6 +1213,7 @@ export default async function handler(
     const publicPlanTier = normalizePlanTierForEntity(row.plan_tier, publicEntityType);
 
     const empresaPublica = {
+      seller_owner_id: sellerOwnerId,
       finca: String(row.finca ?? 'Unidad Productiva AgroPass 360'),
       propietario_nombre: String(row.nombre ?? ''),
       rol_unidad: row.rol_unidad ? String(row.rol_unidad) : 'Productor / Propietario',
@@ -1177,6 +1236,25 @@ export default async function handler(
       sector_industrial: row.sector_industrial ? String(row.sector_industrial) : null,
     };
 
+    const sanitizeSlugItemPrice = (
+      rawPriceVal: unknown,
+      rawUnitVal: unknown,
+      rawShowVal: unknown,
+      defaultUnit: string,
+    ): { price_usd: number | null; price_unit: string | null; show_price_public: number } => {
+      const show = Number(rawShowVal ?? 0) === 1;
+      const parsed =
+        rawPriceVal !== null && rawPriceVal !== undefined ? Number(rawPriceVal) : null;
+      if (!show || parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+        return { price_usd: null, price_unit: null, show_price_public: 0 };
+      }
+      return {
+        price_usd: Number(parsed.toFixed(2)),
+        price_unit: rawUnitVal ? String(rawUnitVal) : defaultUnit,
+        show_price_public: 1,
+      };
+    };
+
     const animales: Array<{
       id: string;
       especie: string;
@@ -1187,6 +1265,9 @@ export default async function handler(
       estado_sanitario: string;
       peso_actual_kg: number | null;
       foto_url: string | null;
+      price_usd: number | null;
+      price_unit: string | null;
+      show_price_public: number;
     }> = [];
 
     const lotes: Array<{
@@ -1198,6 +1279,9 @@ export default async function handler(
       estado_lote: string;
       fecha_siembra: string;
       foto_url: string | null;
+      price_usd: number | null;
+      price_unit: string | null;
+      show_price_public: number;
     }> = [];
 
     // Cargar catálogo público de animales (con foto R2 si existe)
@@ -1206,6 +1290,7 @@ export default async function handler(
         ? {
             sql: `SELECT a.id, a.especie, a.nombre, a.identificador_visual, a.raza, a.proposito,
                          a.estado_sanitario, a.peso_actual_kg,
+                         a.price_usd, a.price_unit, COALESCE(a.show_price_public, 0) AS show_price_public,
                          (SELECT e.url_r2 FROM evidencias_multimedia e
                           WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
@@ -1218,6 +1303,7 @@ export default async function handler(
         : {
             sql: `SELECT a.id, a.especie, a.nombre, a.identificador_visual, a.raza, a.proposito,
                          a.estado_sanitario, a.peso_actual_kg,
+                         a.price_usd, a.price_unit, COALESCE(a.show_price_public, 0) AS show_price_public,
                          (SELECT e.url_r2 FROM evidencias_multimedia e
                           WHERE e.entidad_tipo = 'ANIMAL' AND e.entidad_id = a.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
@@ -1230,6 +1316,12 @@ export default async function handler(
 
       const aRes = await client.execute(animalesQuery);
       for (const r of aRes.rows) {
+        const pubPrice = sanitizeSlugItemPrice(
+          r.price_usd,
+          r.price_unit,
+          r.show_price_public,
+          'por ejemplar',
+        );
         animales.push({
           id: String(r.id),
           especie: String(r.especie ?? 'BOVINO'),
@@ -1240,6 +1332,7 @@ export default async function handler(
           estado_sanitario: String(r.estado_sanitario ?? 'APTO'),
           peso_actual_kg: r.peso_actual_kg !== null && r.peso_actual_kg !== undefined ? Number(r.peso_actual_kg) : null,
           foto_url: r.foto_url ? String(r.foto_url) : null,
+          ...pubPrice,
         });
       }
     } catch {
@@ -1252,6 +1345,7 @@ export default async function handler(
         ? {
             sql: `SELECT l.id, l.codigo_lote, l.rubro, l.variedad, l.superficie_ha,
                          l.estado_lote, l.fecha_siembra,
+                         l.price_usd, l.price_unit, COALESCE(l.show_price_public, 0) AS show_price_public,
                          (SELECT e.url_r2 FROM evidencias_multimedia e
                           WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
@@ -1264,6 +1358,7 @@ export default async function handler(
         : {
             sql: `SELECT l.id, l.codigo_lote, l.rubro, l.variedad, l.superficie_ha,
                          l.estado_lote, l.fecha_siembra,
+                         l.price_usd, l.price_unit, COALESCE(l.show_price_public, 0) AS show_price_public,
                          (SELECT e.url_r2 FROM evidencias_multimedia e
                           WHERE e.entidad_tipo = 'LOTE' AND e.entidad_id = l.id AND e.url_r2 IS NOT NULL
                           ORDER BY e.created_at DESC LIMIT 1) AS foto_url
@@ -1276,6 +1371,12 @@ export default async function handler(
 
       const lRes = await client.execute(lotesQuery);
       for (const r of lRes.rows) {
+        const pubPrice = sanitizeSlugItemPrice(
+          r.price_usd,
+          r.price_unit,
+          r.show_price_public,
+          'por lote',
+        );
         lotes.push({
           id: String(r.id),
           codigo_lote: String(r.codigo_lote ?? ''),
@@ -1285,6 +1386,7 @@ export default async function handler(
           estado_lote: String(r.estado_lote ?? 'ACTIVO'),
           fecha_siembra: String(r.fecha_siembra ?? ''),
           foto_url: r.foto_url ? String(r.foto_url) : null,
+          ...pubPrice,
         });
       }
     } catch {

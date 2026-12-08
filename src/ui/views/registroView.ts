@@ -35,6 +35,7 @@ import {
   buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
+  formatBs,
   isHaciendaUltraSession,
   isSuperAdminSession,
   notifyState,
@@ -682,6 +683,51 @@ function clearStagedPhoto(): void {
   stagedPhotoUrl = null;
 }
 
+function renderCommercialPricingBoxHtml(scope: 'pecuario' | 'cultivo'): string {
+  const unitOptions =
+    scope === 'pecuario'
+      ? ['por ejemplar', 'por kg', 'por lote', 'por litro', 'por docena']
+      : ['por kg', 'por saco', 'por tonelada', 'por lote', 'por caja'];
+
+  return `
+    <div class="p-4 rounded-2xl bg-[#F4F8F5] border border-[#2D6A4F]/25 space-y-3" data-commercial-pricing-box>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">Precio y Visibilidad Comercial (Opcional)</h4>
+          <p class="text-[11px] text-[#5C645E]">Define si el precio aparece en QR, NFC y Vitrina o si queda privado a convenir.</p>
+        </div>
+        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white border border-[#2D6A4F]/20 text-[#1B4332]" data-price-bcv-preview>
+          Tasa BCV: Bs. ${appState.bcvRate.toFixed(2)}/USD
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-semibold text-[#5C645E] mb-1">Precio Referencial ($ USD)</label>
+          <input name="price_usd" type="number" step="0.01" min="0" data-price-usd-input class="agro-input font-mono" placeholder="Ej. 450.00 (opcional)" />
+          <p class="text-[11px] font-mono text-[#2D6A4F] mt-1" data-price-bs-live>Sin precio definido</p>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Precio</label>
+          <select name="price_unit" class="agro-input">
+            ${unitOptions.map((u) => `<option value="${u}">${u}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <label class="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-stone-200 cursor-pointer">
+        <input type="checkbox" name="show_price_public" value="1" data-show-price-toggle class="mt-0.5 rounded border-stone-300 text-emerald-700" />
+        <div class="text-xs">
+          <span class="font-bold text-[#143022] block">Mostrar precio públicamente (Vitrina, Código QR y Escaneo NFC)</span>
+          <span class="text-[11px] text-[#5C645E]" data-show-price-hint>
+            Desactivado: el comprador verá «Precio a convenir con la finca» y nunca verá tu monto referencial.
+          </span>
+        </div>
+      </label>
+    </div>
+  `;
+}
+
 function renderPhotoDropzone(): string {
   return `
     <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
@@ -1123,6 +1169,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 </div>
               </div>
 
+              ${renderCommercialPricingBoxHtml('pecuario')}
+
               ${renderAiCommercialBoxHtml(hasUltra)}
 
               ${renderPhotoDropzone()}
@@ -1225,6 +1273,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                   <input id="cultivo-insumos-input" name="agroinsumos" type="text" class="agro-input" placeholder="${escapeHtml(activeCultivoConfig.insumosPlaceholder)}" />
                 </div>
               </div>
+
+              ${renderCommercialPricingBoxHtml('cultivo')}
 
               ${renderAiCommercialBoxHtml(hasUltra)}
 
@@ -1867,6 +1917,33 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     });
   });
 
+  // Previsualización en vivo de Precio BCV y visibilidad comercial
+  container.querySelectorAll<HTMLElement>('[data-commercial-pricing-box]').forEach((box) => {
+    const priceInput = box.querySelector<HTMLInputElement>('[data-price-usd-input]');
+    const bsLive = box.querySelector<HTMLElement>('[data-price-bs-live]');
+    const showToggle = box.querySelector<HTMLInputElement>('[data-show-price-toggle]');
+    const hintEl = box.querySelector<HTMLElement>('[data-show-price-hint]');
+
+    const updatePricePreview = () => {
+      const val = Number.parseFloat(priceInput?.value || '');
+      if (bsLive) {
+        bsLive.textContent =
+          Number.isFinite(val) && val > 0
+            ? `Equivalente BCV: ${formatBs(val, appState.bcvRate)}`
+            : 'Sin precio definido';
+      }
+    };
+    const updateVisibilityHint = () => {
+      if (!hintEl || !showToggle) return;
+      hintEl.textContent = showToggle.checked
+        ? 'Activado: los compradores verán tu precio en USD y Bs. BCV junto al botón de Agregar al Carrito.'
+        : 'Desactivado: el comprador verá «Precio a convenir con la finca» y nunca verá tu monto referencial.';
+    };
+
+    priceInput?.addEventListener('input', updatePricePreview);
+    showToggle?.addEventListener('change', updateVisibilityHint);
+  });
+
   // Form Pecuario
   container.querySelector<HTMLFormElement>('#form-pecuario')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1883,6 +1960,11 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     const producto = String(fd.get('producto_aplicado') || '').trim() || null;
     const dosis = String(fd.get('dosis') || '').trim() || null;
     const diasRetiro = Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0);
+    const rawPriceUsd = String(fd.get('price_usd') || '').trim();
+    const parsedPriceUsd = rawPriceUsd ? Number.parseFloat(rawPriceUsd) : NaN;
+    const priceUsd = Number.isFinite(parsedPriceUsd) && parsedPriceUsd > 0 ? Number(parsedPriceUsd.toFixed(2)) : null;
+    const priceUnit = priceUsd ? String(fd.get('price_unit') || '').trim() || null : null;
+    const showPricePublic = fd.get('show_price_public') ? 1 : 0;
 
     const metaObj: Record<string, string> = {};
     form.querySelectorAll<HTMLInputElement>('[data-meta-key]').forEach((input) => {
@@ -1950,6 +2032,9 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         metadatos_especie: Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj) : null,
         estado_sanitario: diasRetiro > 0 ? 'EN_RETIRO' : 'APTO',
         fecha_fin_retiro: fechaFinRetiro,
+        price_usd: priceUsd,
+        price_unit: priceUnit,
+        show_price_public: showPricePublic,
         ultimo_hash: eventRecord.event_hash,
         seq_actual: 1,
         created_at: nowIso,
@@ -2025,6 +2110,11 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     const fechaSiembra = String(fd.get('fecha_siembra') || todayStr);
     const fechaCosecha = String(fd.get('fecha_cosecha_estimada') || '').trim() || null;
     const agroinsumos = String(fd.get('agroinsumos') || '').trim() || null;
+    const rawPriceUsd = String(fd.get('price_usd') || '').trim();
+    const parsedPriceUsd = rawPriceUsd ? Number.parseFloat(rawPriceUsd) : NaN;
+    const priceUsd = Number.isFinite(parsedPriceUsd) && parsedPriceUsd > 0 ? Number(parsedPriceUsd.toFixed(2)) : null;
+    const priceUnit = priceUsd ? String(fd.get('price_unit') || '').trim() || null : null;
+    const showPricePublic = fd.get('show_price_public') ? 1 : 0;
 
     const loteId = generateUUIDv7();
     const nowIso = new Date().toISOString();
@@ -2072,6 +2162,9 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         fecha_siembra: fechaSiembra,
         fecha_cosecha_estimada: fechaCosecha,
         estado_lote: 'ACTIVO',
+        price_usd: priceUsd,
+        price_unit: priceUnit,
+        show_price_public: showPricePublic,
         ultimo_hash: eventRecord.event_hash,
         seq_actual: 1,
         created_at: nowIso,

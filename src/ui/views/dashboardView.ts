@@ -21,6 +21,8 @@ import {
   buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
+  formatBs,
+  formatUsd,
   isEffectivelyOnline,
   isHaciendaUltraSession,
   notifyState,
@@ -181,6 +183,22 @@ async function blobToBase64(blob: Blob): Promise<string> {
 type AnimalWithVisibility = AnimalRecord & { publico_vitrina?: number };
 type LoteWithVisibility = LoteCultivoRecord & { publico_vitrina?: number };
 
+function renderCardPriceBadgeHtml(record: {
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
+}): string {
+  const hasPrice = typeof record.price_usd === 'number' && Number.isFinite(record.price_usd) && record.price_usd > 0;
+  const isPublic = Number(record.show_price_public ?? 0) === 1;
+  if (!hasPrice) {
+    return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-600">Precio a convenir</span>`;
+  }
+  if (isPublic) {
+    return `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">👁️ ${escapeHtml(formatUsd(Number(record.price_usd)))}${record.price_unit ? ` ${escapeHtml(record.price_unit)}` : ''} · Público</span>`;
+  }
+  return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">🔒 ${escapeHtml(formatUsd(Number(record.price_usd)))} · Oculto (A convenir)</span>`;
+}
+
 function openEditRecordModal(params: {
   tipo: 'ANIMAL' | 'LOTE';
   animal?: AnimalWithVisibility;
@@ -197,6 +215,14 @@ function openEditRecordModal(params: {
   const currentPublico = isAnimal
     ? Number(a!.publico_vitrina ?? 1) === 1
     : Number(l!.publico_vitrina ?? 1) === 1;
+  const currentPriceUsd = isAnimal ? a!.price_usd ?? null : l!.price_usd ?? null;
+  const currentPriceUnit = isAnimal ? a!.price_unit ?? 'por ejemplar' : l!.price_unit ?? 'por kg';
+  const currentShowPricePublic = isAnimal
+    ? Number(a!.show_price_public ?? 0) === 1
+    : Number(l!.show_price_public ?? 0) === 1;
+  const priceUnits = isAnimal
+    ? ['por ejemplar', 'por kg', 'por lote', 'por litro', 'por docena']
+    : ['por kg', 'por saco', 'por tonelada', 'por lote', 'por caja'];
 
   let stagedPhotoFile: File | null = null;
 
@@ -311,6 +337,38 @@ function openEditRecordModal(params: {
             <span>Mostrar este registro en mi vitrina pública de empresa</span>
           </label>
 
+          <!-- Precio y Visibilidad Comercial -->
+          <div class="p-3.5 rounded-2xl bg-[#F4F8F5] border border-[#2D6A4F]/25 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">Precio y Visibilidad Comercial</span>
+              <span class="text-[11px] font-mono text-[#2D6A4F]">BCV: Bs. ${appState.bcvRate.toFixed(2)}/USD</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-semibold text-[#5C645E] mb-1">Precio Referencial ($ USD)</label>
+                <input type="number" step="0.01" min="0" name="price_usd" id="edit-price-usd" value="${currentPriceUsd && currentPriceUsd > 0 ? currentPriceUsd : ''}" placeholder="Opcional (ej. 320.00)" class="agro-input font-mono text-xs" />
+                <p id="edit-price-bs-preview" class="text-[11px] font-mono text-[#2D6A4F] mt-1">${currentPriceUsd && currentPriceUsd > 0 ? formatBs(currentPriceUsd, appState.bcvRate) : 'Sin precio definido'}</p>
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-[#5C645E] mb-1">Unidad</label>
+                <select name="price_unit" class="agro-input text-xs">
+                  ${priceUnits.map((u) => `<option value="${u}" ${currentPriceUnit === u ? 'selected' : ''}>${u}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <label class="flex items-start gap-2 p-2.5 rounded-xl bg-white border border-stone-200 cursor-pointer">
+              <input type="checkbox" name="show_price_public" id="edit-show-price-public" ${currentShowPricePublic ? 'checked' : ''} class="mt-0.5 rounded border-stone-300 text-emerald-700" />
+              <span class="text-[11px] text-[#143022]">
+                <strong class="block">Mostrar precio públicamente (Vitrina, Código QR y Escaneo NFC)</strong>
+                <span id="edit-show-price-hint" class="text-[#5C645E]">${
+                  currentShowPricePublic
+                    ? 'Activado: los compradores ven el precio y pueden agregarlo al carrito.'
+                    : 'Desactivado: los compradores verán «Precio a convenir con la finca».'
+                }</span>
+              </span>
+            </label>
+          </div>
+
           <!-- Nueva Vacuna / Tratamiento / Insumo Opcional -->
           <div class="p-3.5 rounded-2xl bg-[#F5F7F2] border border-[#DCE4DA] space-y-2.5">
             <p class="text-xs font-bold text-[#143022]">+ Registrar Nueva ${isAnimal ? 'Vacuna / Tratamiento' : 'Aplicación / Insumo'} (opcional)</p>
@@ -375,6 +433,25 @@ function openEditRecordModal(params: {
     });
   });
 
+  const editPriceInput = overlay.querySelector<HTMLInputElement>('#edit-price-usd');
+  const editPriceBsPreview = overlay.querySelector<HTMLElement>('#edit-price-bs-preview');
+  const editShowPriceInput = overlay.querySelector<HTMLInputElement>('#edit-show-price-public');
+  const editShowPriceHint = overlay.querySelector<HTMLElement>('#edit-show-price-hint');
+
+  editPriceInput?.addEventListener('input', () => {
+    const val = Number.parseFloat(editPriceInput.value || '');
+    if (editPriceBsPreview) {
+      editPriceBsPreview.textContent =
+        Number.isFinite(val) && val > 0 ? formatBs(val, appState.bcvRate) : 'Sin precio definido';
+    }
+  });
+  editShowPriceInput?.addEventListener('change', () => {
+    if (!editShowPriceHint || !editShowPriceInput) return;
+    editShowPriceHint.textContent = editShowPriceInput.checked
+      ? 'Activado: los compradores ven el precio y pueden agregarlo al carrito.'
+      : 'Desactivado: los compradores verán «Precio a convenir con la finca».';
+  });
+
   overlay.querySelector<HTMLFormElement>('#edit-record-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const formEl = e.currentTarget as HTMLFormElement;
@@ -389,6 +466,14 @@ function openEditRecordModal(params: {
       const publicoVitrina = Boolean(
         formEl.querySelector<HTMLInputElement>('input[name="publico_vitrina"]')?.checked,
       );
+      const rawPriceUsd = String(fd.get('price_usd') || '').trim();
+      const parsedPriceUsd = rawPriceUsd ? Number.parseFloat(rawPriceUsd) : NaN;
+      const priceUsd =
+        Number.isFinite(parsedPriceUsd) && parsedPriceUsd > 0 ? Number(parsedPriceUsd.toFixed(2)) : null;
+      const priceUnit = priceUsd ? String(fd.get('price_unit') || '').trim() || null : null;
+      const showPricePublic = formEl.querySelector<HTMLInputElement>('#edit-show-price-public')?.checked
+        ? 1
+        : 0;
       const evDesc = String(fd.get('ev_descripcion') || '').trim();
       const evProd = String(fd.get('ev_producto') || '').trim();
       const evDosis = String(fd.get('ev_dosis') || '').trim();
@@ -405,6 +490,9 @@ function openEditRecordModal(params: {
             estado_sanitario: String(fd.get('estado_sanitario') || 'APTO'),
             dias_retiro: Math.max(0, Number.parseInt(String(fd.get('dias_retiro') || '0'), 10) || 0),
             publico_vitrina: publicoVitrina ? 1 : 0,
+            price_usd: priceUsd,
+            price_unit: priceUnit,
+            show_price_public: showPricePublic,
           }
         : {
             codigo_lote: String(fd.get('codigo_lote') || '').trim(),
@@ -414,6 +502,9 @@ function openEditRecordModal(params: {
             estado_lote: String(fd.get('estado_lote') || 'ACTIVO'),
             fecha_cosecha_estimada: String(fd.get('fecha_cosecha_estimada') || '').trim() || null,
             publico_vitrina: publicoVitrina ? 1 : 0,
+            price_usd: priceUsd,
+            price_unit: priceUnit,
+            show_price_public: showPricePublic,
           };
 
       const res = await fetch('/api/pasaporte', {
@@ -914,6 +1005,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                                 <span class="text-base leading-none">${sp?.icon ?? '🐾'}</span>
                                 <span class="font-semibold text-sm text-[#1F2421] truncate max-w-full">${escapeHtml(displayTitle)}</span>
                                 <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(animal.especie)}</span>
+                                ${renderCardPriceBadgeHtml(animal)}
                               </div>
                               <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
                                 ID: ${escapeHtml(animal.identificador_visual)} · ${escapeHtml(animal.modalidad_registro)} · seq #${animal.seq_actual}
@@ -948,6 +1040,19 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               >
                                 <span>📄 Dossier PDF</span>
                               </button>
+                              ${
+                                typeof animal.price_usd === 'number' && animal.price_usd > 0
+                                  ? `<button
+                                      type="button"
+                                      data-toggle-price-tipo="ANIMAL"
+                                      data-toggle-price-id="${escapeHtml(animal.id)}"
+                                      data-toggle-price-next="${Number(animal.show_price_public ?? 0) === 1 ? '0' : '1'}"
+                                      class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#2D6A4F]/30 text-[#1B4332] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                                    >
+                                      <span>${Number(animal.show_price_public ?? 0) === 1 ? '🔒 Ocultar Precio' : '👁️ Mostrar Precio'}</span>
+                                    </button>`
+                                  : ''
+                              }
                               <button
                                 type="button"
                                 data-edit-tipo="ANIMAL"
@@ -1027,9 +1132,10 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                         <div class="p-3 rounded-2xl bg-white/65 border border-white/75 space-y-2.5">
                           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                             <div class="min-w-0">
-                              <div class="flex items-center gap-1.5 min-w-0">
+                              <div class="flex items-center flex-wrap gap-1.5 min-w-0">
                                 <span class="shrink-0">🌾</span>
                                 <span class="font-semibold text-sm text-[#1F2421] truncate">${escapeHtml(displayTitle)}</span>
+                                ${renderCardPriceBadgeHtml(lote)}
                               </div>
                               <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
                                 ${escapeHtml(lote.codigo_lote)} · ${lote.superficie_ha} ha · hash ${escapeHtml(shortHash(lote.ultimo_hash, 6))}
@@ -1064,6 +1170,19 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               >
                                 <span>📄 Dossier PDF</span>
                               </button>
+                              ${
+                                typeof lote.price_usd === 'number' && lote.price_usd > 0
+                                  ? `<button
+                                      type="button"
+                                      data-toggle-price-tipo="LOTE"
+                                      data-toggle-price-id="${escapeHtml(lote.id)}"
+                                      data-toggle-price-next="${Number(lote.show_price_public ?? 0) === 1 ? '0' : '1'}"
+                                      class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#2D6A4F]/30 text-[#1B4332] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                                    >
+                                      <span>${Number(lote.show_price_public ?? 0) === 1 ? '🔒 Ocultar Precio' : '👁️ Mostrar Precio'}</span>
+                                    </button>`
+                                  : ''
+                              }
                               <button
                                 type="button"
                                 data-edit-tipo="LOTE"
@@ -1337,6 +1456,42 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
         const lote = lotes.find((x) => x.id === id);
         if (!lote) return;
         void openDossierPdfModal({ mode: 'single', tipo: 'LOTE', lote, eventos });
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-toggle-price-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.togglePriceId ?? '';
+      const tipo = btn.dataset.togglePriceTipo as 'ANIMAL' | 'LOTE';
+      const nextShow = btn.dataset.togglePriceNext === '1' ? 1 : 0;
+      if (!id || !tipo) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/pasaporte', {
+          method: 'PUT',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            tipo,
+            id,
+            actor_email: session?.email ?? '',
+            actor_user_id: session?.credentialId ?? '',
+            actor_rol: session?.rol ?? 'PRODUCTOR',
+            updates: { show_price_public: nextShow },
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        pushToast(
+          nextShow === 1 ? 'Precio visible al público en QR, NFC y Vitrina.' : 'Precio ocultado (se mostrará A convenir).',
+          'success'
+        );
+        void renderDashboardView(container);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'No se pudo cambiar la visibilidad del precio.', 'error');
+        btn.disabled = false;
       }
     });
   });

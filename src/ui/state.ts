@@ -26,6 +26,7 @@ export type AppTab =
   | 'registro'
   | 'auditoria'
   | 'vitrina'
+  | 'ordenes'
   | 'favoritos'
   | 'perfil'
   | 'admin'

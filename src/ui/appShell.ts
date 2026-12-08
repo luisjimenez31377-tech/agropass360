@@ -5,6 +5,7 @@ import {
 } from '../db/localDb';
 import { startAutoSync } from '../sync/syncEngine';
 import { enrollFaceIdMultiAngleOnline } from './biometricModal';
+import { getCartItemCount, openShoppingCartModal } from './cartAndOrders';
 import { renderInstitutionalFooter } from './institutionalFooter';
 import { renderAgroPassEmblem } from './logo';
 import {
@@ -28,6 +29,7 @@ import { renderAdminView } from './views/adminView';
 import { cleanupAuditoriaResources, renderAuditoriaView } from './views/auditoriaView';
 import { renderDashboardView } from './views/dashboardView';
 import { renderFavoritosView } from './views/favoritosView';
+import { renderOrdenesView } from './views/ordenesView';
 import { renderPerfilView } from './views/perfilView';
 import { renderPqcConsoleView } from './views/pqcConsoleView';
 import { renderRegistroView } from './views/registroView';
@@ -38,6 +40,7 @@ const NAV_ICONS: Record<AppTab, string> = {
   registro: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>`,
   auditoria: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4" rx="0.5"/><rect x="13" y="13" width="4" height="4" rx="0.5"/><path d="M13 7h4v4"/><path d="M7 13h4v4"/></svg>`,
   vitrina: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 4.5 4h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>`,
+  ordenes: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>`,
   favoritos: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
   perfil: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>`,
   admin: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
@@ -48,12 +51,14 @@ const LOGOUT_ICON_SVG = `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill=
 
 const BUYER_DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
   { id: 'vitrina', label: 'Vitrina Pública' },
+  { id: 'ordenes', label: 'Mis Compras' },
   { id: 'auditoria', label: 'Auditar QR/NFC' },
   { id: 'favoritos', label: 'Mis Favoritos' },
 ];
 
 const BUYER_MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Comercial Pública' },
+  { id: 'ordenes', label: 'Compras', title: 'Mis Compras y Acuerdos' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar Pasaporte QR/NFC' },
   { id: 'favoritos', label: 'Favoritos', title: 'Mis Favoritos y Contactos' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil Comprador' },
@@ -64,6 +69,7 @@ const DESKTOP_NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
   { id: 'registro', label: 'Registrar' },
   { id: 'auditoria', label: 'Auditar QR/NFC' },
   { id: 'vitrina', label: 'Vitrina Pública' },
+  { id: 'ordenes', label: 'Órdenes' },
   { id: 'admin', label: 'Admin' },
   { id: 'pqc', label: 'Consola API & PQC' },
 ];
@@ -72,6 +78,7 @@ const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; title: string }> = [
   { id: 'panel', label: 'Inicio', title: 'Inicio' },
   { id: 'registro', label: 'Registrar', title: 'Registrar' },
   { id: 'vitrina', label: 'Vitrina', title: 'Vitrina Pública / Mercado' },
+  { id: 'ordenes', label: 'Órdenes', title: 'Órdenes Comerciales y Acuerdos' },
   { id: 'auditoria', label: 'Auditar', title: 'Auditar QR/NFC' },
   { id: 'perfil', label: 'Perfil', title: 'Mi Perfil / Biometría' },
   { id: 'admin', label: 'Admin', title: 'Panel SUPER_ADMIN' },
@@ -83,7 +90,7 @@ let rootContainer: HTMLElement | null = null;
 
 async function renderActiveView(contentEl: HTMLElement): Promise<void> {
   if (isCompradorSession()) {
-    const allowedBuyerTabs: AppTab[] = ['vitrina', 'auditoria', 'favoritos', 'perfil'];
+    const allowedBuyerTabs: AppTab[] = ['vitrina', 'ordenes', 'auditoria', 'favoritos', 'perfil'];
     if (!allowedBuyerTabs.includes(appState.activeTab)) {
       appState.activeTab = 'vitrina';
     }
@@ -99,6 +106,8 @@ async function renderActiveView(contentEl: HTMLElement): Promise<void> {
 
   if (appState.activeTab === 'vitrina') {
     await renderVitrinaView(contentEl);
+  } else if (appState.activeTab === 'ordenes') {
+    await renderOrdenesView(contentEl);
   } else if (appState.activeTab === 'favoritos') {
     await renderFavoritosView(contentEl);
   } else if (appState.activeTab === 'auditoria') {
@@ -170,6 +179,13 @@ function updateTelemetryAndChrome(): void {
     perfilHeaderBtn.className = isPerfilActive
       ? 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-[#1B4332] text-white border border-[#1B4332] text-xs font-semibold shadow-sm transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap'
       : 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/75 hover:bg-white border border-[#1B4332]/15 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap';
+  }
+
+  const cartBadge = rootContainer.querySelector<HTMLElement>('#header-cart-badge');
+  if (cartBadge) {
+    const count = getCartItemCount();
+    cartBadge.textContent = String(count);
+    cartBadge.classList.toggle('hidden', count <= 0);
   }
 
   // Actualizar estilos de navegación (escritorio y barra inferior flotante móvil)
@@ -478,8 +494,15 @@ export async function mountAgroPassApp(
 
   const canAccessSuperAdmin = isSuperAdminSession();
   const isComprador = isCompradorSession();
+  try {
+    if (sessionStorage.getItem('agropass360.pending_order_id')) {
+      appState.activeTab = 'ordenes';
+    }
+  } catch {
+    // ignore storage errors
+  }
   if (isComprador) {
-    const allowedBuyerTabs: AppTab[] = ['vitrina', 'auditoria', 'favoritos', 'perfil'];
+    const allowedBuyerTabs: AppTab[] = ['vitrina', 'ordenes', 'auditoria', 'favoritos', 'perfil'];
     if (!allowedBuyerTabs.includes(appState.activeTab)) {
       appState.activeTab = 'vitrina';
     }
@@ -497,10 +520,10 @@ export async function mountAgroPassApp(
       ? MOBILE_NAV_ITEMS
       : MOBILE_NAV_ITEMS.filter((item) => item.id !== 'admin' && item.id !== 'pqc');
   const mobileGridClass = isComprador
-    ? 'grid-cols-4'
+    ? 'grid-cols-5'
     : canAccessSuperAdmin
-      ? 'grid-cols-7'
-      : 'grid-cols-5';
+      ? 'grid-cols-8'
+      : 'grid-cols-6';
 
   root.innerHTML = `
     <div class="min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col">
@@ -546,6 +569,22 @@ export async function mountAgroPassApp(
               id="telemetry-net-pill"
               title="Conexión activa en la nube (Turso + Cloudflare R2)"
             ></span>
+
+            <button
+              type="button"
+              id="btn-header-cart"
+              data-action="open-cart"
+              title="Carrito Comercial AgroPass"
+              aria-label="Abrir Carrito Comercial"
+              class="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full bg-white/85 hover:bg-white border border-[#1B4332]/20 text-[#1B4332] text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+            >
+              <span>🛒</span>
+              <span class="hidden lg:inline">Carrito</span>
+              <span
+                id="header-cart-badge"
+                class="hidden min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4AF37] text-[#143022] text-[10px] font-extrabold inline-flex items-center justify-center"
+              >0</span>
+            </button>
 
             <button
               type="button"
@@ -668,6 +707,12 @@ export async function mountAgroPassApp(
       event.preventDefault();
       appState.activeTab = 'perfil';
       notifyState();
+      return;
+    }
+
+    if (target.closest('[data-action="open-cart"]')) {
+      event.preventDefault();
+      openShoppingCartModal();
       return;
     }
 

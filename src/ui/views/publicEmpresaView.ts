@@ -1,9 +1,11 @@
+import { addToCart, getCartItemCount, openShoppingCartModal } from '../cartAndOrders';
 import { renderInstitutionalFooter } from '../institutionalFooter';
 import { renderAgroPassEmblem } from '../logo';
 import { mountReadOnlyMiniMap } from '../mapPicker';
-import { escapeHtml, getActiveSession } from '../state';
+import { appState, escapeHtml, formatBs, formatUsd, getActiveSession } from '../state';
 
 interface PublicEmpresaData {
+  seller_owner_id?: string | null;
   finca: string;
   propietario_nombre: string;
   rol_unidad: string;
@@ -29,6 +31,9 @@ interface PublicAnimalItem {
   estado_sanitario: string;
   peso_actual_kg: number | null;
   foto_url: string | null;
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
 }
 
 interface PublicLoteItem {
@@ -40,6 +45,31 @@ interface PublicLoteItem {
   estado_lote: string;
   fecha_siembra: string;
   foto_url: string | null;
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
+}
+
+function renderCardPublicPriceHtml(item: {
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
+}): string {
+  const isPublic =
+    Number(item.show_price_public) === 1 &&
+    typeof item.price_usd === 'number' &&
+    Number.isFinite(item.price_usd) &&
+    item.price_usd > 0;
+  if (!isPublic) {
+    return `<p class="text-[11px] font-semibold text-amber-800 pt-1">💬 Precio a convenir con la finca</p>`;
+  }
+  const usd = Number(item.price_usd);
+  return `
+    <p class="text-xs font-extrabold text-[#1B4332] pt-1">
+      ${escapeHtml(formatUsd(usd))}${item.price_unit ? ` <span class="font-medium text-[#5C645E]">${escapeHtml(item.price_unit)}</span>` : ''}
+      <span class="block text-[10px] font-mono font-normal text-[#2D6A4F]">${escapeHtml(formatBs(usd, appState.bcvRate))}</span>
+    </p>
+  `;
 }
 
 function normalizeWhatsAppUrl(phone: string): string {
@@ -122,12 +152,23 @@ export async function mountPublicEmpresaView(
                 <span class="block text-[10px] font-semibold text-emerald-700 leading-tight">Vitrina Certificada</span>
               </div>
             </a>
-            <a
-              href="/"
-              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
-            >
-              <span>${hasActiveUser ? '← Volver al Panel' : 'Acceder al Panel'}</span>
-            </a>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                id="btn-public-emp-cart"
+                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white hover:bg-emerald-50 border border-[#1B4332]/25 text-[#1B4332] text-xs font-bold transition cursor-pointer"
+              >
+                <span>🛒</span>
+                <span class="hidden sm:inline">Carrito</span>
+                <span id="public-emp-cart-badge" class="${getCartItemCount() > 0 ? '' : 'hidden'} min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4AF37] text-[#143022] text-[10px] font-extrabold inline-flex items-center justify-center">${getCartItemCount()}</span>
+              </button>
+              <a
+                href="/"
+                class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
+              >
+                <span>${hasActiveUser ? '← Volver al Panel' : 'Acceder al Panel'}</span>
+              </a>
+            </div>
           </div>
         </header>
 
@@ -267,6 +308,20 @@ export async function mountPublicEmpresaView(
                               <h3 class="text-sm font-bold text-[#143022] truncate">${escapeHtml(a.nombre || a.identificador_visual)}</h3>
                               <p class="text-xs text-[#556159]">Raza: <strong class="text-[#1F2421]">${escapeHtml(a.raza)}</strong> · ${escapeHtml(a.proposito)}</p>
                               ${a.peso_actual_kg ? `<p class="text-[11px] font-mono text-[#556159]">Peso ref.: ${a.peso_actual_kg} kg</p>` : ''}
+                              ${renderCardPublicPriceHtml(a)}
+                            </div>
+                            <div class="px-3.5 pb-3.5 space-y-2">
+                              ${
+                                empresa.seller_owner_id
+                                  ? `<button
+                                      type="button"
+                                      data-public-add-cart-tipo="ANIMAL"
+                                      data-public-add-cart-id="${escapeHtml(a.id)}"
+                                      class="w-full py-2 px-3 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold transition cursor-pointer"
+                                    >🛒 Agregar al Carrito</button>`
+                                  : ''
+                              }
+                              <a href="/v/${encodeURIComponent(a.id)}" class="block text-center text-[11px] font-bold text-[#1B4332] hover:underline">🔍 Ver Pasaporte Certificado</a>
                             </div>
                           </article>
                         `,
@@ -306,6 +361,20 @@ export async function mountPublicEmpresaView(
                               </div>
                               <h3 class="text-sm font-bold text-[#143022] truncate">${escapeHtml(l.rubro)}${l.variedad ? ` (${escapeHtml(l.variedad)})` : ''}</h3>
                               <p class="text-[11px] font-mono text-[#556159]">Lote ${escapeHtml(l.codigo_lote)} · Siembra ${escapeHtml(l.fecha_siembra)}</p>
+                              ${renderCardPublicPriceHtml(l)}
+                            </div>
+                            <div class="px-3.5 pb-3.5 space-y-2">
+                              ${
+                                empresa.seller_owner_id
+                                  ? `<button
+                                      type="button"
+                                      data-public-add-cart-tipo="LOTE"
+                                      data-public-add-cart-id="${escapeHtml(l.id)}"
+                                      class="w-full py-2 px-3 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-bold transition cursor-pointer"
+                                    >🛒 Agregar al Carrito</button>`
+                                  : ''
+                              }
+                              <a href="/v/${encodeURIComponent(l.id)}" class="block text-center text-[11px] font-bold text-[#1B4332] hover:underline">🔍 Ver Pasaporte Certificado</a>
                             </div>
                           </article>
                         `,
@@ -321,6 +390,63 @@ export async function mountPublicEmpresaView(
         </div>
       </div>
     `;
+
+    const updateEmpCartBadge = () => {
+      const badge = root.querySelector<HTMLElement>('#public-emp-cart-badge');
+      if (!badge) return;
+      const cnt = getCartItemCount();
+      badge.textContent = String(cnt);
+      badge.classList.toggle('hidden', cnt <= 0);
+    };
+
+    window.addEventListener('agropass:cart-updated', updateEmpCartBadge);
+    root.querySelector('#btn-public-emp-cart')?.addEventListener('click', () => {
+      openShoppingCartModal();
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-public-add-cart-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tipo = btn.dataset.publicAddCartTipo as 'ANIMAL' | 'LOTE';
+        const id = btn.dataset.publicAddCartId || '';
+        if (!empresa.seller_owner_id) return;
+        if (tipo === 'ANIMAL') {
+          const a = animales.find((x) => x.id === id);
+          if (!a) return;
+          addToCart({
+            id: a.id,
+            tipo: 'ANIMAL',
+            title: a.nombre || a.identificador_visual,
+            subtitle: `${a.especie} · ${a.raza}`,
+            foto_url: a.foto_url,
+            price_usd: a.show_price_public === 1 ? (a.price_usd ?? null) : null,
+            price_unit: a.show_price_public === 1 ? (a.price_unit ?? null) : null,
+            show_price_public: a.show_price_public === 1 ? 1 : 0,
+            seller_owner_id: empresa.seller_owner_id,
+            seller_finca: empresa.finca,
+            seller_phone: empresa.telefono,
+            seller_slug: empresa.empresa_slug,
+          });
+        } else {
+          const l = lotes.find((x) => x.id === id);
+          if (!l) return;
+          addToCart({
+            id: l.id,
+            tipo: 'LOTE',
+            title: `${l.rubro}${l.variedad ? ` (${l.variedad})` : ''}`,
+            subtitle: `Lote ${l.codigo_lote} · ${l.superficie_ha} ha`,
+            foto_url: l.foto_url,
+            price_usd: l.show_price_public === 1 ? (l.price_usd ?? null) : null,
+            price_unit: l.show_price_public === 1 ? (l.price_unit ?? null) : null,
+            show_price_public: l.show_price_public === 1 ? 1 : 0,
+            seller_owner_id: empresa.seller_owner_id,
+            seller_finca: empresa.finca,
+            seller_phone: empresa.telefono,
+            seller_slug: empresa.empresa_slug,
+          });
+        }
+        updateEmpCartBadge();
+      });
+    });
 
     if (hasPublicMapCoords) {
       const miniMapEl = root.querySelector<HTMLElement>('#public-empresa-minimap');

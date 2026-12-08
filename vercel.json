@@ -25,6 +25,10 @@
       "destination": "/api/empresa?__ia=1"
     },
     {
+      "source": "/api/ordenes",
+      "destination": "/api/empresa?__ordenes=1"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

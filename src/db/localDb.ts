@@ -82,6 +82,9 @@ export interface LoteCultivoRecord {
   fecha_siembra: string;
   fecha_cosecha_estimada: string | null;
   estado_lote: EstadoLote;
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
   ultimo_hash: string;
   seq_actual: number;
   created_at: string;
@@ -104,6 +107,9 @@ export interface AnimalRecord {
   metadatos_especie: string | null; // JSON serializado
   estado_sanitario: EstadoSanitario;
   fecha_fin_retiro: string | null;
+  price_usd?: number | null;
+  price_unit?: string | null;
+  show_price_public?: number;
   ultimo_hash: string;
   seq_actual: number;
   created_at: string;

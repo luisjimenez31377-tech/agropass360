@@ -1,7 +1,8 @@
+import { addToCart, getCartItemCount, openShoppingCartModal } from '../cartAndOrders';
 import { renderInstitutionalFooter } from '../institutionalFooter';
 import { renderAgroPassEmblem } from '../logo';
 import { mountReadOnlyMiniMap } from '../mapPicker';
-import { escapeHtml, getActiveSession, shortHash } from '../state';
+import { appState, escapeHtml, formatBs, formatUsd, getActiveSession, shortHash } from '../state';
 
 interface PublicPassportEvent {
   event_id: string;
@@ -22,6 +23,7 @@ interface PublicPassportPayload {
   foto_url: string | null;
   eventos: PublicPassportEvent[];
   empresa: {
+    seller_owner_id?: string | null;
     finca: string;
     ubicacion: string;
     propietario_nombre: string;
@@ -131,6 +133,11 @@ export async function mountPublicPasaporteView(
       ];
 
   const hasActiveUser = Boolean(getActiveSession());
+  const rawPriceUsd = Number(r.price_usd);
+  const hasPublicPrice =
+    Number(r.show_price_public) === 1 && Number.isFinite(rawPriceUsd) && rawPriceUsd > 0;
+  const priceUnit = typeof r.price_unit === 'string' && r.price_unit.trim() ? r.price_unit.trim() : null;
+  const cartCount = getCartItemCount();
   const hasPublicMapCoords =
     Boolean(data.empresa) &&
     Number(data.empresa?.ubicacion_publica ?? 0) === 1 &&
@@ -151,12 +158,23 @@ export async function mountPublicPasaporteView(
               <span class="block text-[10px] font-semibold text-emerald-700 leading-tight">Pasaporte Digital Certificado</span>
             </div>
           </a>
-          <a
-            href="/"
-            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
-          >
-            <span>${hasActiveUser ? '← Volver al Panel' : 'Entrar a AgroPass'}</span>
-          </a>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              id="btn-public-cart"
+              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white hover:bg-emerald-50 border border-[#1B4332]/25 text-[#1B4332] text-xs font-bold transition cursor-pointer"
+            >
+              <span>🛒</span>
+              <span class="hidden sm:inline">Carrito</span>
+              <span id="public-cart-badge" class="${cartCount > 0 ? '' : 'hidden'} min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4AF37] text-[#143022] text-[10px] font-extrabold inline-flex items-center justify-center">${cartCount}</span>
+            </button>
+            <a
+              href="/"
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] whitespace-nowrap"
+            >
+              <span>${hasActiveUser ? '← Volver al Panel' : 'Entrar a AgroPass'}</span>
+            </a>
+          </div>
         </div>
       </header>
 
@@ -204,6 +222,33 @@ export async function mountPublicPasaporteView(
                 <span class="block text-[#556159]">${data.pqc?.hash_sha3_256 ? 'Huella SHA3-256 (PQC)' : 'Hash Cabecera (SHA-256)'}</span>
                 <span class="font-bold text-[#143022]">${escapeHtml(shortHash(data.pqc?.hash_sha3_256 || data.verificacion.ultimo_hash, 10))}</span>
               </div>
+            </div>
+
+            <!-- Bloque de Precio Público y Carrito Comercial -->
+            <div class="p-4 rounded-2xl bg-[#F4F8F5] border border-[#2D6A4F]/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-[#2D6A4F]">Condición Comercial</span>
+                ${
+                  hasPublicPrice
+                    ? `<p class="text-lg font-extrabold text-[#143022]">
+                        ${escapeHtml(formatUsd(rawPriceUsd))}${priceUnit ? ` <span class="text-xs font-semibold text-[#5C645E]">${escapeHtml(priceUnit)}</span>` : ''}
+                      </p>
+                      <p class="text-xs font-mono text-[#2D6A4F]">${escapeHtml(formatBs(rawPriceUsd, appState.bcvRate))} (Tasa BCV)</p>`
+                    : `<p class="text-sm font-bold text-amber-800">💬 Precio a convenir con la finca</p>
+                       <p class="text-[11px] text-[#5C645E]">Agrégala al carrito para iniciar acuerdo directo sin comisiones.</p>`
+                }
+              </div>
+              ${
+                data.empresa?.seller_owner_id
+                  ? `<button
+                      type="button"
+                      id="btn-pasaporte-add-cart"
+                      class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143022] text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+                    >
+                      🛒 Agregar al Carrito
+                    </button>`
+                  : ''
+              }
             </div>
 
             ${
@@ -374,6 +419,39 @@ export async function mountPublicPasaporteView(
       </div>
     </div>
   `;
+
+  const updatePublicCartBadge = () => {
+    const badge = root.querySelector<HTMLElement>('#public-cart-badge');
+    if (!badge) return;
+    const cnt = getCartItemCount();
+    badge.textContent = String(cnt);
+    badge.classList.toggle('hidden', cnt <= 0);
+  };
+
+  window.addEventListener('agropass:cart-updated', updatePublicCartBadge);
+  root.querySelector('#btn-public-cart')?.addEventListener('click', () => {
+    openShoppingCartModal();
+  });
+
+  root.querySelector('#btn-pasaporte-add-cart')?.addEventListener('click', () => {
+    const sellerOwnerId = data?.empresa?.seller_owner_id;
+    if (!sellerOwnerId || !data) return;
+    addToCart({
+      id: String(r.id || id),
+      tipo: data.tipo,
+      title,
+      subtitle,
+      foto_url: data.foto_url,
+      price_usd: hasPublicPrice ? rawPriceUsd : null,
+      price_unit: hasPublicPrice ? priceUnit : null,
+      show_price_public: hasPublicPrice ? 1 : 0,
+      seller_owner_id: sellerOwnerId,
+      seller_finca: data.empresa?.finca || 'Finca Verificada',
+      seller_phone: data.empresa?.telefono || null,
+      seller_slug: data.empresa?.empresa_slug || null,
+    });
+    updatePublicCartBadge();
+  });
 
   if (hasPublicMapCoords && data.empresa) {
     const miniMapEl = root.querySelector<HTMLElement>('#public-pasaporte-minimap');
