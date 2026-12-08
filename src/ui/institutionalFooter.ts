@@ -36,7 +36,32 @@ const INSTITUTIONAL_LOGOS: InstitutionalLogo[] = [
  * Footer institucional unificado en identidad "Agro-Terracota & Bosque".
  * Apilado limpio 2x2 en pantallas pequeñas (360px+) y fila equilibrada en escritorio.
  */
-export function renderInstitutionalFooter(variant: 'auth' | 'app' = 'app'): string {
+export function renderInstitutionalFooter(variant: 'auth' | 'app' | 'split' = 'app'): string {
+  if (variant === 'split') {
+    return `
+      <div class="rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 px-3.5 py-3 space-y-2.5" aria-label="Respaldo Institucional">
+        <div class="grid grid-cols-2 items-center justify-items-center gap-3">
+          ${INSTITUTIONAL_LOGOS.map(
+            (logo, idx) => `
+              <div class="flex items-center justify-center w-full min-w-0">
+                <img
+                  src="${logo.src}"
+                  alt="${logo.alt}"
+                  title="${logo.title}"
+                  loading="lazy"
+                  class="${idx < 2 ? 'h-10 w-auto' : 'max-h-9 max-w-[132px] w-auto'} object-contain select-none"
+                />
+              </div>
+            `,
+          ).join('')}
+        </div>
+        <p class="pt-2 border-t border-white/15 text-center text-xs text-emerald-50/90 font-medium leading-snug">
+          UPTPC · Evento Innova Agrotech
+        </p>
+      </div>
+    `;
+  }
+
   const wrapperClass =
     variant === 'auth'
       ? 'w-full max-w-4xl mx-auto mt-8 pb-4'

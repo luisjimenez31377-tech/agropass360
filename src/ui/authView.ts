@@ -462,36 +462,112 @@ export async function mountAuthView(
     const isWideMode = Boolean(pendingOnboarding) || activeTab === 'register';
 
     root.innerHTML = `
-      <div class="auth-atmosphere min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
-        <div class="w-full ${isWideMode ? 'max-w-2xl' : 'max-w-md'} space-y-5 view-enter transition-all duration-200">
-          <!-- Tarjeta Principal Estilizada Glassmorphism -->
-          <div class="glass-card !bg-white/85 backdrop-blur-xl border border-white/60 rounded-3xl shadow-[0_24px_60px_-15px_rgba(8,24,16,0.52)] overflow-hidden">
-            <!-- Halo Superior Decorativo Verde Bosque -> Terracota -->
-            <div class="h-1.5 w-full bg-gradient-to-r from-[#143022] via-[#2D6A4F] to-[#B85D3B]"></div>
+      <div class="auth-atmosphere min-h-[100dvh] w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8 lg:px-6 lg:py-4">
+        <div class="w-full ${isWideMode ? 'max-w-2xl' : 'max-w-md'} lg:max-w-5xl space-y-5 lg:space-y-0 view-enter transition-all duration-200">
+          <!-- Tarjeta Principal Unificada: Vertical en Móvil, Split-Screen en Escritorio (lg:grid-cols-2) -->
+          <div class="glass-card !bg-white/95 backdrop-blur-xl border border-white/70 rounded-3xl shadow-[0_24px_60px_-15px_rgba(8,24,16,0.52)] overflow-hidden lg:grid lg:grid-cols-12 lg:min-h-[600px] lg:max-h-[calc(100dvh-2rem)]">
+            <!-- Halo Superior Decorativo (solo móvil/tablet) -->
+            <div class="h-1.5 w-full bg-gradient-to-r from-[#143022] via-[#2D6A4F] to-[#B85D3B] lg:hidden"></div>
 
-            <div class="p-5 sm:p-7 space-y-5">
-              <!-- Cabecera de Marca con Presencia -->
-              <div class="text-center space-y-2.5">
-                <div class="flex justify-center">
-                  <div class="p-2 rounded-3xl bg-white/90 backdrop-blur-md border border-white/80 shadow-[0_12px_28px_-10px_rgba(20,48,34,0.32)]">
-                    ${renderAgroPassLogo({ sizeClass: 'w-18 h-18 sm:w-20 sm:h-20', roundedClass: 'rounded-2xl' })}
+            <!-- Columna Izquierda (Solo Laptop / Escritorio >= 1024px): Identidad, Confianza y Logotipos Institucionales -->
+            <aside class="hidden lg:flex lg:col-span-5 flex-col justify-between gap-5 p-7 xl:p-8 bg-gradient-to-br from-[#0e2a1d] via-[#1b4332] to-[#265942] text-white relative overflow-hidden">
+              <div class="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-[#d4af37] via-[#52b788] to-[#B85D3B]"></div>
+
+              <div class="space-y-5 pt-1">
+                <div class="flex items-center gap-3.5">
+                  <div class="p-2 rounded-2xl bg-white/95 shadow-lg shrink-0">
+                    ${renderAgroPassLogo({ sizeClass: 'w-16 h-16', roundedClass: 'rounded-xl' })}
+                  </div>
+                  <div class="min-w-0">
+                    <h1 class="text-3xl font-extrabold tracking-tight text-white leading-none">AgroPass 360</h1>
+                    <p class="mt-1.5 text-sm font-medium text-emerald-100/90 leading-snug">
+                      Trazabilidad Agropecuaria Inmutable y Vitrina Comercial Inteligente
+                    </p>
                   </div>
                 </div>
-                <div>
-                  <h1 class="text-2xl sm:text-[28px] font-bold tracking-tight text-[#143022] leading-tight">AgroPass 360</h1>
-                  <p class="mt-1 text-xs sm:text-sm font-medium text-[#556159]">
-                    Trazabilidad Agropecuaria Inteligente
-                  </p>
-                </div>
-                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-semibold border ${
+
+                <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-sm font-semibold border ${
                   online
-                    ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
-                    : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
+                    ? 'bg-emerald-400/15 text-emerald-50 border-emerald-300/35'
+                    : 'bg-amber-400/20 text-amber-50 border-amber-300/45'
                 }">
-                  <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
-                  <span>${online ? 'En Línea · Turso + R2' : 'Sin Conexión'}</span>
+                  <span class="w-2.5 h-2.5 rounded-full status-dot-pulse ${online ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]' : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]'}"></span>
+                  <span>${online ? 'En Línea • Turso + R2' : 'Sin Conexión'}</span>
                 </div>
+
+                <!-- 3 Insignias Claras de Confianza -->
+                <ul class="space-y-2.5 pt-1 text-sm font-semibold text-emerald-50">
+                  <li class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-white/10 border border-white/15">
+                    <span class="text-[#f0d878] text-base leading-none">✔</span>
+                    <span>Validación Documental Previa</span>
+                  </li>
+                  <li class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-white/10 border border-white/15">
+                    <span class="text-[#f0d878] text-base leading-none">🛡️</span>
+                    <span>Firma Post-Cuántica NIST</span>
+                  </li>
+                  <li class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-white/10 border border-white/15">
+                    <span class="text-[#f0d878] text-base leading-none">🛒</span>
+                    <span>Consulta Pública Gratuita</span>
+                  </li>
+                </ul>
               </div>
+
+              <!-- Logotipos Institucionales integrados en la columna izquierda -->
+              <div class="space-y-2.5">
+                ${renderInstitutionalFooter('split')}
+                <p class="text-center text-xs text-emerald-100/80 font-medium tracking-wide">
+                  Plataforma en la Nube · Turso + Cloudflare R2 · QR & Web NFC
+                </p>
+              </div>
+            </aside>
+
+            <!-- Columna Derecha (Formulario de Acceso / Registro en Escritorio; Completo en Móvil) -->
+            <div class="lg:col-span-7 flex flex-col justify-center bg-white/95 lg:overflow-y-auto">
+              <div class="p-5 sm:p-7 lg:p-8 space-y-4 lg:space-y-5">
+                <!-- Cabecera de Marca (Visible solo en Móvil / Tablet < 1024px) -->
+                <div class="text-center space-y-2.5 lg:hidden">
+                  <div class="flex justify-center">
+                    <div class="p-2 rounded-3xl bg-white/90 backdrop-blur-md border border-white/80 shadow-[0_12px_28px_-10px_rgba(20,48,34,0.32)]">
+                      ${renderAgroPassLogo({ sizeClass: 'w-18 h-18 sm:w-20 sm:h-20', roundedClass: 'rounded-2xl' })}
+                    </div>
+                  </div>
+                  <div>
+                    <h1 class="text-2xl sm:text-[28px] font-bold tracking-tight text-[#143022] leading-tight">AgroPass 360</h1>
+                    <p class="mt-1 text-sm font-medium text-[#3C4B42]">
+                      Trazabilidad Agropecuaria Inteligente
+                    </p>
+                  </div>
+                  <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs sm:text-sm font-semibold border ${
+                    online
+                      ? 'bg-emerald-500/12 text-emerald-950 border-emerald-600/30'
+                      : 'bg-amber-500/15 text-amber-950 border-amber-600/35'
+                  }">
+                    <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
+                    <span>${online ? 'En Línea • Turso + R2' : 'Sin Conexión'}</span>
+                  </div>
+                </div>
+
+                <!-- Encabezado Compacto en Escritorio (>= 1024px) -->
+                <div class="hidden lg:flex items-center justify-between gap-2 pb-1">
+                  <div>
+                    <h2 class="text-xl font-bold text-[#143022] leading-tight">
+                      ${
+                        pendingOnboarding
+                          ? 'Completa tu Perfil'
+                          : activeTab === 'register'
+                            ? 'Crear Cuenta en AgroPass 360'
+                            : 'Bienvenido de Nuevo'
+                      }
+                    </h2>
+                    <p class="text-sm text-[#4B5850]">
+                      ${
+                        activeTab === 'register'
+                          ? 'Selecciona tu perfil y accede en menos de un minuto.'
+                          : 'Inicia sesión con tu correo, biometría o Google.'
+                      }
+                    </p>
+                  </div>
+                </div>
 
               ${
                 pendingOnboarding
@@ -968,11 +1044,11 @@ export async function mountAuthView(
               `
                   : activeTab === 'login'
                     ? `
-                <form id="auth-login-form" class="space-y-3.5">
+                <form id="auth-login-form" class="space-y-4">
                   <div>
-                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Usuario o correo electrónico</label>
+                    <label class="block text-sm font-semibold text-[#1F2421] mb-1.5">Usuario o correo electrónico</label>
                     <div class="relative">
-                      <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
+                      <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#3C4B42]">
                         ${USER_MAIL_SVG}
                       </span>
                       <input
@@ -981,7 +1057,7 @@ export async function mountAuthView(
                         type="text"
                         required
                         autocomplete="username"
-                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-10 pr-3.5 text-sm text-[#1F2421] placeholder:text-[#8A948D] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        class="w-full h-11 rounded-xl border border-stone-300 bg-white pl-10 pr-3.5 text-sm text-[#1F2421] placeholder:text-[#6B756F] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
                         placeholder="ejemplo@correo.com o productor@gmail.com"
                         value="${escapeHtml(loginEmailDraft)}"
                       />
@@ -989,10 +1065,10 @@ export async function mountAuthView(
                   </div>
 
                   <div>
-                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5">Contraseña</label>
+                    <label class="block text-sm font-semibold text-[#1F2421] mb-1.5">Contraseña</label>
                     <div class="flex items-center gap-2">
                       <div class="relative flex-1 min-w-0">
-                        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
+                        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#3C4B42]">
                           ${LOCK_SVG}
                         </span>
                         <input
@@ -1000,7 +1076,7 @@ export async function mountAuthView(
                           type="password"
                           required
                           autocomplete="current-password"
-                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-10 pr-10 text-sm text-[#1F2421] placeholder:text-[#8A948D] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          class="w-full h-11 rounded-xl border border-stone-300 bg-white pl-10 pr-10 text-sm text-[#1F2421] placeholder:text-[#6B756F] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
                           placeholder="••••••••"
                         />
                         <button
@@ -1008,7 +1084,7 @@ export async function mountAuthView(
                           tabindex="-1"
                           data-toggle-password
                           aria-label="Mostrar contraseña"
-                          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#556159] hover:text-[#143022] transition-all duration-200 active:scale-[0.95] cursor-pointer"
+                          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#3C4B42] hover:text-[#143022] transition-all duration-200 active:scale-[0.95] cursor-pointer"
                         >
                           ${EYE_OPEN_SVG}
                         </button>
@@ -1048,7 +1124,7 @@ export async function mountAuthView(
                     <button
                       type="button"
                       id="btn-forgot-password"
-                      class="text-xs font-semibold text-[#1B4332] hover:text-[#9C4F32] underline underline-offset-2 transition cursor-pointer"
+                      class="text-sm font-semibold text-[#1B4332] hover:text-[#9C4F32] underline underline-offset-2 transition cursor-pointer"
                     >
                       ¿Has olvidado tu contraseña?
                     </button>
@@ -1282,9 +1358,9 @@ export async function mountAuthView(
 
               <!-- Separador -->
               <div class="relative flex items-center py-0.5">
-                <div class="flex-grow border-t border-[#143022]/12"></div>
-                <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-[#556159]">o continúa con</span>
-                <div class="flex-grow border-t border-[#143022]/12"></div>
+                <div class="flex-grow border-t border-[#143022]/15"></div>
+                <span class="shrink mx-3 text-xs sm:text-sm font-bold uppercase tracking-wider text-[#3C4B42]">O CONTINÚA CON</span>
+                <div class="flex-grow border-t border-[#143022]/15"></div>
               </div>
 
               <!-- Botón Continuar con Google (Requiere conexión para enrolamiento inicial) -->
@@ -1292,7 +1368,7 @@ export async function mountAuthView(
                 type="button"
                 id="btn-google-auth"
                 ${busy ? 'disabled' : ''}
-                class="w-full h-11 flex items-center justify-center gap-3 px-4 rounded-xl bg-white/95 hover:bg-white border border-stone-300/80 text-[#1F2421] text-sm font-semibold shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                class="w-full h-11 flex items-center justify-center gap-3 px-4 rounded-xl bg-white hover:bg-stone-50 border border-stone-300 text-[#1F2421] text-sm font-semibold shadow-xs transition-all duration-200 active:scale-[0.98] cursor-pointer"
               >
                 <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"/>
@@ -1306,8 +1382,8 @@ export async function mountAuthView(
               ${
                 showGoogleOfficialButton
                   ? `
-                <div class="p-3 rounded-2xl bg-white/90 border border-stone-200/80 space-y-2 text-center view-enter">
-                  <p class="text-[11px] font-semibold text-[#3C4B42]">Selecciona tu cuenta con el botón oficial de Google:</p>
+                <div class="p-3 rounded-2xl bg-white/95 border border-stone-200 space-y-2 text-center view-enter">
+                  <p class="text-xs sm:text-sm font-semibold text-[#3C4B42]">Selecciona tu cuenta con el botón oficial de Google:</p>
                   <div id="google-gsi-btn-slot" class="flex justify-center min-h-[44px]"></div>
                 </div>
               `
@@ -1315,16 +1391,17 @@ export async function mountAuthView(
               }
             `
               }
+              </div>
             </div>
           </div>
 
-          <p class="text-center text-[11px] text-white/75 tracking-wide">
+          <p class="text-center text-xs sm:text-sm font-medium text-white/90 tracking-wide lg:hidden">
             Plataforma en la Nube · Turso + Cloudflare R2 · QR & Web NFC
           </p>
         </div>
 
-        <!-- Footer Institucional Armonioso (UPTPC, CyT, MinCyT, MPPEU) -->
-        <div class="w-full max-w-md sm:max-w-2xl mt-5 rounded-2xl bg-white/88 backdrop-blur-md border border-white/60 px-2.5 py-1 shadow-[0_14px_34px_-12px_rgba(8,24,16,0.45)] overflow-x-hidden">
+        <!-- Footer Institucional Armonioso (Solo Móvil / Tablet < 1024px; en escritorio vive integrado en la columna izquierda) -->
+        <div class="lg:hidden w-full max-w-md sm:max-w-2xl mt-5 rounded-2xl bg-white/90 backdrop-blur-md border border-white/60 px-2.5 py-1 shadow-[0_14px_34px_-12px_rgba(8,24,16,0.45)] overflow-x-hidden">
           ${renderInstitutionalFooter('auth')}
         </div>
       </div>
