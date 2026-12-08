@@ -274,8 +274,10 @@ export async function mountAuthView(
   }
 
   let activeTab: AuthModeTab = 'login';
-  let recoveryStep: 0 | 1 | 2 = 0;
+  let recoveryStep: 0 | 1 | 2 | 3 = 0;
   let recoveryEmail = '';
+  let recoveryResetToken = '';
+  let otpVerifying = false;
   let showGoogleOfficialButton = false;
   let pendingOnboarding: PendingGoogleOnboarding | null = null;
   let feedbackMsg = '';
@@ -534,17 +536,25 @@ export async function mountAuthView(
               ${
                 recoveryStep > 0
                   ? `
-                <!-- Flujo de Recuperación de Contraseña con Código OTP (6 dígitos · 5 min) -->
+                <!-- Flujo de Recuperación de Contraseña en Pantallas Independientes -->
                 <div class="space-y-4 view-enter">
                   <div class="rounded-2xl p-3.5 bg-[#E9F2EC] border border-[#B7E4C7] text-center space-y-1">
                     <p class="text-xs font-bold text-[#143022]">
-                      ${recoveryStep === 1 ? '🔑 Recuperar Contraseña (Paso 1 de 2)' : '🔐 Verificar Código OTP (Paso 2 de 2)'}
+                      ${
+                        recoveryStep === 1
+                          ? '🔑 Recuperar Contraseña'
+                          : recoveryStep === 2
+                            ? '🔐 Verificar Código de 6 Dígitos'
+                            : '✅ Crear Nueva Contraseña'
+                      }
                     </p>
                     <p class="text-[11px] text-[#3C4B42]">
                       ${
                         recoveryStep === 1
                           ? 'Ingresa tu correo vinculado en AgroPass 360 para recibir un código de 6 dígitos.'
-                          : `Ingresa el código de 6 dígitos enviado a ${escapeHtml(recoveryEmail)} (vigencia exacta: 5 minutos).`
+                          : recoveryStep === 2
+                            ? `Ingresa o pega el código de 6 dígitos enviado a ${escapeHtml(recoveryEmail)} (vigencia: 5 minutos).`
+                            : `Código verificado para ${escapeHtml(recoveryEmail)}. Define ahora tu nueva contraseña.`
                       }
                     </p>
                   </div>
@@ -573,60 +583,102 @@ export async function mountAuthView(
                       </button>
                     </form>
                   `
-                      : `
-                    <form id="auth-otp-verify-form" class="space-y-3">
+                      : recoveryStep === 2
+                        ? `
+                    <!-- Pantalla 1 de Verificación: SOLO Código de 6 Dígitos con Auto-Verificación -->
+                    <div class="space-y-3.5">
                       <div>
-                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Código de verificación (6 dígitos · vigencia 5 min) *</label>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1.5 text-center">
+                          Código de verificación (6 dígitos · vigencia 5 minutos)
+                        </label>
                         <input
+                          id="otp-auto-input"
                           name="otp_code"
                           type="text"
                           inputmode="numeric"
-                          pattern="[0-9]{6}"
                           maxlength="6"
-                          required
                           autocomplete="one-time-code"
-                          class="w-full h-12 rounded-xl border-2 border-[#1B4332]/30 bg-white/95 px-4 text-center font-mono text-xl font-bold tracking-[0.45em] text-[#143022] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          ${otpVerifying ? 'disabled' : ''}
+                          class="w-full h-14 rounded-2xl border-2 border-[#1B4332]/35 bg-white/95 px-4 text-center font-mono text-2xl font-bold tracking-[0.45em] text-[#143022] focus:outline-none focus:border-[#d4af37] focus:ring-2 focus:ring-[#1B4332]/25 transition"
                           placeholder="000000"
                         />
                       </div>
+
+                      <p id="otp-auto-status" class="text-xs font-semibold text-center ${
+                        otpVerifying ? 'text-[#1B4332] animate-pulse' : 'text-[#556159]'
+                      }">
+                        ${
+                          otpVerifying
+                            ? '⏳ Verificando código…'
+                            : 'Al completar o pegar el 6.º dígito se verificará automáticamente.'
+                        }
+                      </p>
+
+                      <button
+                        type="button"
+                        id="btn-otp-resend"
+                        ${otpVerifying ? 'disabled' : ''}
+                        class="w-full py-2 text-xs font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                      >
+                        ¿No llegó el código? Solicitar uno nuevo
+                      </button>
+                    </div>
+                  `
+                        : `
+                    <!-- Pantalla 2 de Nueva Contraseña: SOLO Crear y Confirmar Contraseña -->
+                    <form id="auth-reset-password-form" class="space-y-3.5">
                       <div>
                         <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nueva Contraseña (mínimo 8 caracteres) *</label>
-                        <input
-                          name="new_password"
-                          type="password"
-                          required
-                          minlength="8"
-                          autocomplete="new-password"
-                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                          placeholder="••••••••"
-                        />
+                        <div class="relative">
+                          <input
+                            name="new_password"
+                            type="password"
+                            required
+                            minlength="8"
+                            autocomplete="new-password"
+                            class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 pr-10 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                            placeholder="••••••••"
+                          />
+                          <button
+                            type="button"
+                            tabindex="-1"
+                            data-toggle-password
+                            aria-label="Mostrar contraseña"
+                            class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#556159] hover:text-[#143022] cursor-pointer"
+                          >
+                            ${EYE_OPEN_SVG}
+                          </button>
+                        </div>
                       </div>
                       <div>
                         <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Confirmar Nueva Contraseña *</label>
-                        <input
-                          name="confirm_password"
-                          type="password"
-                          required
-                          minlength="8"
-                          autocomplete="new-password"
-                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                          placeholder="••••••••"
-                        />
+                        <div class="relative">
+                          <input
+                            name="confirm_password"
+                            type="password"
+                            required
+                            minlength="8"
+                            autocomplete="new-password"
+                            class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 pr-10 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                            placeholder="••••••••"
+                          />
+                          <button
+                            type="button"
+                            tabindex="-1"
+                            data-toggle-password
+                            aria-label="Mostrar contraseña"
+                            class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#556159] hover:text-[#143022] cursor-pointer"
+                          >
+                            ${EYE_OPEN_SVG}
+                          </button>
+                        </div>
                       </div>
                       <button
                         type="submit"
                         ${busy ? 'disabled' : ''}
                         class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold shadow-md transition-all active:scale-[0.98] cursor-pointer"
                       >
-                        <span>${busy ? 'Verificando código…' : '✅ Verificar Código y Actualizar Contraseña'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        id="btn-otp-resend"
-                        ${busy ? 'disabled' : ''}
-                        class="w-full py-2 text-xs font-semibold text-[#1B4332] hover:underline cursor-pointer"
-                      >
-                        ¿No llegó el código? Solicitar uno nuevo
+                        <span>${busy ? 'Guardando contraseña…' : '✅ Guardar Nueva Contraseña'}</span>
                       </button>
                     </form>
                   `
@@ -917,6 +969,8 @@ export async function mountAuthView(
     // Abrir flujo "¿Has olvidado tu contraseña?"
     root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
       recoveryStep = 1;
+      recoveryResetToken = '';
+      otpVerifying = false;
       recoveryEmail = loginEmailDraft.trim();
       feedbackMsg = '';
       render();
@@ -924,17 +978,21 @@ export async function mountAuthView(
 
     root.querySelector('#btn-back-to-login')?.addEventListener('click', () => {
       recoveryStep = 0;
+      recoveryResetToken = '';
+      otpVerifying = false;
       feedbackMsg = '';
       render();
     });
 
     root.querySelector('#btn-otp-resend')?.addEventListener('click', () => {
       recoveryStep = 1;
+      recoveryResetToken = '';
+      otpVerifying = false;
       feedbackMsg = '';
       render();
     });
 
-    // Paso 1 OTP: Enviar código de 6 dígitos
+    // Paso 1: Solicitar código OTP de 6 dígitos por correo
     root.querySelector<HTMLFormElement>('#auth-otp-request-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.currentTarget as HTMLFormElement);
@@ -942,6 +1000,8 @@ export async function mountAuthView(
       if (!targetEmail) return;
 
       recoveryEmail = targetEmail;
+      recoveryResetToken = '';
+      otpVerifying = false;
       busy = true;
       feedbackMsg = '';
       render();
@@ -957,13 +1017,14 @@ export async function mountAuthView(
         });
         const payload = (await res.json()) as { ok?: boolean; message?: string; error?: string };
         if (!res.ok || !payload.ok) {
-          throw new Error(payload.error || 'No se pudo procesar la solicitud de recuperación.');
+          throw new Error(payload.error || 'No se pudo enviar el código de verificación.');
         }
         busy = false;
         recoveryStep = 2;
         feedbackKind = 'success';
         feedbackMsg = payload.message || 'Código de 6 dígitos enviado. Vigencia: 5 minutos.';
         render();
+        root.querySelector<HTMLInputElement>('#otp-auto-input')?.focus();
       } catch (err) {
         busy = false;
         feedbackKind = 'error';
@@ -972,11 +1033,65 @@ export async function mountAuthView(
       }
     });
 
-    // Paso 2 OTP: Verificar código de 6 dígitos y actualizar contraseña -> entrar al panel
-    root.querySelector<HTMLFormElement>('#auth-otp-verify-form')?.addEventListener('submit', async (e) => {
+    // Pantalla 1 (Paso 2): Auto-verificación instantánea al escribir o pegar el 6.º dígito
+    const otpAutoInput = root.querySelector<HTMLInputElement>('#otp-auto-input');
+    if (otpAutoInput) {
+      const verifyOtpAutomatically = async (digits: string): Promise<void> => {
+        if (otpVerifying || digits.length !== 6) return;
+        otpVerifying = true;
+        feedbackMsg = '';
+        render();
+
+        try {
+          const res = await fetch('/api/auth/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'verify_otp',
+              email: recoveryEmail,
+              otp: digits,
+            }),
+          });
+          const payload = (await res.json()) as {
+            ok?: boolean;
+            reset_token?: string;
+            message?: string;
+            error?: string;
+          };
+          if (!res.ok || !payload.ok || !payload.reset_token) {
+            throw new Error(payload.error || 'Código de verificación incorrecto o expirado.');
+          }
+
+          otpVerifying = false;
+          recoveryResetToken = payload.reset_token;
+          recoveryStep = 3;
+          feedbackKind = 'success';
+          feedbackMsg = payload.message || 'Código verificado. Crea ahora tu nueva contraseña.';
+          render();
+        } catch (err) {
+          otpVerifying = false;
+          feedbackKind = 'error';
+          feedbackMsg = err instanceof Error ? err.message : String(err);
+          render();
+          root.querySelector<HTMLInputElement>('#otp-auto-input')?.focus();
+        }
+      };
+
+      otpAutoInput.addEventListener('input', () => {
+        const cleanDigits = otpAutoInput.value.replace(/\D/g, '').slice(0, 6);
+        if (otpAutoInput.value !== cleanDigits) {
+          otpAutoInput.value = cleanDigits;
+        }
+        if (cleanDigits.length === 6) {
+          void verifyOtpAutomatically(cleanDigits);
+        }
+      });
+    }
+
+    // Pantalla 2 (Paso 3): Guardar Nueva Contraseña con reset_token verificado -> entrar al panel
+    root.querySelector<HTMLFormElement>('#auth-reset-password-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.currentTarget as HTMLFormElement);
-      const otpCode = String(fd.get('otp_code') || '').trim();
       const newPassword = String(fd.get('new_password') || '');
       const confirmPassword = String(fd.get('confirm_password') || '');
 
@@ -1002,10 +1117,10 @@ export async function mountAuthView(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: 'verify_and_reset',
+            action: 'reset_password',
             email: recoveryEmail,
-            otp_code: otpCode,
-            new_password: newPassword,
+            reset_token: recoveryResetToken,
+            password: newPassword,
             confirm_password: confirmPassword,
           }),
         });
@@ -1033,7 +1148,7 @@ export async function mountAuthView(
           };
         };
         if (!res.ok || !payload.ok || !payload.user) {
-          throw new Error(payload.error || 'No se pudo verificar el código OTP.');
+          throw new Error(payload.error || 'No se pudo actualizar la contraseña.');
         }
 
         const u = payload.user;

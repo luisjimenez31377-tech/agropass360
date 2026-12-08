@@ -33,13 +33,15 @@ interface VercelResponseLike {
 }
 
 interface PasswordActionBody {
-  action?: 'login' | 'set_password' | 'request_otp' | 'verify_and_reset';
+  action?: 'login' | 'set_password' | 'request_otp' | 'verify_otp' | 'reset_password' | 'verify_and_reset';
   email?: string;
   usuario_id?: string;
   password?: string;
   new_password?: string;
   confirm_password?: string;
+  otp?: string;
   otp_code?: string;
+  reset_token?: string;
 }
 
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutos exactos
@@ -130,6 +132,8 @@ async function ensurePasswordSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN password_hash TEXT`,
     `ALTER TABLE usuarios ADD COLUMN otp_code_hash TEXT`,
     `ALTER TABLE usuarios ADD COLUMN otp_expires_at INTEGER`,
+    `ALTER TABLE usuarios ADD COLUMN reset_token_hash TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN reset_token_expires_at INTEGER`,
   ];
   for (const sql of alterStmts) {
     await safeAlter(client, sql);
@@ -205,7 +209,7 @@ async function sendOtpEmail(params: {
   const smtpHost = cleanEnv(process.env.SMTP_HOST) || 'smtp.gmail.com';
   const smtpPort = Number.parseInt(cleanEnv(process.env.SMTP_PORT) || '465', 10) || 465;
   const smtpUser = cleanEnv(process.env.SMTP_USER);
-  const smtpPass = cleanEnv(process.env.SMTP_PASS);
+  const smtpPass = cleanEnv(process.env.SMTP_PASS).replace(/\s+/g, '');
   const html = buildOtpEmailHtml(params.nombre, params.otpCode);
   const subject = `Tu código de recuperación AgroPass 360: ${params.otpCode}`;
 
@@ -250,10 +254,11 @@ async function sendOtpEmail(params: {
     return { delivered: true, provider: 'SMTP' };
   }
 
-  const warn =
-    'SMTP_USER/SMTP_PASS y RESEND_API_KEY no están configurados; el código OTP se generó en Turso pero no se envió por correo externo.';
-  console.warn(`[AgroPass360 OTP] ${warn}`);
-  return { delivered: false, provider: 'UNCONFIGURED', warning: warn };
+  return {
+    delivered: false,
+    provider: 'UNCONFIGURED',
+    warning: 'Faltan variables SMTP_USER o SMTP_PASS en el servidor para enviar el correo.',
+  };
 }
 
 export default async function handler(
@@ -434,11 +439,25 @@ export default async function handler(
     }
 
     // ========================================================================
-    // 3. REQUEST_OTP — Generar OTP de 6 dígitos (5 min) y enviar correo
+    // 3. REQUEST_OTP — Generar OTP de 6 dígitos (5 min) y enviar correo SMTP/Resend
     // ========================================================================
     if (action === 'request_otp') {
       if (!email) {
         res.status(400).json({ ok: false, error: 'Ingresa tu correo electrónico.' });
+        return;
+      }
+
+      const hasResend = Boolean(cleanEnv(process.env.RESEND_API_KEY));
+      const hasSmtp =
+        Boolean(cleanEnv(process.env.SMTP_USER)) &&
+        Boolean(cleanEnv(process.env.SMTP_PASS).replace(/\s+/g, ''));
+
+      if (!hasResend && !hasSmtp) {
+        res.status(503).json({
+          ok: false,
+          error:
+            'Servicio de correo no configurado: faltan SMTP_USER o SMTP_PASS en las variables de entorno del servidor.',
+        });
         return;
       }
 
@@ -467,7 +486,9 @@ export default async function handler(
       const expiresAt = Date.now() + OTP_TTL_MS;
 
       await client.execute({
-        sql: `UPDATE usuarios SET otp_code_hash = ?, otp_expires_at = ?, updated_at = ? WHERE id = ?`,
+        sql: `UPDATE usuarios
+              SET otp_code_hash = ?, otp_expires_at = ?, reset_token_hash = NULL, reset_token_expires_at = NULL, updated_at = ?
+              WHERE id = ?`,
         args: [otpHash, expiresAt, new Date().toISOString(), userId],
       });
 
@@ -477,7 +498,11 @@ export default async function handler(
       } catch (mailErr) {
         const mailMsg = mailErr instanceof Error ? mailErr.message : String(mailErr);
         console.warn(`[AgroPass360 OTP] Error enviando correo a ${userEmail}: ${mailMsg}`);
-        deliveryResult = { delivered: false, provider: 'UNCONFIGURED', warning: mailMsg };
+        res.status(503).json({
+          ok: false,
+          error: `No se pudo enviar el correo de verificación SMTP: ${mailMsg}`,
+        });
+        return;
       }
 
       await logApiAuditEvent(client, {
@@ -487,18 +512,182 @@ export default async function handler(
         status_code: 200,
         latency_ms: performance.now() - tStart,
         event_type: 'OTP_RECOVERY_REQUESTED',
-        severity: deliveryResult.delivered ? 'INFO' : 'WARNING',
-        detail: `OTP 6 dígitos generado (5 min) para ${userEmail} · proveedor=${deliveryResult.provider}.`,
+        severity: 'INFO',
+        detail: `OTP 6 dígitos enviado (5 min) a ${userEmail} · proveedor=${deliveryResult.provider}.`,
       });
 
       res.status(200).json({
         ok: true,
-        delivered: deliveryResult.delivered,
+        delivered: true,
         provider: deliveryResult.provider,
         expiresInMinutes: 5,
-        message: deliveryResult.delivered
-          ? 'Te enviamos un código de 6 dígitos a tu correo. Tiene una vigencia de 5 minutos.'
-          : 'Solicitud procesada (vigencia 5 min). Si aún no recibes el correo, verifica que SMTP_USER/SMTP_PASS o RESEND_API_KEY estén configurados en Vercel.',
+        message: 'Te enviamos un código de 6 dígitos a tu correo. Tiene una vigencia de 5 minutos.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // 4. VERIFY_OTP — Validar solo el código de 6 dígitos y emitir reset_token (5 min)
+    // ========================================================================
+    if (action === 'verify_otp') {
+      const otpCode = sanitizeText(body.otp ?? body.otp_code, 10).replace(/\D/g, '');
+      if (!email || !/^\d{6}$/.test(otpCode)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Ingresa un código numérico válido de 6 dígitos.',
+        });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, otp_code_hash, otp_expires_at
+              FROM usuarios
+              WHERE LOWER(email) = LOWER(?)
+              LIMIT 1`,
+        args: [email],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(400).json({ ok: false, error: 'Código incorrecto o expirado.' });
+        return;
+      }
+
+      const row = lookup.rows[0];
+      const storedOtpHash = row.otp_code_hash ? String(row.otp_code_hash) : '';
+      const expiresAt = Number(row.otp_expires_at ?? 0);
+
+      if (!storedOtpHash || !Number.isFinite(expiresAt) || Date.now() > expiresAt) {
+        res.status(400).json({
+          ok: false,
+          error: 'El código de 6 dígitos ha expirado (vigencia de 5 minutos). Solicita uno nuevo.',
+        });
+        return;
+      }
+
+      if (!verifySecret(otpCode, storedOtpHash)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Código de verificación incorrecto. Revisa tu correo e inténtalo de nuevo.',
+        });
+        return;
+      }
+
+      const resetToken = randomBytes(24).toString('hex');
+      const resetTokenHash = hashSecret(resetToken);
+      const resetExpiresAt = Date.now() + OTP_TTL_MS;
+
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET reset_token_hash = ?, reset_token_expires_at = ?, updated_at = ?
+              WHERE id = ?`,
+        args: [resetTokenHash, resetExpiresAt, new Date().toISOString(), String(row.id)],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'OTP_VERIFIED_TOKEN_ISSUED',
+        severity: 'SUCCESS',
+        detail: `Código OTP validado y reset_token temporal emitido (5 min) para ${email}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        reset_token: resetToken,
+        message: 'Código verificado correctamente. Ahora crea tu nueva contraseña.',
+      });
+      return;
+    }
+
+    // ========================================================================
+    // 5. RESET_PASSWORD — Validar reset_token vigente y guardar nueva contraseña
+    // ========================================================================
+    if (action === 'reset_password') {
+      const resetToken = sanitizeText(body.reset_token, 128);
+      const newPassword = typeof (body.password ?? body.new_password) === 'string'
+        ? String(body.password ?? body.new_password)
+        : '';
+      const confirmPassword = typeof body.confirm_password === 'string' ? body.confirm_password : '';
+
+      if (!email || !resetToken) {
+        res.status(400).json({
+          ok: false,
+          error: 'Sesión de recuperación inválida. Solicita un nuevo código de 6 dígitos.',
+        });
+        return;
+      }
+      if (newPassword.length < MIN_PASSWORD_LEN) {
+        res.status(400).json({
+          ok: false,
+          error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD_LEN} caracteres.`,
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Las contraseñas no coinciden.' });
+        return;
+      }
+
+      const lookup = await client.execute({
+        sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
+                     sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
+                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     reset_token_hash, reset_token_expires_at
+              FROM usuarios
+              WHERE LOWER(email) = LOWER(?)
+              LIMIT 1`,
+        args: [email],
+      });
+
+      if (lookup.rows.length === 0) {
+        res.status(400).json({ ok: false, error: 'Token de recuperación inválido o expirado.' });
+        return;
+      }
+
+      const row = lookup.rows[0] as Record<string, unknown>;
+      const storedTokenHash = row.reset_token_hash ? String(row.reset_token_hash) : '';
+      const tokenExpiresAt = Number(row.reset_token_expires_at ?? 0);
+
+      if (!storedTokenHash || !Number.isFinite(tokenExpiresAt) || Date.now() > tokenExpiresAt) {
+        res.status(400).json({
+          ok: false,
+          error: 'El permiso para cambiar la contraseña ha expirado. Solicita un nuevo código.',
+        });
+        return;
+      }
+
+      if (!verifySecret(resetToken, storedTokenHash)) {
+        res.status(400).json({ ok: false, error: 'Token de recuperación inválido.' });
+        return;
+      }
+
+      const newHash = hashSecret(newPassword);
+      await client.execute({
+        sql: `UPDATE usuarios
+              SET password_hash = ?, otp_code_hash = NULL, otp_expires_at = NULL,
+                  reset_token_hash = NULL, reset_token_expires_at = NULL, updated_at = ?
+              WHERE id = ?`,
+        args: [newHash, new Date().toISOString(), String(row.id)],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'PASSWORD_RESET_OTP_SUCCESS',
+        severity: 'SUCCESS',
+        detail: `Contraseña actualizada con reset_token verificado y credenciales OTP limpiadas (${email}).`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        message: 'Contraseña actualizada correctamente. Entrando al panel…',
+        user: mapUserRowToPayload(row),
       });
       return;
     }
