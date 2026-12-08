@@ -1024,16 +1024,9 @@ export async function mountAuthView(
               : 'PRODUCTOR';
           const nowIso = new Date().toISOString();
 
-          const accounts = loadLocalAccounts();
-          const existingLocal = accounts.find(
-            (a) => a.email.toLowerCase() === verifiedEmail,
-          );
           const deterministicCredId =
-            existingLocal?.credentialId ||
-            payload.user.id ||
-            `google-${payload.user.sub || verifiedEmail}`;
-          const targetUnidadId =
-            payload.user.unidad_id || existingLocal?.unidadId || appState.activeUnidadId;
+            payload.user.id || `google-${payload.user.sub || verifiedEmail}`;
+          const targetUnidadId = payload.user.unidad_id || appState.activeUnidadId;
 
           const db = await getLocalDb();
           const existingKey = await db.get('keystore_local', deterministicCredId);
@@ -1052,29 +1045,9 @@ export async function mountAuthView(
               unidadId: verifiedRol === 'SUPER_ADMIN' ? null : targetUnidadId,
               rol: mapDemoRoleToDbRole(verifiedRol),
               titularNombre: verifiedName,
-              codigoEstado: existingLocal?.codigoEstado || 'VE-G',
-            });
-          }
-
-          if (existingLocal) {
-            existingLocal.nombre = verifiedName;
-            existingLocal.rol = verifiedRol;
-            existingLocal.credentialId = deterministicCredId;
-            existingLocal.unidadId = targetUnidadId;
-          } else {
-            accounts.push({
-              email: verifiedEmail,
-              passwordHash: await sha256Hex(`google-oauth::${deterministicCredId}`),
-              nombre: verifiedName,
-              rol: verifiedRol,
-              credentialId: deterministicCredId,
-              unidadId: targetUnidadId,
               codigoEstado: 'VE-G',
-              provider: 'GOOGLE',
-              createdAt: nowIso,
             });
           }
-          saveLocalAccounts(accounts);
 
           // Si aún no tiene finca o ubicación en Turso, desplegar Onboarding obligatorio
           if (payload.needsOnboarding || !payload.user.finca || !payload.user.ubicacion) {
@@ -1243,7 +1216,6 @@ export async function mountAuthView(
         render();
 
         try {
-          const db = await getLocalDb();
           const nowIso = new Date().toISOString();
           const unidadId = pendingOnboarding.unidadId || generateUUIDv7();
 
@@ -1278,21 +1250,8 @@ export async function mountAuthView(
           };
 
           if (!res.ok || !payload.ok || !payload.empresa) {
-            throw new Error(payload.error || 'No se pudo guardar la unidad de producción.');
+            throw new Error(payload.error || 'No se pudo guardar la unidad de producción en Turso.');
           }
-
-          // Actualizar unidad local en IndexedDB para mantener coherencia en el panel
-          const existingUnit = await db.get('unidades_produccion', unidadId);
-          await db.put('unidades_produccion', {
-            id: unidadId,
-            nombre: finca,
-            codigo_estado: existingUnit?.codigo_estado ?? 'VE-G',
-            municipio: ubicacion,
-            vocacion: existingUnit?.vocacion ?? 'MIXTA',
-            propietario_nombre: pendingOnboarding.nombre,
-            created_at: existingUnit?.created_at ?? nowIso,
-            updated_at: nowIso,
-          });
 
           completeSignIn({
             email: pendingOnboarding.email,

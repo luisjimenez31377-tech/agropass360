@@ -319,8 +319,8 @@ export default async function handler(
     return;
   }
 
-  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
-  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  const tursoUrl = (process.env.TURSO_DATABASE_URL ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  const tursoToken = (process.env.TURSO_AUTH_TOKEN ?? '').trim().replace(/^["']|["']$/g, '').trim();
 
   if (!tursoUrl) {
     res.status(503).json({
@@ -621,13 +621,100 @@ export default async function handler(
     }
 
     // ========================================================================
-    // GET /api/pasaporte?id=... — Consulta pública multi-identificador
+    // GET /api/pasaporte?list=1&unidad_id=... — Listado 100 % desde Turso
     // ========================================================================
     if (req.method !== 'GET') {
       res.status(405).json({ ok: false, error: 'Método no permitido. Usa GET o POST.' });
       return;
     }
 
+    const isListMode =
+      req.query?.list === '1' ||
+      (req.url ? new URL(req.url, 'https://agropass360.vercel.app').searchParams.get('list') === '1' : false);
+
+    if (isListMode) {
+      const unidadFilter =
+        (typeof req.query?.unidad_id === 'string'
+          ? req.query.unidad_id
+          : req.url
+            ? new URL(req.url, 'https://agropass360.vercel.app').searchParams.get('unidad_id') ?? ''
+            : ''
+        ).trim();
+
+      const [unidadesRes, animalesRes, lotesRes, eventosRes, evidenciasRes] = await Promise.all([
+        client.execute({
+          sql: `SELECT id, nombre, codigo_estado, municipio, vocacion, propietario_nombre, created_at, updated_at
+                FROM unidades_produccion ORDER BY updated_at DESC LIMIT 50`,
+          args: [],
+        }),
+        unidadFilter
+          ? client.execute({
+              sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+                           nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
+                           metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
+                           seq_actual, created_at, updated_at
+                    FROM animales WHERE unidad_id = ? ORDER BY updated_at DESC LIMIT 100`,
+              args: [unidadFilter],
+            })
+          : client.execute({
+              sql: `SELECT id, unidad_id, especie, modalidad_registro, identificador_visual, nfc_uid,
+                           nombre, raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
+                           metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
+                           seq_actual, created_at, updated_at
+                    FROM animales ORDER BY updated_at DESC LIMIT 100`,
+              args: [],
+            }),
+        unidadFilter
+          ? client.execute({
+              sql: `SELECT id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+                           fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
+                           seq_actual, created_at, updated_at
+                    FROM lotes_cultivo WHERE unidad_id = ? ORDER BY updated_at DESC LIMIT 100`,
+              args: [unidadFilter],
+            })
+          : client.execute({
+              sql: `SELECT id, unidad_id, codigo_lote, nfc_uid, rubro, variedad, superficie_ha,
+                           fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
+                           seq_actual, created_at, updated_at
+                    FROM lotes_cultivo ORDER BY updated_at DESC LIMIT 100`,
+              args: [],
+            }),
+        unidadFilter
+          ? client.execute({
+              sql: `SELECT event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+                           prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+                           dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+                    FROM eventos_trazabilidad WHERE unidad_id = ? ORDER BY created_at DESC LIMIT 50`,
+              args: [unidadFilter],
+            })
+          : client.execute({
+              sql: `SELECT event_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+                           prev_hash, event_hash, categoria_evento, descripcion, producto_aplicado,
+                           dosis, dias_retiro, firma_hardware, fecha_evento, created_at
+                    FROM eventos_trazabilidad ORDER BY created_at DESC LIMIT 50`,
+              args: [],
+            }),
+        client.execute({
+          sql: `SELECT COUNT(*) AS total FROM evidencias_multimedia`,
+          args: [],
+        }),
+      ]);
+
+      res.status(200).json({
+        ok: true,
+        source: 'TURSO_CLOUD',
+        unidades: unidadesRes.rows,
+        animales: animalesRes.rows,
+        lotes: lotesRes.rows,
+        eventos: eventosRes.rows,
+        evidenciasCount: Number(evidenciasRes.rows[0]?.total ?? 0),
+      });
+      return;
+    }
+
+    // ========================================================================
+    // GET /api/pasaporte?id=... — Consulta pública multi-identificador
+    // ========================================================================
     const id = extractIdFromRequest(req);
     if (!id) {
       res.status(400).json({ ok: false, error: 'Falta el parámetro `id` del pasaporte.' });

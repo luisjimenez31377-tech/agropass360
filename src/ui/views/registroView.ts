@@ -6,7 +6,6 @@ import {
 } from '../../crypto/offlineSecurity';
 import {
   generateUUIDv7,
-  getLocalDb,
   type AnimalRecord,
   type CategoriaEvento,
   type EspeciePecuaria,
@@ -14,17 +13,16 @@ import {
   type ModalidadRegistro,
   type PropositoAnimal,
   type SexoAnimal,
+  type UnidadProduccionRecord,
 } from '../../db/localDb';
 import {
   compressImageToWebP,
-  processAndStoreEvidence,
   type CompressedWebPResult,
 } from '../../media/imageProcessor';
 import {
   generateSignedQrDataUrl,
   isWebNfcSupported,
 } from '../../nfc/hybridReaderWriter';
-import { enqueueSignedEnvelope } from '../../sync/syncEngine';
 import {
   scanNfcTagAndOpen,
   sharePassportDirect,
@@ -203,25 +201,26 @@ async function uploadEvidenceToR2Now(params: {
   entidadId: string;
   fotoSha256: string;
   blob: Blob;
-}): Promise<void> {
-  try {
-    const dataBase64 = await blobToBase64(params.blob);
-    await fetch('/api/upload-media', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        evidencia_id: params.evidenciaId,
-        unidad_id: params.unidadId,
-        entidad_tipo: params.entidadTipo,
-        entidad_id: params.entidadId,
-        foto_sha256: params.fotoSha256,
-        content_type: 'image/webp',
-        data_base64: dataBase64,
-      }),
-    });
-  } catch {
-    // No bloquear emisión si R2 tarda; la evidencia queda respaldada en IndexedDB
+}): Promise<string | null> {
+  const dataBase64 = await blobToBase64(params.blob);
+  const res = await fetch('/api/upload-media', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      evidencia_id: params.evidenciaId,
+      unidad_id: params.unidadId,
+      entidad_tipo: params.entidadTipo,
+      entidad_id: params.entidadId,
+      foto_sha256: params.fotoSha256,
+      content_type: 'image/webp',
+      data_base64: dataBase64,
+    }),
+  });
+  const payload = (await res.json()) as { ok?: boolean; url_r2?: string; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Error subiendo imagen a Cloudflare R2 (${res.status}).`);
   }
+  return payload.url_r2 ?? null;
 }
 
 async function persistPasaporteInTurso(payload: Record<string, unknown>): Promise<{
@@ -390,12 +389,50 @@ function renderPassportCard(): string {
 }
 
 export async function renderRegistroView(container: HTMLElement): Promise<void> {
-  const db = await getLocalDb();
-  const [unidades, animales, lotes] = await Promise.all([
-    db.getAll('unidades_produccion'),
-    db.getAll('animales'),
-    db.getAll('lotes_cultivo'),
-  ]);
+  let unidades: UnidadProduccionRecord[] = [];
+  let animales: AnimalRecord[] = [];
+  let lotes: LoteCultivoRecord[] = [];
+  let loadError = '';
+
+  try {
+    const res = await fetch('/api/pasaporte?list=1', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      unidades?: UnidadProduccionRecord[];
+      animales?: AnimalRecord[];
+      lotes?: LoteCultivoRecord[];
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || `Error consultando Turso (${res.status}).`);
+    }
+    unidades = payload.unidades ?? [];
+    animales = payload.animales ?? [];
+    lotes = payload.lotes ?? [];
+  } catch (err) {
+    loadError = err instanceof Error ? err.message : 'No se pudo cargar el inventario desde Turso.';
+  }
+
+  const session = appState.currentSession;
+  if (unidades.length === 0) {
+    const now = new Date().toISOString();
+    unidades = [
+      {
+        id: session?.unidadId || appState.activeUnidadId || generateUUIDv7(),
+        nombre: session?.finca || 'Mi Unidad Productiva',
+        codigo_estado: 'VE-G',
+        municipio: session?.ubicacion || 'Venezuela',
+        vocacion: 'MIXTA',
+        propietario_nombre: session?.nombre || 'Productor',
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+  }
 
   const activeSpeciesMeta =
     SPECIES_CATALOG.find((s) => s.code === selectedSpecies) ?? SPECIES_CATALOG[0];
@@ -405,12 +442,19 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   const unitOptions = unidades
     .map(
       (u) =>
-        `<option value="${escapeHtml(u.id)}" ${u.id === appState.activeUnidadId ? 'selected' : ''}>${escapeHtml(u.nombre)} (${escapeHtml(u.codigo_estado)})</option>`,
+        `<option value="${escapeHtml(u.id)}" ${u.id === (session?.unidadId || appState.activeUnidadId) ? 'selected' : ''}>${escapeHtml(u.nombre)} (${escapeHtml(u.municipio || u.codigo_estado)})</option>`,
     )
     .join('');
 
   container.innerHTML = `
     <div class="space-y-6">
+      ${
+        loadError
+          ? `<div class="rounded-2xl p-4 bg-red-50/95 border border-red-200 text-red-900 text-xs sm:text-sm font-semibold">
+              ⚠️ Error de conexión con Turso: ${escapeHtml(loadError)}
+            </div>`
+          : ''
+      }
       <section class="agro-card p-4 sm:p-6">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
           <div class="min-w-0">
@@ -859,22 +903,14 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
 
-      let savedEvidence: { id: string; foto_sha256: string; blob?: Blob } | null = null;
-      if (stagedPhotoFile) {
-        const saved = await processAndStoreEvidence({
-          file: stagedPhotoFile,
-          unidadId,
-          entidadTipo: 'ANIMAL',
-          entidadId: animalId,
-        });
-        savedEvidence = {
-          id: saved.record.id,
-          foto_sha256: saved.record.foto_sha256,
-          blob: saved.record.blob,
-        };
-        fotoSha256 = saved.record.foto_sha256;
-        photoSizeKb = saved.record.peso_bytes / 1024;
-        photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
+      let compressedPhoto: CompressedWebPResult | null = stagedCompressed;
+      if (!compressedPhoto && stagedPhotoFile) {
+        compressedPhoto = await compressImageToWebP(stagedPhotoFile);
+      }
+      if (compressedPhoto) {
+        fotoSha256 = compressedPhoto.foto_sha256;
+        photoSizeKb = compressedPhoto.peso_bytes / 1024;
+        photoPreviewUrl = URL.createObjectURL(compressedPhoto.blob);
       }
 
       const { envelope, eventRecord } = await signChainedEvent({
@@ -916,33 +952,27 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         updated_at: nowIso,
       };
 
-      const unidadLocal = await db.get('unidades_produccion', unidadId);
+      const unidadActual = unidades.find((u) => u.id === unidadId) ?? unidades[0];
 
-      // Persistencia obligatoria en Turso antes de emitir el QR público
+      // Persistencia obligatoria 100% en Turso antes de emitir el QR público
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'ANIMAL',
-        unidad: unidadLocal,
+        unidad: unidadActual,
         animal: { ...animalRecord, publico_vitrina: 1 },
         evento: eventRecord,
       });
 
-      if (savedEvidence?.blob) {
+      if (compressedPhoto) {
         await uploadEvidenceToR2Now({
-          evidenciaId: savedEvidence.id,
+          evidenciaId: generateUUIDv7(),
           unidadId,
           entidadTipo: 'ANIMAL',
           entidadId: tursoConfirmed.id,
-          fotoSha256: savedEvidence.foto_sha256,
-          blob: savedEvidence.blob,
+          fotoSha256: compressedPhoto.foto_sha256,
+          blob: compressedPhoto.blob,
         });
       }
 
-      const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
-      await tx.objectStore('animales').put(animalRecord);
-      await tx.objectStore('eventos_trazabilidad').put(eventRecord);
-      await tx.done;
-
-      await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
       const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
@@ -989,22 +1019,14 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
 
-      let savedEvidence: { id: string; foto_sha256: string; blob?: Blob } | null = null;
-      if (stagedPhotoFile) {
-        const saved = await processAndStoreEvidence({
-          file: stagedPhotoFile,
-          unidadId,
-          entidadTipo: 'LOTE',
-          entidadId: loteId,
-        });
-        savedEvidence = {
-          id: saved.record.id,
-          foto_sha256: saved.record.foto_sha256,
-          blob: saved.record.blob,
-        };
-        fotoSha256 = saved.record.foto_sha256;
-        photoSizeKb = saved.record.peso_bytes / 1024;
-        photoPreviewUrl = saved.record.blob ? URL.createObjectURL(saved.record.blob) : null;
+      let compressedPhoto: CompressedWebPResult | null = stagedCompressed;
+      if (!compressedPhoto && stagedPhotoFile) {
+        compressedPhoto = await compressImageToWebP(stagedPhotoFile);
+      }
+      if (compressedPhoto) {
+        fotoSha256 = compressedPhoto.foto_sha256;
+        photoSizeKb = compressedPhoto.peso_bytes / 1024;
+        photoPreviewUrl = URL.createObjectURL(compressedPhoto.blob);
       }
 
       const { envelope, eventRecord } = await signChainedEvent({
@@ -1041,33 +1063,27 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         updated_at: nowIso,
       };
 
-      const unidadLocal = await db.get('unidades_produccion', unidadId);
+      const unidadActual = unidades.find((u) => u.id === unidadId) ?? unidades[0];
 
-      // Persistencia obligatoria en Turso antes de emitir el QR público
+      // Persistencia obligatoria 100% en Turso antes de emitir el QR público
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'LOTE',
-        unidad: unidadLocal,
+        unidad: unidadActual,
         lote: { ...loteRecord, publico_vitrina: 1 },
         evento: eventRecord,
       });
 
-      if (savedEvidence?.blob) {
+      if (compressedPhoto) {
         await uploadEvidenceToR2Now({
-          evidenciaId: savedEvidence.id,
+          evidenciaId: generateUUIDv7(),
           unidadId,
           entidadTipo: 'LOTE',
           entidadId: tursoConfirmed.id,
-          fotoSha256: savedEvidence.foto_sha256,
-          blob: savedEvidence.blob,
+          fotoSha256: compressedPhoto.foto_sha256,
+          blob: compressedPhoto.blob,
         });
       }
 
-      const tx = db.transaction(['lotes_cultivo', 'eventos_trazabilidad'], 'readwrite');
-      await tx.objectStore('lotes_cultivo').put(loteRecord);
-      await tx.objectStore('eventos_trazabilidad').put(eventRecord);
-      await tx.done;
-
-      await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
       const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
@@ -1113,26 +1129,24 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     try {
       const entity =
         entidadTipo === 'ANIMAL'
-          ? await db.get('animales', entidadId)
-          : await db.get('lotes_cultivo', entidadId);
+          ? animales.find((a) => a.id === entidadId)
+          : lotes.find((l) => l.id === entidadId);
       if (!entity) {
-        pushToast('No se encontró la entidad seleccionada.', 'error');
+        pushToast('No se encontró la entidad seleccionada en Turso.', 'error');
         return;
       }
 
-      const nextSeq = entity.seq_actual + 1;
+      const nextSeq = Number(entity.seq_actual || 0) + 1;
       const prevHash = entity.ultimo_hash;
       const unidadId = entity.unidad_id;
 
       let fotoSha256: string | null = null;
-      if (stagedPhotoFile) {
-        const saved = await processAndStoreEvidence({
-          file: stagedPhotoFile,
-          unidadId,
-          entidadTipo: 'EVENTO',
-          entidadId,
-        });
-        fotoSha256 = saved.record.foto_sha256;
+      let compressedPhoto: CompressedWebPResult | null = stagedCompressed;
+      if (!compressedPhoto && stagedPhotoFile) {
+        compressedPhoto = await compressImageToWebP(stagedPhotoFile);
+      }
+      if (compressedPhoto) {
+        fotoSha256 = compressedPhoto.foto_sha256;
       }
 
       const { envelope, eventRecord } = await signChainedEvent({
@@ -1152,7 +1166,6 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         requireBiometric: false,
       });
 
-      const nowIso = new Date().toISOString();
       let estadoUpdate: string | undefined;
       let retiroUpdate: string | null | undefined;
       if (entidadTipo === 'ANIMAL' && diasRetiro > 0) {
@@ -1162,7 +1175,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
           .slice(0, 10);
       }
 
-      // Persistencia obligatoria del evento en Turso antes de emitir el QR
+      // Persistencia obligatoria 100% en Turso antes de emitir el QR
       const tursoConfirmed = await persistPasaporteInTurso({
         tipo: 'EVENTO',
         evento: eventRecord,
@@ -1170,31 +1183,17 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         fecha_fin_retiro_update: retiroUpdate,
       });
 
-      if (entidadTipo === 'ANIMAL') {
-        const animal = entity as AnimalRecord;
-        animal.ultimo_hash = eventRecord.event_hash;
-        animal.seq_actual = nextSeq;
-        animal.updated_at = nowIso;
-        if (estadoUpdate) {
-          animal.estado_sanitario = 'EN_RETIRO';
-          animal.fecha_fin_retiro = retiroUpdate ?? null;
-        }
-        const tx = db.transaction(['animales', 'eventos_trazabilidad'], 'readwrite');
-        await tx.objectStore('animales').put(animal);
-        await tx.objectStore('eventos_trazabilidad').put(eventRecord);
-        await tx.done;
-      } else {
-        const lote = entity as LoteCultivoRecord;
-        lote.ultimo_hash = eventRecord.event_hash;
-        lote.seq_actual = nextSeq;
-        lote.updated_at = nowIso;
-        const tx = db.transaction(['lotes_cultivo', 'eventos_trazabilidad'], 'readwrite');
-        await tx.objectStore('lotes_cultivo').put(lote);
-        await tx.objectStore('eventos_trazabilidad').put(eventRecord);
-        await tx.done;
+      if (compressedPhoto) {
+        await uploadEvidenceToR2Now({
+          evidenciaId: generateUUIDv7(),
+          unidadId,
+          entidadTipo,
+          entidadId: tursoConfirmed.id,
+          fotoSha256: compressedPhoto.foto_sha256,
+          blob: compressedPhoto.blob,
+        });
       }
 
-      await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
       const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(tursoConfirmed.token_publico)}`);
       const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);

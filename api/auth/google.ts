@@ -32,6 +32,18 @@ interface GoogleTokenInfoResponse {
 
 type AllowedUserRole = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 
+const PRIMARY_SUPER_ADMIN_EMAIL = 'luisjimenez31377@gmail.com';
+
+function cleanEnvValue(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function isSuperAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  const envAdmin = cleanEnvValue(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+  return normalized === PRIMARY_SUPER_ADMIN_EMAIL || (Boolean(envAdmin) && normalized === envAdmin);
+}
+
 function normalizeRole(raw: unknown): AllowedUserRole {
   const val = String(raw ?? '').trim().toUpperCase();
   if (val === 'SUPER_ADMIN') return 'SUPER_ADMIN';
@@ -212,35 +224,13 @@ export default async function handler(
   const picture = tokenData.picture?.trim() || null;
   const nowIso = new Date().toISOString();
 
-  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
-  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  const tursoUrl = cleanEnvValue(process.env.TURSO_DATABASE_URL);
+  const tursoToken = cleanEnvValue(process.env.TURSO_AUTH_TOKEN);
 
   if (!tursoUrl) {
-    res.status(200).json({
-      ok: true,
-      mode: 'GOOGLE_OAUTH',
-      persistedInTurso: false,
-      needsOnboarding: true,
-      user: {
-        id: `google-${googleSub}`,
-        sub: googleSub,
-        email,
-        name: displayName,
-        rol: 'PRODUCTOR' as AllowedUserRole,
-        picture,
-        email_verified: true,
-        isNewUser: false,
-        finca: null,
-        ubicacion: null,
-        telefono: null,
-        correo_contacto: email,
-        sitio_web: null,
-        descripcion_empresa: null,
-        empresa_slug: null,
-        logo_empresa_url: null,
-        rol_unidad: null,
-        unidad_id: null,
-      },
+    res.status(503).json({
+      ok: false,
+      error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
     });
     return;
   }
@@ -263,9 +253,10 @@ export default async function handler(
       args: [email],
     });
 
+    const forcedSuperAdmin = isSuperAdminEmail(email);
     let userId = `google-${googleSub}`;
     let userNombre = displayName;
-    let userRol: AllowedUserRole = 'PRODUCTOR';
+    let userRol: AllowedUserRole = forcedSuperAdmin ? 'SUPER_ADMIN' : 'PRODUCTOR';
     let finca: string | null = null;
     let ubicacion: string | null = null;
     let telefono: string | null = null;
@@ -282,7 +273,7 @@ export default async function handler(
       const row = existing.rows[0];
       userId = String(row.id ?? userId);
       userNombre = String(row.nombre ?? displayName);
-      userRol = normalizeRole(row.rol);
+      userRol = forcedSuperAdmin ? 'SUPER_ADMIN' : normalizeRole(row.rol);
       finca = row.finca ? String(row.finca).trim() : null;
       ubicacion = row.ubicacion ? String(row.ubicacion).trim() : null;
       telefono = row.telefono ? String(row.telefono).trim() : null;
@@ -296,9 +287,9 @@ export default async function handler(
 
       await client.execute({
         sql: `UPDATE usuarios
-              SET google_sub = ?, picture_url = ?, updated_at = ?
+              SET google_sub = ?, picture_url = ?, rol = ?, updated_at = ?
               WHERE id = ?`,
-        args: [googleSub, picture, nowIso, userId],
+        args: [googleSub, picture, userRol, nowIso, userId],
       });
     } else {
       isNewUser = true;

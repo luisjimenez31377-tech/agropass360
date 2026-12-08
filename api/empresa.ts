@@ -177,8 +177,8 @@ export default async function handler(
     return;
   }
 
-  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
-  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  const tursoUrl = (process.env.TURSO_DATABASE_URL ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  const tursoToken = (process.env.TURSO_AUTH_TOKEN ?? '').trim().replace(/^["']|["']$/g, '').trim();
 
   // ==========================================================================
   // POST /api/empresa — Onboarding y actualización de datos comerciales
@@ -214,24 +214,9 @@ export default async function handler(
     }
 
     if (!tursoUrl) {
-      const localSlug = slugify(finca);
-      res.status(200).json({
-        ok: true,
-        persistedInTurso: false,
-        empresa: {
-          email,
-          nombre: nombre || email.split('@')[0],
-          finca,
-          ubicacion,
-          telefono,
-          correo_contacto: correoContacto,
-          sitio_web: sitioWeb,
-          descripcion_empresa: descripcionEmpresa,
-          empresa_slug: localSlug,
-          logo_empresa_url: logoEmpresaUrl,
-          rol_unidad: rolUnidad,
-          unidad_id: unidadId,
-        },
+      res.status(503).json({
+        ok: false,
+        error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
       });
       return;
     }

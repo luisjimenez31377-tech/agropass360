@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { getLocalDb, type AnimalRecord, type EventoTrazabilidadRecord, type LoteCultivoRecord } from '../../db/localDb';
+import { type AnimalRecord, type EventoTrazabilidadRecord, type LoteCultivoRecord, type UnidadProduccionRecord } from '../../db/localDb';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
   hasNativeWebNfc,
@@ -158,28 +158,67 @@ async function openPersistentQrModal(params: {
 }
 
 export async function renderDashboardView(container: HTMLElement): Promise<void> {
-  const db = await getLocalDb();
-  const [unidades, lotes, animales, eventos, evidencias, cola] = await Promise.all([
-    db.getAll('unidades_produccion'),
-    db.getAll('lotes_cultivo'),
-    db.getAll('animales'),
-    db.getAll('eventos_trazabilidad'),
-    db.getAll('evidencias_multimedia'),
-    db.getAll('cola_sincronizacion'),
-  ]);
-
-  const activeUnit =
-    unidades.find((u) => u.id === appState.activeUnidadId) ?? unidades[0] ?? null;
   const nfcSupported = isWebNfcSupported();
   const online = isEffectivelyOnline();
 
-  const sortedEventos = [...eventos]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 6);
-  const colaMap = new Map(cola.map((c) => [c.event_id, c]));
+  let unidades: UnidadProduccionRecord[] = [];
+  let lotes: LoteCultivoRecord[] = [];
+  let animales: AnimalRecord[] = [];
+  let eventos: EventoTrazabilidadRecord[] = [];
+  let evidenciasCount = 0;
+  let serverError = '';
 
-  const syncedCount = cola.filter((c) => c.status === 'SYNCED').length;
-  const pendingCount = cola.filter((c) => c.status !== 'SYNCED').length;
+  try {
+    const res = await fetch('/api/pasaporte?list=1', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      unidades?: UnidadProduccionRecord[];
+      animales?: AnimalRecord[];
+      lotes?: LoteCultivoRecord[];
+      eventos?: EventoTrazabilidadRecord[];
+      evidenciasCount?: number;
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || `Error del servidor (${res.status}) al consultar Turso.`);
+    }
+    unidades = payload.unidades ?? [];
+    animales = payload.animales ?? [];
+    lotes = payload.lotes ?? [];
+    eventos = payload.eventos ?? [];
+    evidenciasCount = payload.evidenciasCount ?? 0;
+  } catch (err) {
+    serverError =
+      err instanceof Error ? err.message : 'No se pudo conectar con la base de datos Turso.';
+  }
+
+  const session = appState.currentSession;
+  const activeUnit =
+    unidades.find((u) => u.id === (session?.unidadId || appState.activeUnidadId)) ??
+    unidades[0] ??
+    (session?.finca
+      ? ({
+          id: session.unidadId || appState.activeUnidadId,
+          nombre: session.finca,
+          municipio: session.ubicacion || 'Venezuela',
+          codigo_estado: 'VE',
+          vocacion: 'MIXTA',
+          propietario_nombre: session.nombre,
+          created_at: '',
+          updated_at: '',
+        } as UnidadProduccionRecord)
+      : null);
+
+  const sortedEventos = [...eventos]
+    .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+    .slice(0, 6);
+
+  const syncedCount = eventos.length;
+  const pendingCount = 0;
   const enRetiroCount = animales.filter((a) => a.estado_sanitario === 'EN_RETIRO').length;
   const totalTrazabilidad = animales.length + lotes.length;
   const speciesMap = new Map(SPECIES_CATALOG.map((s) => [s.code, s]));
@@ -191,6 +230,13 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
 
   container.innerHTML = `
     <div class="space-y-5 sm:space-y-6">
+      ${
+        serverError
+          ? `<div class="rounded-2xl p-4 bg-red-50/95 border border-red-200 text-red-900 text-xs sm:text-sm font-semibold">
+              ⚠️ Error de conexión con Turso: ${escapeHtml(serverError)}
+            </div>`
+          : ''
+      }
       <!-- Cabecera de Unidad Productiva -->
       <section class="glass-card rounded-3xl p-4 sm:p-6 relative overflow-hidden">
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -338,8 +384,8 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
             </span>
           </div>
           <div class="min-w-0">
-            <p class="text-[11px] font-semibold text-[#556159] truncate">Evidencias Locales</p>
-            <p class="mt-0.5 text-2xl sm:text-3xl font-bold text-[#1B4332] font-mono leading-tight">${evidencias.length}</p>
+            <p class="text-[11px] font-semibold text-[#556159] truncate">Evidencias en R2</p>
+            <p class="mt-0.5 text-2xl sm:text-3xl font-bold text-[#1B4332] font-mono leading-tight">${evidenciasCount}</p>
             <p class="mt-1 text-[11px] text-[#556159] truncate">
               ${eventos.length} bloques Hash-Chain
             </p>
@@ -478,19 +524,12 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
               <div class="md:hidden space-y-2.5">
                 ${sortedEventos
                   .map((ev: EventoTrazabilidadRecord) => {
-                    const queueEntry = colaMap.get(ev.event_id);
-                    const hasPayload = Boolean(queueEntry?.payload_cbor_b64);
-                    const isSynced = queueEntry?.status === 'SYNCED';
                     return `
                       <div class="p-3.5 rounded-2xl bg-white/65 border border-white/75 space-y-2">
                         <div class="flex items-center justify-between gap-2">
                           <span class="font-mono text-xs font-bold text-[#1B4332]">#${ev.seq} · ${escapeHtml(ev.entidad_tipo)}</span>
-                          <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            isSynced
-                              ? 'bg-emerald-500/15 text-emerald-900'
-                              : 'bg-amber-500/18 text-amber-900'
-                          }">
-                            ${escapeHtml(queueEntry?.status ?? 'LOCAL')}
+                          <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">
+                            TURSO
                           </span>
                         </div>
                         <p class="text-xs text-[#1F2421] leading-snug break-words">
@@ -499,11 +538,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                         </p>
                         <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1B4332]/8">
                           <span class="font-mono text-[11px] text-[#556159]">SHA: ${escapeHtml(shortHash(ev.event_hash, 8))}</span>
-                          ${
-                            hasPayload
-                              ? `<button type="button" data-audit-payload="${escapeHtml(queueEntry?.payload_cbor_b64)}" class="px-3 py-1 rounded-full bg-[#1B4332]/10 text-[#1B4332] hover:bg-[#1B4332] hover:text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer">Auditar</button>`
-                              : `<span class="text-xs text-[#9CA3AF]">—</span>`
-                          }
+                          <a href="/v/${encodeURIComponent(ev.entidad_id)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1 rounded-full bg-[#1B4332]/10 text-[#1B4332] hover:bg-[#1B4332] hover:text-white text-xs font-semibold transition-all duration-200 active:scale-[0.98]">Ver Pasaporte</a>
                         </div>
                       </div>
                     `;
@@ -519,16 +554,13 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                       <th class="py-2.5 pr-3">Seq / Tipo</th>
                       <th class="py-2.5 pr-3">Categoría y Detalle</th>
                       <th class="py-2.5 pr-3">Event Hash (SHA-256)</th>
-                      <th class="py-2.5 pr-3">Sync</th>
+                      <th class="py-2.5 pr-3">Estado</th>
                       <th class="py-2.5 text-right">Acción</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[#1B4332]/8">
                     ${sortedEventos
                       .map((ev: EventoTrazabilidadRecord) => {
-                        const queueEntry = colaMap.get(ev.event_id);
-                        const hasPayload = Boolean(queueEntry?.payload_cbor_b64);
-                        const isSynced = queueEntry?.status === 'SYNCED';
                         return `
                           <tr class="hover:bg-white/45 transition-colors">
                             <td class="py-2.5 pr-3 font-mono font-semibold text-[#1B4332] whitespace-nowrap">#${ev.seq} · ${escapeHtml(ev.entidad_tipo)}</td>
@@ -538,20 +570,12 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                             </td>
                             <td class="py-2.5 pr-3 font-mono text-[#556159] whitespace-nowrap">${escapeHtml(shortHash(ev.event_hash, 8))}</td>
                             <td class="py-2.5 pr-3 whitespace-nowrap">
-                              <span class="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
-                                isSynced
-                                  ? 'bg-emerald-500/15 text-emerald-900'
-                                  : 'bg-amber-500/18 text-amber-900'
-                              }">
-                                ${escapeHtml(queueEntry?.status ?? 'LOCAL')}
+                              <span class="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900">
+                                TURSO
                               </span>
                             </td>
                             <td class="py-2.5 text-right whitespace-nowrap">
-                              ${
-                                hasPayload
-                                  ? `<button type="button" data-audit-payload="${escapeHtml(queueEntry?.payload_cbor_b64)}" class="px-3 py-1 rounded-full bg-[#1B4332]/10 text-[#1B4332] hover:bg-[#1B4332] hover:text-white font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer">Auditar</button>`
-                                  : `<span class="text-[#9CA3AF]">—</span>`
-                              }
+                              <a href="/v/${encodeURIComponent(ev.entidad_id)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1 rounded-full bg-[#1B4332]/10 text-[#1B4332] hover:bg-[#1B4332] hover:text-white font-semibold transition-all duration-200 active:scale-[0.98]">Ver Pasaporte</a>
                             </td>
                           </tr>
                         `;
