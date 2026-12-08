@@ -1,4 +1,6 @@
 import { createClient, type Client } from '@libsql/client';
+import handleEquipoRequest from '../src/server/equipoHandler.js';
+import handleIaRequest from '../src/server/iaHandler.js';
 import handlePagosRequest from '../src/server/pagosHandler.js';
 import {
   enforceRateLimit,
@@ -118,6 +120,8 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN subscription_cycle TEXT`,
     `ALTER TABLE usuarios ADD COLUMN subscription_expires_at TEXT`,
     `ALTER TABLE usuarios ADD COLUMN promo_months_used INTEGER DEFAULT 0`,
+    `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -237,12 +241,28 @@ export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
 ): Promise<void> {
-  // Delegación interna para /api/pagos (rewrite en vercel.json -> mantiene <= 12 Serverless Functions en Vercel Hobby)
+  // Delegación interna para /api/pagos, /api/equipo y /api/ia (mantiene <= 12 Serverless Functions en Vercel Hobby)
   const isPagosRoute =
     extractQueryParam(req, '__pagos') === '1' ||
     Boolean(req.url && /^\/api\/pagos(\?|$|\/)/i.test(req.url));
   if (isPagosRoute) {
     await handlePagosRequest(req, res);
+    return;
+  }
+
+  const isEquipoRoute =
+    extractQueryParam(req, '__equipo') === '1' ||
+    Boolean(req.url && /^\/api\/equipo(\?|$|\/)/i.test(req.url));
+  if (isEquipoRoute) {
+    await handleEquipoRequest(req, res);
+    return;
+  }
+
+  const isIaRoute =
+    extractQueryParam(req, '__ia') === '1' ||
+    Boolean(req.url && /^\/api\/ia(\?|$|\/)/i.test(req.url));
+  if (isIaRoute) {
+    await handleIaRequest(req, res);
     return;
   }
 
@@ -898,7 +918,9 @@ export default async function handler(
                      descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
                      unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
                      entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
-                     subscription_cycle, subscription_expires_at, COALESCE(promo_months_used, 0) AS promo_months_used
+                     subscription_cycle, subscription_expires_at,
+                     COALESCE(promo_months_used, 0) AS promo_months_used,
+                     farm_owner_id, team_role
               FROM usuarios
               WHERE LOWER(email) = ?
               LIMIT 1`,
@@ -911,10 +933,40 @@ export default async function handler(
       }
 
       const row = profileRes.rows[0];
-      const resolvedLat = parseFiniteCoord(row.latitud, row.latitude);
-      const resolvedLng = parseFiniteCoord(row.longitud, row.longitude);
-      const resolvedEntity = normalizeEntityType(row.entity_type);
-      const resolvedPlan = normalizePlanTierForEntity(row.plan_tier, resolvedEntity);
+      let effectiveRow: Record<string, unknown> = row as Record<string, unknown>;
+      const farmOwnerId = row.farm_owner_id ? String(row.farm_owner_id).trim() : '';
+      if (farmOwnerId) {
+        const ownerRes = await client.execute({
+          sql: `SELECT finca, ubicacion, empresa_slug, logo_empresa_url, unidad_id,
+                       latitud, longitud, latitude, longitude, ubicacion_publica,
+                       entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+                       subscription_cycle, subscription_expires_at,
+                       COALESCE(promo_months_used, 0) AS promo_months_used
+                FROM usuarios WHERE id = ? LIMIT 1`,
+          args: [farmOwnerId],
+        });
+        if (ownerRes.rows.length > 0) {
+          const parent = ownerRes.rows[0] as Record<string, unknown>;
+          effectiveRow = {
+            ...effectiveRow,
+            finca: parent.finca ?? row.finca,
+            ubicacion: parent.ubicacion ?? row.ubicacion,
+            empresa_slug: parent.empresa_slug ?? row.empresa_slug,
+            logo_empresa_url: parent.logo_empresa_url ?? row.logo_empresa_url,
+            unidad_id: parent.unidad_id ?? row.unidad_id,
+            entity_type: parent.entity_type ?? row.entity_type,
+            plan_tier: parent.plan_tier ?? row.plan_tier,
+            subscription_cycle: parent.subscription_cycle ?? row.subscription_cycle,
+            subscription_expires_at: parent.subscription_expires_at ?? row.subscription_expires_at,
+            promo_months_used: parent.promo_months_used ?? row.promo_months_used,
+          };
+        }
+      }
+
+      const resolvedLat = parseFiniteCoord(effectiveRow.latitud, effectiveRow.latitude);
+      const resolvedLng = parseFiniteCoord(effectiveRow.longitud, effectiveRow.longitude);
+      const resolvedEntity = normalizeEntityType(effectiveRow.entity_type);
+      const resolvedPlan = normalizePlanTierForEntity(effectiveRow.plan_tier, resolvedEntity);
 
       res.status(200).json({
         ok: true,
@@ -924,29 +976,31 @@ export default async function handler(
           email: String(row.email),
           nombre: row.nombre ? String(row.nombre) : '',
           rol: row.rol ? String(row.rol) : 'PRODUCTOR',
-          finca: row.finca ? String(row.finca) : null,
-          ubicacion: row.ubicacion ? String(row.ubicacion) : null,
+          finca: effectiveRow.finca ? String(effectiveRow.finca) : null,
+          ubicacion: effectiveRow.ubicacion ? String(effectiveRow.ubicacion) : null,
           telefono: row.telefono ? String(row.telefono) : null,
           correo_contacto: row.correo_contacto ? String(row.correo_contacto) : null,
           sitio_web: row.sitio_web ? String(row.sitio_web) : null,
           descripcion_empresa: row.descripcion_empresa ? String(row.descripcion_empresa) : null,
-          empresa_slug: row.empresa_slug ? String(row.empresa_slug) : null,
-          logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url) : null,
+          empresa_slug: effectiveRow.empresa_slug ? String(effectiveRow.empresa_slug) : null,
+          logo_empresa_url: effectiveRow.logo_empresa_url ? String(effectiveRow.logo_empresa_url) : null,
           rol_unidad: row.rol_unidad ? String(row.rol_unidad) : null,
-          unidad_id: row.unidad_id ? String(row.unidad_id) : null,
+          unidad_id: effectiveRow.unidad_id ? String(effectiveRow.unidad_id) : null,
           latitud: resolvedLat,
           longitud: resolvedLng,
           latitude: resolvedLat,
           longitude: resolvedLng,
-          ubicacion_publica: Number(row.ubicacion_publica ?? 0) === 1 ? 1 : 0,
+          ubicacion_publica: Number(effectiveRow.ubicacion_publica ?? 0) === 1 ? 1 : 0,
           entity_type: resolvedEntity,
           plan_tier: resolvedPlan,
-          codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario) : null,
-          rif: row.rif ? String(row.rif) : null,
-          sector_industrial: row.sector_industrial ? String(row.sector_industrial) : null,
-          subscription_cycle: row.subscription_cycle ? String(row.subscription_cycle) : null,
-          subscription_expires_at: row.subscription_expires_at ? String(row.subscription_expires_at) : null,
-          promo_months_used: Number(row.promo_months_used ?? 0) || 0,
+          codigo_sanitario: effectiveRow.codigo_sanitario ? String(effectiveRow.codigo_sanitario) : null,
+          rif: effectiveRow.rif ? String(effectiveRow.rif) : null,
+          sector_industrial: effectiveRow.sector_industrial ? String(effectiveRow.sector_industrial) : null,
+          subscription_cycle: effectiveRow.subscription_cycle ? String(effectiveRow.subscription_cycle) : null,
+          subscription_expires_at: effectiveRow.subscription_expires_at ? String(effectiveRow.subscription_expires_at) : null,
+          promo_months_used: Number(effectiveRow.promo_months_used ?? 0) || 0,
+          farm_owner_id: farmOwnerId || null,
+          team_role: row.team_role ? String(row.team_role) : null,
         },
       });
       return;
@@ -964,7 +1018,12 @@ export default async function handler(
               FROM usuarios
               WHERE empresa_slug IS NOT NULL AND TRIM(empresa_slug) != ''
                 AND finca IS NOT NULL AND TRIM(finca) != ''
-              ORDER BY updated_at DESC
+                AND (farm_owner_id IS NULL OR TRIM(farm_owner_id) = '')
+              ORDER BY CASE
+                WHEN UPPER(COALESCE(plan_tier, 'SEMILLA')) IN ('HACIENDA_ULTRA', 'AGROINDUSTRIA_B2B') THEN 0
+                WHEN UPPER(COALESCE(plan_tier, 'SEMILLA')) = 'FINCA_PRO' THEN 1
+                ELSE 2
+              END, updated_at DESC
               LIMIT 40`,
         args: [],
       });

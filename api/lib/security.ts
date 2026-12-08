@@ -232,7 +232,7 @@ export async function verifyStrictResourceOwnership(params: {
   if (email || actorUserId) {
     try {
       const lookup = await params.client.execute({
-        sql: `SELECT id, email, rol, unidad_id
+        sql: `SELECT id, email, rol, unidad_id, farm_owner_id
               FROM usuarios
               WHERE (LOWER(email) = ? AND ? != '')
                  OR (id = ? AND ? != '')
@@ -244,6 +244,18 @@ export async function verifyStrictResourceOwnership(params: {
         dbUserEmail = String(lookup.rows[0].email ?? '').trim().toLowerCase();
         dbRol = String(lookup.rows[0].rol ?? '').trim().toUpperCase();
         dbUnidadId = lookup.rows[0].unidad_id ? String(lookup.rows[0].unidad_id) : null;
+        const farmOwnerId = lookup.rows[0].farm_owner_id
+          ? String(lookup.rows[0].farm_owner_id).trim()
+          : '';
+        if (farmOwnerId && !dbUnidadId) {
+          const parentRes = await params.client.execute({
+            sql: `SELECT unidad_id FROM usuarios WHERE id = ? LIMIT 1`,
+            args: [farmOwnerId],
+          });
+          if (parentRes.rows[0]?.unidad_id) {
+            dbUnidadId = String(parentRes.rows[0].unidad_id);
+          }
+        }
       }
     } catch {
       // Continuar a validación estricta
@@ -385,7 +397,36 @@ export function extensionForMime(mime: string): string {
 // ============================================================================
 
 export type EntityType = 'FINCA' | 'AGROINDUSTRIA' | 'COMPRADOR';
-export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B' | 'GRATIS_COMPRADOR';
+export type PlanTier =
+  | 'SEMILLA'
+  | 'FINCA_PRO'
+  | 'HACIENDA_ULTRA'
+  | 'AGROINDUSTRIA_B2B'
+  | 'GRATIS_COMPRADOR';
+export type TeamRole = 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL';
+
+export function parseTeamRoleStrict(raw: unknown): TeamRole | null {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim().toUpperCase();
+  if (val === 'PROPIETARIO' || val === 'VETERINARIO' || val === 'CAPORAL') {
+    return val;
+  }
+  return null;
+}
+
+export function getPassportQuotaForPlan(planTier: string | null | undefined): number | null {
+  const norm = String(planTier ?? 'SEMILLA').trim().toUpperCase();
+  if (norm === 'HACIENDA_ULTRA' || norm === 'AGROINDUSTRIA_B2B') {
+    return null; // Ilimitado
+  }
+  if (norm === 'FINCA_PRO') {
+    return 50;
+  }
+  if (norm === 'GRATIS_COMPRADOR') {
+    return 0;
+  }
+  return 5; // SEMILLA
+}
 
 export function parseEntityTypeStrict(raw: unknown): EntityType | null {
   if (typeof raw !== 'string') return null;
@@ -410,6 +451,9 @@ export function normalizePlanTierForEntity(
   }
   if (entityType === 'AGROINDUSTRIA') {
     return 'AGROINDUSTRIA_B2B';
+  }
+  if (val === 'HACIENDA_ULTRA') {
+    return 'HACIENDA_ULTRA';
   }
   if (val === 'FINCA_PRO') {
     return 'FINCA_PRO';

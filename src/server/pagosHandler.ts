@@ -34,7 +34,7 @@ interface VercelResponseLike {
 
 export type PaymentMethodType = 'BANK_TRANSFER' | 'BINANCE_USDT';
 export type BillingCycle = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
-export type PaidPlanTier = 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
+export type PaidPlanTier = 'FINCA_PRO' | 'HACIENDA_ULTRA' | 'AGROINDUSTRIA_B2B';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 interface PagosPostBody {
@@ -118,7 +118,8 @@ export function computeServerSubscriptionPricing(
   cycleMonths: number;
   promoMonthsApplied: number;
 } {
-  const baseMonthly = planTier === 'AGROINDUSTRIA_B2B' ? 80 : 20;
+  const baseMonthly =
+    planTier === 'AGROINDUSTRIA_B2B' ? 80 : planTier === 'HACIENDA_ULTRA' ? 45 : 20;
   const remainingPromo = Math.max(0, 3 - Math.max(0, Math.floor(promoMonthsUsed || 0)));
 
   if (billingCycle === 'MONTHLY') {
@@ -614,10 +615,14 @@ export default async function handler(
       const referenceCode = sanitizeText(body.reference_code, 120);
       const receiptUrl = sanitizeReceiptUrl(body.receipt_url);
 
-      if (rawPlan !== 'FINCA_PRO' && rawPlan !== 'AGROINDUSTRIA_B2B') {
+      if (
+        rawPlan !== 'FINCA_PRO' &&
+        rawPlan !== 'HACIENDA_ULTRA' &&
+        rawPlan !== 'AGROINDUSTRIA_B2B'
+      ) {
         res.status(400).json({
           ok: false,
-          error: 'Plan inválido. Solo FINCA_PRO o AGROINDUSTRIA_B2B requieren pago.',
+          error: 'Plan inválido. Solo FINCA_PRO, HACIENDA_ULTRA o AGROINDUSTRIA_B2B requieren pago.',
         });
         return;
       }
@@ -889,6 +894,7 @@ export default async function handler(
         newPromoUsed = Math.min(3, currentPromo + promoDelta);
 
         if (userRes.rows.length > 0) {
+          const ownerDbId = String(userRes.rows[0].id);
           await client.execute({
             sql: `UPDATE usuarios
                   SET plan_tier = ?,
@@ -903,9 +909,20 @@ export default async function handler(
               newExpiresAt,
               newPromoUsed,
               nowIso,
-              String(userRes.rows[0].id),
+              ownerDbId,
             ],
           });
+          // Sincronizar plan_tier en subcuentas del equipo si existen
+          try {
+            await client.execute({
+              sql: `UPDATE usuarios
+                    SET plan_tier = ?, subscription_expires_at = ?, updated_at = ?
+                    WHERE farm_owner_id = ?`,
+              args: [targetPlan, newExpiresAt, nowIso, ownerDbId],
+            });
+          } catch {
+            // Columna farm_owner_id opcional
+          }
         }
       }
 

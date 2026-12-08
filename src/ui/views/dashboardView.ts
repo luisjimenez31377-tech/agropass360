@@ -13,12 +13,16 @@ import {
   hasNativeWebNfc,
   sharePassportDirect,
 } from '../shareNfcHelper';
+import { openDossierPdfModal } from '../dossierPdfHelper';
+import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
+import { renderUltraUpgradeCardHtml } from '../plansSection';
 import {
   appState,
   buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
   isEffectivelyOnline,
+  isHaciendaUltraSession,
   notifyState,
   pushToast,
   shortHash,
@@ -575,6 +579,66 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
   const enRetiroCount = animales.filter((a) => a.estado_sanitario === 'EN_RETIRO').length;
   const totalTrazabilidad = animales.length + lotes.length;
   const speciesMap = new Map(SPECIES_CATALOG.map((s) => [s.code, s]));
+  const hasUltra = isHaciendaUltraSession(session);
+  const isCaporalRole = session?.teamRole === 'CAPORAL' && session?.rol !== 'SUPER_ADMIN';
+
+  interface FarmAlertItem {
+    severity: 'WARNING' | 'INFO';
+    kind: string;
+    title: string;
+    detail: string;
+  }
+  const farmAlerts: FarmAlertItem[] = [];
+  const nowMs = Date.now();
+  for (const a of animales) {
+    if (a.estado_sanitario === 'EN_RETIRO') {
+      farmAlerts.push({
+        severity: 'WARNING',
+        kind: 'Retiro Sanitario',
+        title: `${a.nombre || a.identificador_visual} (${a.especie})`,
+        detail: a.fecha_fin_retiro
+          ? `Período de retiro activo hasta ${a.fecha_fin_retiro}. No movilizar para faena/ordeño.`
+          : 'En retiro sanitario activo. Verificar fecha de liberación.',
+      });
+    }
+    const animalEvents = eventos.filter((ev) => ev.entidad_id === a.id);
+    const hasVacuna = animalEvents.some((ev) => ev.categoria_evento === 'VACUNA');
+    if (!hasVacuna) {
+      farmAlerts.push({
+        severity: 'INFO',
+        kind: 'Ciclo Vacunación',
+        title: `${a.nombre || a.identificador_visual} (${a.especie})`,
+        detail: 'Sin vacuna encadenada registrada. Programa esquema preventivo (Aftosa / Clostridial).',
+      });
+    }
+    if (a.proposito === 'CRIA' || a.sexo === 'H') {
+      farmAlerts.push({
+        severity: 'INFO',
+        kind: 'Control Reproductivo',
+        title: `${a.nombre || a.identificador_visual} (${a.raza})`,
+        detail: `Ciclo reproductivo / seguimiento de gestación (${a.proposito}).`,
+      });
+    }
+  }
+  for (const l of lotes) {
+    if (l.fecha_cosecha_estimada) {
+      const harvestMs = Date.parse(l.fecha_cosecha_estimada);
+      if (Number.isFinite(harvestMs)) {
+        const diffDays = Math.ceil((harvestMs - nowMs) / (1000 * 60 * 60 * 24));
+        if (diffDays <= 20) {
+          farmAlerts.push({
+            severity: diffDays <= 5 ? 'WARNING' : 'INFO',
+            kind: 'Cosecha / Ciclo Agrícola',
+            title: `${l.rubro} (${l.codigo_lote})`,
+            detail:
+              diffDays < 0
+                ? `Fecha estimada de cosecha superada (${l.fecha_cosecha_estimada}). Actualiza estado a COSECHADO.`
+                : `Cosecha estimada en ${diffDays} día(s) (${l.fecha_cosecha_estimada}).`,
+          });
+        }
+      }
+    }
+  }
 
   const bcvFormatted = appState.bcvRate.toLocaleString('es-VE', {
     minimumFractionDigits: 2,
@@ -625,6 +689,13 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
               class="agro-btn-leather w-full sm:w-auto active:scale-[0.98] transition-all duration-200"
             >
               <span>Auditar QR / NFC</span>
+            </button>
+            <button
+              type="button"
+              id="btn-dashboard-consolidated-dossier"
+              class="agro-btn-secondary w-full sm:w-auto active:scale-[0.98] transition-all duration-200 text-xs"
+            >
+              <span>📄 Dossier PDF Hacienda</span>
             </button>
           </div>
         </div>
@@ -746,6 +817,66 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
         </div>
       </section>
 
+      <!-- Alertas Sanitarias y Reproductivas (Exclusivo Hacienda Ultra IA) -->
+      ${
+        hasUltra
+          ? `
+        <section class="glass-card p-4 sm:p-5 space-y-3 border-l-4 border-l-[#D4AF37]">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full bg-[#D4AF37]/20 text-[#7F4F24] border border-[#D4AF37]/50">
+                Hacienda Ultra IA
+              </span>
+              <h3 class="text-sm sm:text-base font-bold text-[#1B4332]">Alertas Sanitarias y Reproductivas</h3>
+            </div>
+            <span class="text-xs font-mono font-semibold text-[#1B4332] bg-[#E9F2EC] px-2.5 py-0.5 rounded-full">
+              ${farmAlerts.length} ${farmAlerts.length === 1 ? 'alerta' : 'alertas'}
+            </span>
+          </div>
+          ${
+            farmAlerts.length === 0
+              ? `<p class="text-xs text-[#556159] py-3 px-4 rounded-2xl bg-white/70 border border-slate-200">
+                  ✔ Todo el rebaño y los lotes están al día en vacunación, retiro sanitario y ciclos productivos.
+                </p>`
+              : `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  ${farmAlerts
+                    .slice(0, 6)
+                    .map(
+                      (al) => `
+                        <div class="p-3 rounded-2xl border ${
+                          al.severity === 'WARNING'
+                            ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                            : 'bg-white/85 border-slate-200 text-slate-800'
+                        } space-y-1">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                              al.severity === 'WARNING'
+                                ? 'bg-amber-200 text-amber-950'
+                                : 'bg-[#1B4332]/10 text-[#1B4332]'
+                            }">${escapeHtml(al.kind)}</span>
+                            <span class="text-xs font-bold truncate">${escapeHtml(al.title)}</span>
+                          </div>
+                          <p class="text-[11px] leading-snug opacity-90">${escapeHtml(al.detail)}</p>
+                        </div>
+                      `,
+                    )
+                    .join('')}
+                </div>`
+          }
+        </section>
+      `
+          : `
+        <section>
+          ${renderUltraUpgradeCardHtml({
+            featureTitle: 'Alertas Sanitarias / Reproductivas y Dossier PDF Exportable',
+            featureDescription:
+              'Recibe recordatorios automáticos por ciclo de vacunación, períodos de retiro, cosecha y exporta dossiers PDF con tu logo y sello criptográfico.',
+            compact: true,
+          })}
+        </section>
+      `
+      }
+
       <!-- Listados Recientes -->
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
         <!-- Animales y Lotes Pecuarios -->
@@ -811,21 +942,33 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               </button>
                               <button
                                 type="button"
+                                data-dossier-tipo="ANIMAL"
+                                data-dossier-id="${escapeHtml(animal.id)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-[#F1F5F2] border border-[#D4AF37]/60 text-[#7F4F24] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📄 Dossier PDF</span>
+                              </button>
+                              <button
+                                type="button"
                                 data-edit-tipo="ANIMAL"
                                 data-edit-id="${escapeHtml(animal.id)}"
                                 class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                               >
                                 <span>✏️ Editar</span>
                               </button>
-                              <button
-                                type="button"
-                                data-delete-tipo="ANIMAL"
-                                data-delete-id="${escapeHtml(animal.id)}"
-                                data-delete-label="${escapeHtml(displayTitle)}"
-                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                              >
-                                <span>🗑️ Eliminar</span>
-                              </button>
+                              ${
+                                isCaporalRole
+                                  ? ''
+                                  : `<button
+                                      type="button"
+                                      data-delete-tipo="ANIMAL"
+                                      data-delete-id="${escapeHtml(animal.id)}"
+                                      data-delete-label="${escapeHtml(displayTitle)}"
+                                      class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                                    >
+                                      <span>🗑️ Eliminar</span>
+                                    </button>`
+                              }
                             </div>
                           </div>
                           <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
@@ -915,21 +1058,33 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                               </button>
                               <button
                                 type="button"
+                                data-dossier-tipo="LOTE"
+                                data-dossier-id="${escapeHtml(lote.id)}"
+                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-[#F1F5F2] border border-[#D4AF37]/60 text-[#7F4F24] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                              >
+                                <span>📄 Dossier PDF</span>
+                              </button>
+                              <button
+                                type="button"
                                 data-edit-tipo="LOTE"
                                 data-edit-id="${escapeHtml(lote.id)}"
                                 class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-emerald-50 border border-[#143022]/20 text-[#143022] text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                               >
                                 <span>✏️ Editar</span>
                               </button>
-                              <button
-                                type="button"
-                                data-delete-tipo="LOTE"
-                                data-delete-id="${escapeHtml(lote.id)}"
-                                data-delete-label="${escapeHtml(displayTitle)}"
-                                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
-                              >
-                                <span>🗑️ Eliminar</span>
-                              </button>
+                              ${
+                                isCaporalRole
+                                  ? ''
+                                  : `<button
+                                      type="button"
+                                      data-delete-tipo="LOTE"
+                                      data-delete-id="${escapeHtml(lote.id)}"
+                                      data-delete-label="${escapeHtml(displayTitle)}"
+                                      class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                                    >
+                                      <span>🗑️ Eliminar</span>
+                                    </button>`
+                              }
                             </div>
                           </div>
                           <div data-nfc-panel="${escapeHtml(nfcKey)}" class="hidden pt-2.5 border-t border-[#143022]/10 space-y-2">
@@ -1127,6 +1282,62 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       e.preventDefault();
       const key = btn.dataset.nfcPanelKey ?? '';
       void recibirPorNfc((msg, tone) => setCardNfcStatus(key, msg, tone));
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-upgrade-ultra]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void openPaymentCheckoutModal({
+        planTier: 'HACIENDA_ULTRA',
+        billingCycle: 'MONTHLY',
+        promoMonthsUsed: session?.promoMonthsUsed ?? 0,
+        onSubmitted: () => void renderDashboardView(container),
+      });
+    });
+  });
+
+  container.querySelector('#btn-dashboard-consolidated-dossier')?.addEventListener('click', () => {
+    if (!hasUltra) {
+      pushToast('El Dossier PDF exportable está disponible en Hacienda Ultra IA.', 'info');
+      void openPaymentCheckoutModal({
+        planTier: 'HACIENDA_ULTRA',
+        billingCycle: 'MONTHLY',
+        promoMonthsUsed: session?.promoMonthsUsed ?? 0,
+        onSubmitted: () => void renderDashboardView(container),
+      });
+      return;
+    }
+    void openDossierPdfModal({
+      mode: 'consolidated',
+      animales,
+      lotes,
+      eventos,
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-dossier-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!hasUltra) {
+        pushToast('El Dossier PDF con logo y sello criptográfico está disponible en Hacienda Ultra IA.', 'info');
+        void openPaymentCheckoutModal({
+          planTier: 'HACIENDA_ULTRA',
+          billingCycle: 'MONTHLY',
+          promoMonthsUsed: session?.promoMonthsUsed ?? 0,
+          onSubmitted: () => void renderDashboardView(container),
+        });
+        return;
+      }
+      const id = btn.dataset.dossierId ?? '';
+      const tipo = btn.dataset.dossierTipo as 'ANIMAL' | 'LOTE';
+      if (tipo === 'ANIMAL') {
+        const animal = animales.find((x) => x.id === id);
+        if (!animal) return;
+        void openDossierPdfModal({ mode: 'single', tipo: 'ANIMAL', animal, eventos });
+      } else {
+        const lote = lotes.find((x) => x.id === id);
+        if (!lote) return;
+        void openDossierPdfModal({ mode: 'single', tipo: 'LOTE', lote, eventos });
+      }
     });
   });
 

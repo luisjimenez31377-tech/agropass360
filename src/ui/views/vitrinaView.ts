@@ -25,6 +25,7 @@ interface VitrinaEmpresaItem {
   latitud?: number | null;
   longitud?: number | null;
   entity_type?: string;
+  plan_tier?: string;
 }
 
 interface VitrinaAnimalItem {
@@ -274,9 +275,18 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
                     </div>`
               }
               <div class="min-w-0">
-                <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-900">
-                  ✔ Verificado por AgroPass 360
-                </span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-900">
+                    ✔ Verificado por AgroPass 360
+                  </span>
+                  ${
+                    emp.plan_tier === 'HACIENDA_ULTRA'
+                      ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#7F4F24] border border-[#D4AF37]/60">👑 Top Vitrina · Hacienda Ultra IA</span>`
+                      : emp.plan_tier === 'FINCA_PRO'
+                        ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-[#1B4332]/10 text-[#1B4332]">⭐ Finca Verificada Pro</span>`
+                        : ''
+                  }
+                </div>
                 <h3 class="mt-1 text-xl font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</h3>
                 <p class="text-xs font-semibold text-[#1B4332]">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
                 ${emp.descripcion_empresa ? `<p class="mt-1 text-xs text-[#556159]">${escapeHtml(emp.descripcion_empresa)}</p>` : ''}
@@ -628,7 +638,14 @@ export async function renderVitrinaView(container: HTMLElement): Promise<void> {
                                   </div>`
                             }
                             <div class="min-w-0">
-                              <span class="text-[10px] font-bold uppercase text-emerald-800">${emp.entity_type === 'AGROINDUSTRIA' ? '🏭 Agroindustria B2B' : '🚜 Finca Verificada'}</span>
+                              <div class="flex flex-wrap items-center gap-1">
+                                <span class="text-[10px] font-bold uppercase text-emerald-800">${emp.entity_type === 'AGROINDUSTRIA' ? '🏭 Agroindustria B2B' : '🚜 Finca Verificada'}</span>
+                                ${
+                                  emp.plan_tier === 'HACIENDA_ULTRA'
+                                    ? `<span class="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#7F4F24] border border-[#D4AF37]/50">👑 Top Vitrina</span>`
+                                    : ''
+                                }
+                              </div>
                               <p class="text-sm font-bold text-[#143022] truncate">${escapeHtml(emp.finca)}</p>
                               <p class="text-[11px] text-[#556159] truncate">📍 ${escapeHtml(emp.ubicacion || 'Venezuela')}</p>
                             </div>

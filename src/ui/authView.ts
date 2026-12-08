@@ -1498,7 +1498,14 @@ export async function mountAuthView(
     root.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const plan = btn.dataset.selectPlan as PlanTier;
-        if (plan !== 'SEMILLA' && plan !== 'FINCA_PRO' && plan !== 'AGROINDUSTRIA_B2B') return;
+        if (
+          plan !== 'SEMILLA' &&
+          plan !== 'FINCA_PRO' &&
+          plan !== 'HACIENDA_ULTRA' &&
+          plan !== 'AGROINDUSTRIA_B2B'
+        ) {
+          return;
+        }
         if (pendingOnboarding) {
           syncOnboardingDraftFromDom();
           pendingOnboarding = {
@@ -1794,6 +1801,8 @@ export async function mountAuthView(
               logo_empresa_url?: string | null;
               rol_unidad?: string | null;
               unidad_id?: string | null;
+              farm_owner_id?: string | null;
+              team_role?: 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL' | null;
               entity_type?: EntityType | null;
               plan_tier?: PlanTier | null;
               codigo_sanitario?: string | null;
@@ -1813,6 +1822,8 @@ export async function mountAuthView(
               rol: u.rol,
               credentialId: u.id,
               unidadId: u.unidad_id || appState.activeUnidadId,
+              farmOwnerId: u.farm_owner_id ?? null,
+              teamRole: u.team_role ?? null,
               entityType: resolvedEntity,
               planTier: u.plan_tier || getDefaultPlanForEntity(resolvedEntity),
               codigoSanitario: u.codigo_sanitario || undefined,

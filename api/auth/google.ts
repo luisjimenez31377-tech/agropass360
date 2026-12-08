@@ -112,6 +112,8 @@ async function ensureUsuariosSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
     `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
     `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -291,7 +293,8 @@ export default async function handler(
       sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                    sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
                    rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
-                   entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
+                   entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+                   farm_owner_id, team_role
             FROM usuarios
             WHERE LOWER(email) = ?
             LIMIT 1`,

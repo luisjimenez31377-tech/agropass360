@@ -83,8 +83,8 @@ export const CONDITIONAL_PLANS: Record<EntityType, PlanDefinition[]> = {
       entityType: 'FINCA',
       name: 'Plan Finca Pro',
       priceUsd: 20,
-      badge: '⭐ Destacado',
-      highlighted: true,
+      badge: 'Productivo',
+      highlighted: false,
       subtitle: 'Para fincas comerciales y criadores que venden directo sin intermediarios.',
       features: [
         'Hasta 50 pasaportes digitales activos',
@@ -93,7 +93,24 @@ export const CONDITIONAL_PLANS: Record<EntityType, PlanDefinition[]> = {
         'Insignia "Finca Verificada Pro" en vitrina',
         'Analítica productiva y hasta 3 usuarios',
       ],
-      ctaLabel: 'Suscribirme a Finca Pro',
+      ctaLabel: 'Obtener Finca Pro',
+    },
+    {
+      tier: 'HACIENDA_ULTRA',
+      entityType: 'FINCA',
+      name: 'Plan Hacienda Ultra IA',
+      priceUsd: 45,
+      badge: 'Recomendado',
+      highlighted: true,
+      subtitle: 'IA agropecuaria, carga masiva CSV, alertas sanitarias, equipo multi-rol y Dossier PDF.',
+      features: [
+        'Pasaportes digitales ilimitados con firma híbrida post-cuántica',
+        'Copiloto IA Agropecuario: OCR + IA de guías sanitarias/vacunas y redactor de fichas comerciales',
+        'Alertas sanitarias y reproductivas por ciclo de vacunación/cosecha',
+        'Carga masiva de lotes por CSV / Excel con emisión simultánea de pasaportes',
+        'Hasta 10 usuarios con permisos por rol (Propietario, Veterinario, Caporal) y Dossier PDF exportable + Top Vitrina',
+      ],
+      ctaLabel: 'Obtener Hacienda Ultra IA',
     },
   ],
   AGROINDUSTRIA: [
@@ -127,6 +144,7 @@ export function getEntityLabel(entityType: EntityType): string {
 
 export function getPlanLabel(planTier: PlanTier): string {
   if (planTier === 'GRATIS_COMPRADOR') return 'Acceso 100 % Gratuito ($0)';
+  if (planTier === 'HACIENDA_ULTRA') return 'Plan Hacienda Ultra IA ($45/mes)';
   if (planTier === 'FINCA_PRO') return 'Plan Finca Pro ($20/mes)';
   if (planTier === 'AGROINDUSTRIA_B2B') return 'Plan Agroindustria / B2B ($80/mes)';
   return 'Plan Semilla ($0/mes)';
@@ -144,11 +162,12 @@ export function getDefaultPlanForEntity(entityType: EntityType): PlanTier {
 }
 
 export function calculateSubscriptionPricing(
-  planTier: 'FINCA_PRO' | 'AGROINDUSTRIA_B2B',
+  planTier: 'FINCA_PRO' | 'HACIENDA_ULTRA' | 'AGROINDUSTRIA_B2B',
   billingCycle: BillingCycle,
   promoMonthsUsed = 0,
 ): SubscriptionPricingResult {
-  const baseMonthly = planTier === 'AGROINDUSTRIA_B2B' ? 80 : 20;
+  const baseMonthly =
+    planTier === 'AGROINDUSTRIA_B2B' ? 80 : planTier === 'HACIENDA_ULTRA' ? 45 : 20;
   const remainingPromo = Math.max(0, 3 - Math.max(0, Math.floor(promoMonthsUsed || 0)));
 
   if (billingCycle === 'MONTHLY') {
@@ -242,9 +261,13 @@ export function renderConditionalPlansHtml(params: {
   const plans = CONDITIONAL_PLANS[params.entityType];
   const compact = params.mode === 'onboarding';
   const gridClass =
-    plans.length > 1
-      ? 'max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 items-stretch'
-      : 'max-w-md mx-auto grid grid-cols-1';
+    plans.length >= 3
+      ? compact
+        ? 'max-w-xl mx-auto grid grid-cols-1 gap-4'
+        : 'max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-6 items-stretch'
+      : plans.length === 2
+        ? 'max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 items-stretch'
+        : 'max-w-md mx-auto grid grid-cols-1';
   const pending = params.pendingPayment ?? null;
 
   const headline =
@@ -331,10 +354,13 @@ export function renderConditionalPlansHtml(params: {
         ${plans
           .map((plan) => {
             const isSelected = params.selectedPlan === plan.tier;
-            const isPaid = plan.tier === 'FINCA_PRO' || plan.tier === 'AGROINDUSTRIA_B2B';
+            const isPaid =
+              plan.tier === 'FINCA_PRO' ||
+              plan.tier === 'HACIENDA_ULTRA' ||
+              plan.tier === 'AGROINDUSTRIA_B2B';
             const pricing = isPaid
               ? calculateSubscriptionPricing(
-                  plan.tier as 'FINCA_PRO' | 'AGROINDUSTRIA_B2B',
+                  plan.tier as 'FINCA_PRO' | 'HACIENDA_ULTRA' | 'AGROINDUSTRIA_B2B',
                   cycle,
                   promoUsed,
                 )
@@ -349,13 +375,17 @@ export function renderConditionalPlansHtml(params: {
 
             const isFeatured = Boolean(plan.highlighted);
             const cardClasses = isFeatured
-              ? 'relative overflow-hidden bg-white rounded-3xl ring-2 ring-[#1B4332] shadow-[0_14px_38px_-14px_rgba(27,67,50,0.22)]'
-              : 'bg-white rounded-3xl border border-slate-200 shadow-xs';
+              ? 'relative overflow-hidden bg-white rounded-3xl ring-2 ring-[#1B4332] border border-[#D4AF37]/80 shadow-[0_14px_38px_-14px_rgba(27,67,50,0.24)]'
+              : isSelected
+                ? 'bg-white rounded-3xl border-2 border-[#1B4332]/50 shadow-sm'
+                : 'bg-white rounded-3xl border border-slate-200 shadow-xs';
 
             const featuredLabel =
-              plan.tier === 'FINCA_PRO'
-                ? 'Obtener Finca Pro'
-                : 'Obtener Agroindustria B2B';
+              plan.tier === 'HACIENDA_ULTRA'
+                ? 'Obtener Hacienda Ultra IA'
+                : plan.tier === 'FINCA_PRO'
+                  ? 'Obtener Finca Pro'
+                  : 'Obtener Agroindustria B2B';
 
             const ctaHtml =
               params.mode === 'perfil' && isPaid
@@ -424,8 +454,22 @@ export function renderConditionalPlansHtml(params: {
                               <span class="w-1.5 h-1.5 rounded-full bg-[#D4AF37]"></span>
                               ${hasPromoAvailable ? 'Recomendado · 25 % OFF primeros 3 meses' : 'Recomendado'}
                             </span>`
-                          : `<span class="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
-                              ${isSelected ? 'Plan actual' : 'Gratuito'}
+                          : `<span class="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-medium ${
+                              isSelected
+                                ? 'bg-[#1B4332]/10 text-[#1B4332]'
+                                : isPaid
+                                  ? 'bg-[#F1F5F2] text-[#1B4332] border border-[#1B4332]/15'
+                                  : 'bg-slate-100 text-slate-600'
+                            }">
+                              ${
+                                isSelected
+                                  ? 'Plan actual'
+                                  : isPaid
+                                    ? hasPromoAvailable
+                                      ? '25 % OFF · primeros 3 meses'
+                                      : escapeHtml(plan.badge || 'Productivo')
+                                    : 'Gratuito'
+                              }
                             </span>`
                       }
                     </div>
@@ -509,6 +553,35 @@ export function renderConditionalPlansHtml(params: {
       <p class="text-xs text-slate-500 text-center max-w-xl mx-auto">
         Métodos disponibles: Transferencia / Pago Móvil Bancario o USDT vía Binance (BEP20 / TRC20).
       </p>
+    </div>
+  `;
+}
+
+export function renderUltraUpgradeCardHtml(params: {
+  featureTitle: string;
+  featureDescription: string;
+  compact?: boolean;
+}): string {
+  const bcvEquiv = formatBs(33.75, appState.bcvRate);
+  return `
+    <div class="rounded-2xl ${params.compact ? 'p-3.5' : 'p-4 sm:p-5'} bg-white border border-[#D4AF37]/60 ring-1 ring-[#1B4332]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+      <div class="min-w-0 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-[#D4AF37]/20 text-[#7F4F24] border border-[#D4AF37]/45">
+            Disponible en Hacienda Ultra IA
+          </span>
+          <span class="text-[11px] font-mono text-slate-500">$33.75 / mes (3m promo · ${escapeHtml(bcvEquiv)})</span>
+        </div>
+        <p class="text-xs sm:text-sm font-semibold text-slate-900">${escapeHtml(params.featureTitle)}</p>
+        <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(params.featureDescription)}</p>
+      </div>
+      <button
+        type="button"
+        data-upgrade-ultra="1"
+        class="shrink-0 px-4 py-2 rounded-full bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+      >
+        Mejorar a Hacienda Ultra IA
+      </button>
     </div>
   `;
 }

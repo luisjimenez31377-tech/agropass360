@@ -50,7 +50,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export async function openPaymentCheckoutModal(params: {
-  planTier: 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
+  planTier: 'FINCA_PRO' | 'HACIENDA_ULTRA' | 'AGROINDUSTRIA_B2B';
   billingCycle: BillingCycle;
   promoMonthsUsed: number;
   onSubmitted: () => void;

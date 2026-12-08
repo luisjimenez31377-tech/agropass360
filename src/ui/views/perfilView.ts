@@ -36,6 +36,7 @@ import {
   getEntityLabel,
   getPlanLabel,
   renderConditionalPlansHtml,
+  renderUltraUpgradeCardHtml,
   SECTOR_INDUSTRIAL_OPTIONS,
   type PendingPaymentBannerInfo,
 } from '../plansSection';
@@ -47,13 +48,25 @@ import {
   hydrateSessionProfileFromTurso,
   isCompradorSession,
   isEffectivelyOnline,
+  isHaciendaUltraSession,
   pushToast,
   shortHash,
   updateActiveSession,
   type BillingCycle,
   type EntityType,
   type PlanTier,
+  type TeamRole,
 } from '../state';
+
+interface FarmTeamMemberItem {
+  id: string;
+  member_user_id: string;
+  member_email: string;
+  member_nombre: string;
+  team_role: TeamRole;
+  status: string;
+  created_at: string;
+}
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
 
@@ -63,6 +76,8 @@ let lastFaceTestResult: { ok: boolean; text: string } | null = null;
 let selectedPerfilBillingCycle: BillingCycle = 'MONTHLY';
 let cachedPendingPayment: PendingPaymentBannerInfo | null = null;
 let cachedPromoMonthsUsed = 0;
+let cachedTeamMembers: FarmTeamMemberItem[] = [];
+let cachedCanManageTeam = false;
 
 function syncLocalAccountName(email: string, nombre: string): void {
   try {
@@ -286,15 +301,23 @@ export async function renderPerfilView(
   const hasAnyBiometrics = Boolean(fpRecord || faceRecord);
   const onlineNow = isEffectivelyOnline();
 
-  // Consultar estado de pagos reportados y meses promo usados en Turso
+  // Consultar estado de pagos reportados y meses promo usados en Turso + equipo
   cachedPromoMonthsUsed = session.promoMonthsUsed ?? cachedPromoMonthsUsed;
+  const hasUltra = isHaciendaUltraSession(session);
   if (!options?.skipHydrate && onlineNow) {
     try {
-      const payRes = await fetch('/api/pagos?action=my_payments', {
-        method: 'GET',
-        cache: 'no-store',
-        headers: buildAuthHeaders(session, { Accept: 'application/json' }),
-      });
+      const [payRes, teamRes] = await Promise.all([
+        fetch('/api/pagos?action=my_payments', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: buildAuthHeaders(session, { Accept: 'application/json' }),
+        }),
+        fetch('/api/equipo', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: buildAuthHeaders(session, { Accept: 'application/json' }),
+        }),
+      ]);
       const payData = (await payRes.json()) as {
         ok?: boolean;
         promo_months_used?: number;
@@ -306,6 +329,17 @@ export async function renderPerfilView(
         }
         cachedPendingPayment =
           (payData.payments ?? []).find((p) => p.status === 'PENDING') ?? null;
+      }
+      if (teamRes.ok) {
+        const teamData = (await teamRes.json()) as {
+          ok?: boolean;
+          can_manage_team?: boolean;
+          members?: FarmTeamMemberItem[];
+        };
+        if (teamData.ok) {
+          cachedTeamMembers = teamData.members ?? [];
+          cachedCanManageTeam = Boolean(teamData.can_manage_team);
+        }
       }
     } catch {
       // ignore offline/dev error
@@ -710,8 +744,22 @@ export async function renderPerfilView(
               />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Descripción Comercial (opcional)</label>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <label class="block text-xs font-semibold text-[#5C645E]">Descripción Comercial (opcional)</label>
+                <button
+                  type="button"
+                  id="btn-perfil-ia-descripcion"
+                  class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full border transition cursor-pointer ${
+                    hasUltra
+                      ? 'bg-[#F1F5F2] text-[#1B4332] border-[#D4AF37]/60 hover:bg-[#1B4332] hover:text-white'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }"
+                >
+                  ${hasUltra ? '✨ Redactar con IA' : '✨ IA (Hacienda Ultra)'}
+                </button>
+              </div>
               <input
+                id="input-perfil-descripcion-empresa"
                 name="descripcion_empresa"
                 type="text"
                 value="${escapeHtml(descripcionActual)}"
@@ -771,6 +819,91 @@ export async function renderPerfilView(
             </button>
           </div>
         </form>
+      </section>
+
+      <!-- Bloque 1.25: Gestión de Equipo / Subcuentas de Hacienda (Hasta 10 Usuarios — Hacienda Ultra IA) -->
+      <section class="agro-card p-5 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-2.5 py-0.5 rounded-full">
+              Equipo y Roles de Hacienda
+            </span>
+            <h3 class="mt-1.5 text-lg font-bold text-[#1B4332]">👥 Subcuentas de Trabajo (${cachedTeamMembers.length} / 10)</h3>
+            <p class="text-xs text-[#5C645E]">
+              Asigna acceso controlado bajo el mismo inventario (<span class="font-mono">owner_id</span>) para <strong>Propietario</strong>, <strong>Veterinario</strong> y <strong>Caporal</strong>.
+            </p>
+          </div>
+        </div>
+
+        ${
+          !hasUltra
+            ? renderUltraUpgradeCardHtml({
+                featureTitle: 'Gestión de Equipo Multi-Rol (Hasta 10 Usuarios)',
+                featureDescription:
+                  'Crea subcuentas para tu Veterinario y Caporal compartiendo el inventario y las alertas sanitarias de la finca.',
+              })
+            : `
+          ${
+            session.farmOwnerId
+              ? `<div class="rounded-2xl px-4 py-3 bg-[#F1F5F2] border border-[#1B4332]/20 text-xs text-[#1B4332]">
+                  ✔ Estás conectado como subcuenta con rol <strong class="font-mono">${escapeHtml(session.teamRole || 'COLABORADOR')}</strong> vinculado a tu hacienda.
+                </div>`
+              : ''
+          }
+          ${
+            cachedCanManageTeam || !session.farmOwnerId
+              ? `
+            <form id="form-add-team-member" class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
+              <p class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">+ Invitar / Crear Subcuenta de Hacienda</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input name="member_nombre" type="text" required class="agro-input text-xs" placeholder="Nombre (ej. Dra. Ana Ruiz)" />
+                <input name="member_email" type="email" required class="agro-input text-xs" placeholder="correo@finca.com" />
+                <input name="member_password" type="password" required minlength="8" class="agro-input text-xs" placeholder="Clave inicial (min. 8)" />
+                <select name="team_role" class="agro-input text-xs font-semibold">
+                  <option value="VETERINARIO">VETERINARIO (Sanidad + IA + Dossier)</option>
+                  <option value="CAPORAL">CAPORAL (Campo + Eventos)</option>
+                  <option value="PROPIETARIO">PROPIETARIO (Acceso Total)</option>
+                </select>
+              </div>
+              <div class="flex justify-end">
+                <button type="submit" class="agro-btn-primary text-xs">➕ Agregar Colaborador (${cachedTeamMembers.length}/10)</button>
+              </div>
+            </form>
+          `
+              : ''
+          }
+          <div class="space-y-2">
+            ${
+              cachedTeamMembers.length === 0
+                ? `<p class="text-xs text-[#5C645E] py-4 text-center rounded-2xl bg-[#FCFBF8] border border-dashed border-[#D5CEC0]">
+                    Aún no has agregado colaboradores a tu hacienda.
+                  </p>`
+                : cachedTeamMembers
+                    .map(
+                      (m) => `
+                        <div class="p-3.5 rounded-2xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div class="min-w-0">
+                            <p class="font-bold text-slate-900">${escapeHtml(m.member_nombre)}</p>
+                            <p class="font-mono text-[11px] text-slate-500 break-all">${escapeHtml(m.member_email)}</p>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <select data-team-role-select="${escapeHtml(m.id)}" class="agro-input text-xs py-1 px-2.5 w-auto font-semibold">
+                              <option value="PROPIETARIO" ${m.team_role === 'PROPIETARIO' ? 'selected' : ''}>PROPIETARIO</option>
+                              <option value="VETERINARIO" ${m.team_role === 'VETERINARIO' ? 'selected' : ''}>VETERINARIO</option>
+                              <option value="CAPORAL" ${m.team_role === 'CAPORAL' ? 'selected' : ''}>CAPORAL</option>
+                            </select>
+                            <button type="button" data-remove-team-member="${escapeHtml(m.id)}" class="px-3 py-1.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer">
+                              Revocar
+                            </button>
+                          </div>
+                        </div>
+                      `,
+                    )
+                    .join('')
+            }
+          </div>
+        `
+        }
       </section>
 
       <!-- Bloque 1.5: Seguridad de Acceso y Contraseña (Turso scrypt) -->
@@ -1234,11 +1367,17 @@ export async function renderPerfilView(
     });
   });
 
-  // Botón "Suscribirme" en Planes Pagos (FINCA_PRO / AGROINDUSTRIA_B2B) -> Abre Checkout Bancario / Binance
+  // Botón "Suscribirme / Obtener" en Planes Pagos -> Abre Checkout Bancario / Binance
   container.querySelectorAll<HTMLButtonElement>('[data-subscribe-plan]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const targetPlan = btn.dataset.subscribePlan;
-      if (targetPlan !== 'FINCA_PRO' && targetPlan !== 'AGROINDUSTRIA_B2B') return;
+      if (
+        targetPlan !== 'FINCA_PRO' &&
+        targetPlan !== 'HACIENDA_ULTRA' &&
+        targetPlan !== 'AGROINDUSTRIA_B2B'
+      ) {
+        return;
+      }
       void openPaymentCheckoutModal({
         planTier: targetPlan,
         billingCycle: selectedPerfilBillingCycle,
@@ -1250,11 +1389,157 @@ export async function renderPerfilView(
     });
   });
 
+  // Botón Upgrade rápido a Hacienda Ultra IA desde tarjetas informativas
+  container.querySelectorAll<HTMLButtonElement>('[data-upgrade-ultra]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void openPaymentCheckoutModal({
+        planTier: 'HACIENDA_ULTRA',
+        billingCycle: selectedPerfilBillingCycle,
+        promoMonthsUsed: cachedPromoMonthsUsed,
+        onSubmitted: () => {
+          void renderPerfilView(container, { skipHydrate: false });
+        },
+      });
+    });
+  });
+
+  // Botón Redactor IA de Descripción Comercial de Finca
+  container.querySelector('#btn-perfil-ia-descripcion')?.addEventListener('click', async () => {
+    if (!hasUltra) {
+      pushToast('La redacción automática con IA está disponible en Hacienda Ultra IA.', 'info');
+      void openPaymentCheckoutModal({
+        planTier: 'HACIENDA_ULTRA',
+        billingCycle: selectedPerfilBillingCycle,
+        promoMonthsUsed: cachedPromoMonthsUsed,
+        onSubmitted: () => void renderPerfilView(container, { skipHydrate: false }),
+      });
+      return;
+    }
+    const descInput = container.querySelector<HTMLInputElement>('#input-perfil-descripcion-empresa');
+    const fincaInput = container.querySelector<HTMLInputElement>('input[name="finca"]');
+    const ubiInput = container.querySelector<HTMLInputElement>('input[name="ubicacion"]');
+    const codInput = container.querySelector<HTMLInputElement>('input[name="codigo_sanitario"]');
+    try {
+      const res = await fetch('/api/ia', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'generate_commercial',
+          mode: 'empresa',
+          email: session.email,
+          usuario_id: session.credentialId,
+          data: {
+            finca: fincaInput?.value.trim() || fincaActual,
+            ubicacion: ubiInput?.value.trim() || ubicacionActual,
+            codigo_sanitario: codInput?.value.trim() || codigoSanitarioActual,
+          },
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; description?: string; error?: string };
+      if (!res.ok || !payload.ok || !payload.description) {
+        throw new Error(payload.error || 'No se pudo generar la descripción.');
+      }
+      if (descInput) {
+        descInput.value = payload.description;
+      }
+      pushToast('✨ Descripción comercial generada con IA. Pulsa Guardar Cambios para publicarla.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  });
+
+  // Gestión de Equipo (Subcuentas Hacienda Ultra IA)
+  container.querySelector<HTMLFormElement>('#form-add-team-member')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formEl = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(formEl);
+    try {
+      const res = await fetch('/api/equipo', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'add_member',
+          email: session.email,
+          usuario_id: session.credentialId,
+          member_nombre: String(fd.get('member_nombre') || '').trim(),
+          member_email: String(fd.get('member_email') || '').trim(),
+          member_password: String(fd.get('member_password') || ''),
+          team_role: String(fd.get('team_role') || 'VETERINARIO'),
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'No se pudo crear la subcuenta.');
+      }
+      pushToast('✔ Colaborador agregado al equipo de tu hacienda.', 'success');
+      void renderPerfilView(container, { skipHydrate: false });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  });
+
+  container.querySelectorAll<HTMLSelectElement>('[data-team-role-select]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const memberId = sel.dataset.teamRoleSelect;
+      if (!memberId) return;
+      try {
+        const res = await fetch('/api/equipo', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'update_role',
+            email: session.email,
+            usuario_id: session.credentialId,
+            member_id: memberId,
+            team_role: sel.value,
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'Error cambiando rol.');
+        pushToast('Rol de subcuenta actualizado en Turso.', 'success');
+        void renderPerfilView(container, { skipHydrate: false });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-remove-team-member]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const memberId = btn.dataset.removeTeamMember;
+      if (!memberId) return;
+      if (!window.confirm('¿Revocar el acceso de este colaborador de tu hacienda?')) return;
+      try {
+        const res = await fetch('/api/equipo', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'remove_member',
+            email: session.email,
+            usuario_id: session.credentialId,
+            member_id: memberId,
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) throw new Error(payload.error || 'No se pudo revocar acceso.');
+        pushToast('Acceso de colaborador revocado.', 'info');
+        void renderPerfilView(container, { skipHydrate: false });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+  });
+
   // Selección gratuita de Plan Semilla ($0) sin pasarela
   container.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const nextPlan = btn.dataset.selectPlan as PlanTier;
-      if (nextPlan !== 'SEMILLA' && nextPlan !== 'FINCA_PRO' && nextPlan !== 'AGROINDUSTRIA_B2B') {
+      if (
+        nextPlan !== 'SEMILLA' &&
+        nextPlan !== 'FINCA_PRO' &&
+        nextPlan !== 'HACIENDA_ULTRA' &&
+        nextPlan !== 'AGROINDUSTRIA_B2B'
+      ) {
         return;
       }
       if (nextPlan === planTierActual) {

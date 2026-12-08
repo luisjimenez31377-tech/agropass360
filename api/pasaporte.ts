@@ -12,6 +12,7 @@ import {
 import {
   enforceRateLimit,
   getHeaderValue,
+  getPassportQuotaForPlan,
   sanitizeEmail,
   sanitizeOptionalText,
   sanitizeText,
@@ -57,7 +58,23 @@ interface EventRow {
 }
 
 interface PasaportePostBody {
-  tipo?: 'ANIMAL' | 'LOTE' | 'EVENTO';
+  tipo?: 'ANIMAL' | 'LOTE' | 'EVENTO' | 'BULK_CSV';
+  items?: Array<{
+    tipo: 'ANIMAL' | 'LOTE';
+    especie?: string;
+    identificador_visual?: string;
+    nombre?: string | null;
+    raza?: string;
+    proposito?: string;
+    sexo?: string | null;
+    peso_actual_kg?: number | null;
+    codigo_lote?: string;
+    rubro?: string;
+    variedad?: string | null;
+    superficie_ha?: number;
+    fecha_siembra?: string;
+    estado_lote?: string;
+  }>;
   usuario?: {
     id?: string;
     email?: string;
@@ -285,6 +302,9 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
   }
 
   const alterStatements = [
+    `ALTER TABLE usuarios ADD COLUMN plan_tier TEXT DEFAULT 'SEMILLA'`,
+    `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
     `ALTER TABLE unidades_produccion ADD COLUMN owner_id TEXT`,
     `ALTER TABLE animales ADD COLUMN owner_id TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN owner_id TEXT`,
@@ -387,11 +407,14 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
 
 interface ResolvedAuthenticatedActor {
   authenticated: boolean;
+  actorUserId: string;
   ownerId: string;
   email: string;
   rol: string;
   isSuperAdmin: boolean;
   unidadId: string | null;
+  planTier: string;
+  teamRole: string | null;
 }
 
 function extractBearerIdentity(authHeader: string): { email: string; userId: string } {
@@ -430,11 +453,14 @@ async function resolveAuthenticatedActor(
   if (!email && !userIdHint) {
     return {
       authenticated: false,
+      actorUserId: '',
       ownerId: '',
       email: '',
       rol: 'PRODUCTOR',
       isSuperAdmin: false,
       unidadId: null,
+      planTier: 'SEMILLA',
+      teamRole: null,
     };
   }
 
@@ -446,7 +472,7 @@ async function resolveAuthenticatedActor(
 
   try {
     const res = await client.execute({
-      sql: `SELECT id, email, rol, unidad_id
+      sql: `SELECT id, email, rol, unidad_id, plan_tier, farm_owner_id, team_role
             FROM usuarios
             WHERE (LOWER(email) = LOWER(?) AND ? != '')
                OR (id = ? AND ? != '')
@@ -462,13 +488,38 @@ async function resolveAuthenticatedActor(
         dbRol === 'SUPER_ADMIN' ||
         dbEmail === 'luisjimenez31377@gmail.com' ||
         (Boolean(envAdmin) && dbEmail === envAdmin);
+      const farmOwnerId = row.farm_owner_id ? String(row.farm_owner_id).trim() : '';
+      const teamRole = row.team_role ? String(row.team_role).trim().toUpperCase() : null;
+      let effectiveOwnerId = dbId;
+      let effectiveUnidadId = row.unidad_id ? String(row.unidad_id) : null;
+      let effectivePlanTier = String(row.plan_tier ?? 'SEMILLA').trim().toUpperCase();
+
+      if (farmOwnerId) {
+        const parentRes = await client.execute({
+          sql: `SELECT id, unidad_id, plan_tier FROM usuarios WHERE id = ? LIMIT 1`,
+          args: [farmOwnerId],
+        });
+        if (parentRes.rows.length > 0) {
+          effectiveOwnerId = String(parentRes.rows[0].id);
+          effectiveUnidadId = parentRes.rows[0].unidad_id
+            ? String(parentRes.rows[0].unidad_id)
+            : effectiveUnidadId;
+          effectivePlanTier = String(parentRes.rows[0].plan_tier ?? effectivePlanTier)
+            .trim()
+            .toUpperCase();
+        }
+      }
+
       return {
         authenticated: true,
-        ownerId: dbId,
+        actorUserId: dbId,
+        ownerId: effectiveOwnerId,
         email: dbEmail || email,
         rol: isSuperAdmin ? 'SUPER_ADMIN' : dbRol,
         isSuperAdmin,
-        unidadId: row.unidad_id ? String(row.unidad_id) : null,
+        unidadId: effectiveUnidadId,
+        planTier: isSuperAdmin ? 'HACIENDA_ULTRA' : effectivePlanTier,
+        teamRole,
       };
     }
   } catch {
@@ -483,11 +534,14 @@ async function resolveAuthenticatedActor(
 
   return {
     authenticated: true,
+    actorUserId: userIdHint || `user-${email}`,
     ownerId: userIdHint || `user-${email}`,
     email,
     rol: isSuperAdminFallback ? 'SUPER_ADMIN' : 'PRODUCTOR',
     isSuperAdmin: isSuperAdminFallback,
     unidadId: null,
+    planTier: isSuperAdminFallback ? 'HACIENDA_ULTRA' : 'SEMILLA',
+    teamRole: null,
   };
 }
 
@@ -709,19 +763,23 @@ export default async function handler(
           : 'PRODUCTOR';
 
       let resolvedUserId = reqUserId || `user-${Date.now().toString(36)}`;
-      let userStoredUnidadId: string | null = null;
+      let userStoredUnidadId: string | null = postActor.unidadId;
+      let effectivePlanTier = postActor.planTier || 'SEMILLA';
 
-      if (reqEmail || reqUserId) {
+      if (postActor.ownerId && (reqEmail || reqUserId)) {
         const userLookup = await client.execute({
-          sql: `SELECT id, unidad_id FROM usuarios WHERE id = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
-          args: [resolvedUserId, reqEmail, reqEmail],
+          sql: `SELECT id, unidad_id, plan_tier FROM usuarios WHERE id = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
+          args: [postActor.ownerId, reqEmail, reqEmail],
         });
 
         if (userLookup.rows.length > 0) {
           resolvedUserId = String(userLookup.rows[0].id);
           userStoredUnidadId = userLookup.rows[0].unidad_id
             ? String(userLookup.rows[0].unidad_id)
-            : null;
+            : userStoredUnidadId;
+          effectivePlanTier = postActor.isSuperAdmin
+            ? 'HACIENDA_ULTRA'
+            : String(userLookup.rows[0].plan_tier ?? effectivePlanTier).trim().toUpperCase();
         } else if (reqEmail) {
           await client.execute({
             sql: `INSERT OR IGNORE INTO usuarios (
@@ -739,7 +797,7 @@ export default async function handler(
             ],
           });
           const refetch = await client.execute({
-            sql: `SELECT id, unidad_id FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+            sql: `SELECT id, unidad_id, plan_tier FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
             args: [reqEmail],
           });
           if (refetch.rows.length > 0) {
@@ -747,6 +805,9 @@ export default async function handler(
             userStoredUnidadId = refetch.rows[0].unidad_id
               ? String(refetch.rows[0].unidad_id)
               : null;
+            effectivePlanTier = String(refetch.rows[0].plan_tier ?? effectivePlanTier)
+              .trim()
+              .toUpperCase();
           }
         }
       }
@@ -876,6 +937,24 @@ export default async function handler(
             error: 'No tienes permiso para sobrescribir un pasaporte que pertenece a otro usuario.',
           });
           return;
+        }
+        if (existingOwnerCheck.rows.length === 0 && !postActor.isSuperAdmin) {
+          const maxQuota = getPassportQuotaForPlan(effectivePlanTier);
+          if (maxQuota !== null) {
+            const countRes = await client.execute({
+              sql: `SELECT (SELECT COUNT(*) FROM animales WHERE owner_id = ?) + (SELECT COUNT(*) FROM lotes_cultivo WHERE owner_id = ?) AS total`,
+              args: [resolvedUserId, resolvedUserId],
+            });
+            const activeTotal = Number(countRes.rows[0]?.total ?? 0);
+            if (activeTotal >= maxQuota) {
+              res.status(403).json({
+                ok: false,
+                code: 'PLAN_QUOTA_EXCEEDED',
+                error: `Tu plan actual (${effectivePlanTier}) permite hasta ${maxQuota} pasaportes digitales activos. Mejora a Finca Pro (50) o Hacienda Ultra IA (ilimitados).`,
+              });
+              return;
+            }
+          }
         }
 
         await client.execute({
@@ -1038,6 +1117,24 @@ export default async function handler(
             error: 'No tienes permiso para sobrescribir un lote que pertenece a otro usuario.',
           });
           return;
+        }
+        if (existingLoteOwnerCheck.rows.length === 0 && !postActor.isSuperAdmin) {
+          const maxQuota = getPassportQuotaForPlan(effectivePlanTier);
+          if (maxQuota !== null) {
+            const countRes = await client.execute({
+              sql: `SELECT (SELECT COUNT(*) FROM animales WHERE owner_id = ?) + (SELECT COUNT(*) FROM lotes_cultivo WHERE owner_id = ?) AS total`,
+              args: [resolvedUserId, resolvedUserId],
+            });
+            const activeTotal = Number(countRes.rows[0]?.total ?? 0);
+            if (activeTotal >= maxQuota) {
+              res.status(403).json({
+                ok: false,
+                code: 'PLAN_QUOTA_EXCEEDED',
+                error: `Tu plan actual (${effectivePlanTier}) permite hasta ${maxQuota} pasaportes digitales activos. Mejora a Finca Pro (50) o Hacienda Ultra IA (ilimitados).`,
+              });
+              return;
+            }
+          }
         }
 
         await client.execute({
@@ -1206,6 +1303,204 @@ export default async function handler(
           persistedInTurso: true,
           id: ev.entidad_id,
           token_publico: ev.entidad_id,
+        });
+        return;
+      }
+
+      if (body.tipo === 'BULK_CSV' && Array.isArray(body.items)) {
+        const tBulkStart = performance.now();
+        if (!postActor.isSuperAdmin && effectivePlanTier !== 'HACIENDA_ULTRA') {
+          res.status(403).json({
+            ok: false,
+            code: 'ULTRA_PLAN_REQUIRED',
+            error: 'La carga masiva de lotes y animales por CSV está disponible en Hacienda Ultra IA.',
+          });
+          return;
+        }
+
+        const items = body.items.slice(0, 100);
+        if (items.length === 0) {
+          res.status(400).json({ ok: false, error: 'El archivo CSV no contiene registros válidos.' });
+          return;
+        }
+
+        const createdIds: Array<{ id: string; tipo: 'ANIMAL' | 'LOTE'; label: string }> = [];
+        for (let idx = 0; idx < items.length; idx++) {
+          const item = items[idx];
+          const itemId = `csv-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+          const nonce = generateUniqueNonce();
+
+          if (item.tipo === 'LOTE') {
+            const cleanCodigo = sanitizeText(item.codigo_lote, 80) || `LOTE-${idx + 1}`;
+            const cleanRubro = sanitizeText(item.rubro, 160) || 'Cultivo Certificado';
+            const cleanVar = sanitizeOptionalText(item.variedad, 140);
+            const supHa =
+              typeof item.superficie_ha === 'number' && Number.isFinite(item.superficie_ha) && item.superficie_ha > 0
+                ? item.superficie_ha
+                : 1;
+            const fechaSiembra = sanitizeText(item.fecha_siembra, 32) || nowIso.slice(0, 10);
+            const estadoLote = sanitizeText(item.estado_lote || 'ACTIVO', 40) || 'ACTIVO';
+            const canonical = buildCanonicalLotePayload({
+              id: itemId,
+              unidad_id: resolvedUnidadId,
+              codigo_lote: cleanCodigo,
+              rubro: cleanRubro,
+              variedad: cleanVar,
+              superficie_ha: supHa,
+              fecha_siembra: fechaSiembra,
+              estado_lote: estadoLote,
+              nonce_unico: nonce,
+            });
+            const pqc = signHybridPqc(canonical);
+            const evId = `ev-${itemId}`;
+            const evHash = await computeSha256Hex(`${evId}|${itemId}|1|${pqc.hash_sha3_256}|${nowIso}`);
+
+            await client.execute({
+              sql: `INSERT INTO lotes_cultivo (
+                id, owner_id, unidad_id, codigo_lote, rubro, variedad, superficie_ha,
+                fecha_siembra, estado_lote, ultimo_hash, seq_actual, publico_vitrina,
+                token_publico, hash_sha3_256, firma_ed25519, firma_mldsa65,
+                pqc_algoritmo, nonce_unico, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              args: [
+                itemId,
+                resolvedUserId,
+                resolvedUnidadId,
+                cleanCodigo,
+                cleanRubro,
+                cleanVar,
+                supHa,
+                fechaSiembra,
+                estadoLote,
+                evHash,
+                itemId,
+                pqc.hash_sha3_256,
+                pqc.firma_ed25519,
+                pqc.firma_mldsa65,
+                pqc.pqc_algoritmo,
+                nonce,
+                nowIso,
+                nowIso,
+              ],
+            });
+            await client.execute({
+              sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
+                event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+                prev_hash, event_hash, categoria_evento, descripcion, firma_hardware, fecha_evento, created_at
+              ) VALUES (?, ?, ?, ?, 'LOTE', ?, 1, ?, ?, 'COSECHA', ?, 'BULK_CSV_ULTRA', ?, ?)`,
+              args: [
+                evId,
+                resolvedUserId,
+                resolvedUnidadId,
+                resolvedCredentialId || resolvedUserId,
+                itemId,
+                '0'.repeat(64),
+                evHash,
+                `Carga masiva CSV: ${cleanRubro} (${cleanCodigo}, ${supHa} ha)`,
+                nowIso,
+                nowIso,
+              ],
+            });
+            createdIds.push({ id: itemId, tipo: 'LOTE', label: `${cleanRubro} (${cleanCodigo})` });
+          } else {
+            const cleanEspecie = sanitizeText(item.especie, 40).toUpperCase() || 'BOVINO';
+            const cleanIdVisual = sanitizeText(item.identificador_visual, 80) || `VE-CSV-${idx + 1}`;
+            const cleanNombre = sanitizeOptionalText(item.nombre, 160);
+            const cleanRaza = sanitizeText(item.raza, 120) || 'Mestizo / Comercial';
+            const cleanProp = sanitizeText(item.proposito, 60).toUpperCase() || 'CRIA';
+            const cleanSexo = sanitizeOptionalText(item.sexo, 20) || 'H';
+            const pesoNum =
+              typeof item.peso_actual_kg === 'number' && Number.isFinite(item.peso_actual_kg)
+                ? item.peso_actual_kg
+                : null;
+            const canonical = buildCanonicalAnimalPayload({
+              id: itemId,
+              unidad_id: resolvedUnidadId,
+              especie: cleanEspecie,
+              identificador_visual: cleanIdVisual,
+              nombre: cleanNombre,
+              raza: cleanRaza,
+              proposito: cleanProp,
+              peso_actual_kg: pesoNum,
+              estado_sanitario: 'APTO',
+              nonce_unico: nonce,
+            });
+            const pqc = signHybridPqc(canonical);
+            const evId = `ev-${itemId}`;
+            const evHash = await computeSha256Hex(`${evId}|${itemId}|1|${pqc.hash_sha3_256}|${nowIso}`);
+
+            await client.execute({
+              sql: `INSERT INTO animales (
+                id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual,
+                nombre, raza, sexo, proposito, peso_actual_kg, estado_sanitario,
+                ultimo_hash, seq_actual, publico_vitrina, token_publico,
+                hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, 'INDIVIDUAL', ?, ?, ?, ?, ?, ?, 'APTO', ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              args: [
+                itemId,
+                resolvedUserId,
+                resolvedUnidadId,
+                cleanEspecie,
+                cleanIdVisual,
+                cleanNombre,
+                cleanRaza,
+                cleanSexo,
+                cleanProp,
+                pesoNum,
+                evHash,
+                itemId,
+                pqc.hash_sha3_256,
+                pqc.firma_ed25519,
+                pqc.firma_mldsa65,
+                pqc.pqc_algoritmo,
+                nonce,
+                nowIso,
+                nowIso,
+              ],
+            });
+            await client.execute({
+              sql: `INSERT OR IGNORE INTO eventos_trazabilidad (
+                event_id, owner_id, unidad_id, credential_id, entidad_tipo, entidad_id, seq,
+                prev_hash, event_hash, categoria_evento, descripcion, firma_hardware, fecha_evento, created_at
+              ) VALUES (?, ?, ?, ?, 'ANIMAL', ?, 1, ?, ?, 'INSUMO', ?, 'BULK_CSV_ULTRA', ?, ?)`,
+              args: [
+                evId,
+                resolvedUserId,
+                resolvedUnidadId,
+                resolvedCredentialId || resolvedUserId,
+                itemId,
+                '0'.repeat(64),
+                evHash,
+                `Carga masiva CSV: ${cleanEspecie} ${cleanIdVisual} (${cleanRaza})`,
+                nowIso,
+                nowIso,
+              ],
+            });
+            createdIds.push({
+              id: itemId,
+              tipo: 'ANIMAL',
+              label: cleanNombre ? `${cleanNombre} (${cleanIdVisual})` : cleanIdVisual,
+            });
+          }
+        }
+
+        await logApiAuditEvent(client, {
+          endpoint: '/api/pasaporte',
+          method: 'POST',
+          actor_email: reqEmail || null,
+          status_code: 200,
+          latency_ms: performance.now() - tBulkStart,
+          event_type: 'BULK_CSV_PASSPORTS_ISSUED',
+          severity: 'SUCCESS',
+          detail: `Emisión masiva CSV: ${createdIds.length} pasaportes firmados PQC para owner_id=${resolvedUserId}.`,
+        });
+
+        res.status(200).json({
+          ok: true,
+          createdCount: createdIds.length,
+          created: createdIds,
+          owner_id: resolvedUserId,
         });
         return;
       }
@@ -1725,6 +2020,14 @@ export default async function handler(
           ok: false,
           code: 'UNAUTHORIZED',
           error: 'Debes iniciar sesión para eliminar pasaportes.',
+        });
+        return;
+      }
+      if (delActor.teamRole === 'CAPORAL' && !delActor.isSuperAdmin) {
+        res.status(403).json({
+          ok: false,
+          code: 'TEAM_ROLE_FORBIDDEN',
+          error: 'Tu rol CAPORAL no tiene permiso para eliminar pasaportes de la hacienda.',
         });
         return;
       }

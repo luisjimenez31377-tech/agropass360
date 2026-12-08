@@ -162,6 +162,8 @@ async function ensurePasswordSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
     `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
     `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
   ];
   for (const sql of alterStmts) {
     await safeAlter(client, sql);
@@ -201,6 +203,8 @@ function mapUserRowToPayload(row: Record<string, unknown>): Record<string, unkno
     logo_empresa_url: row.logo_empresa_url ? String(row.logo_empresa_url).trim() : null,
     rol_unidad: row.rol_unidad ? String(row.rol_unidad).trim() : null,
     unidad_id: row.unidad_id ? String(row.unidad_id).trim() : null,
+    farm_owner_id: row.farm_owner_id ? String(row.farm_owner_id).trim() : null,
+    team_role: row.team_role ? String(row.team_role).trim().toUpperCase() : null,
     latitud: row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null,
     longitud: row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null,
     ubicacion_publica: Number(row.ubicacion_publica ?? 0) === 1 ? 1 : 0,
@@ -528,7 +532,8 @@ export default async function handler(
         sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                      sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
                      rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
-                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial, password_hash
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+                     farm_owner_id, team_role, password_hash
               FROM usuarios
               WHERE LOWER(email) = LOWER(?)
               LIMIT 1`,
@@ -572,6 +577,25 @@ export default async function handler(
         });
         res.status(401).json({ ok: false, error: 'Correo o contraseña incorrectos.' });
         return;
+      }
+
+      const farmOwnerId = row.farm_owner_id ? String(row.farm_owner_id).trim() : '';
+      if (farmOwnerId) {
+        const parentRes = await client.execute({
+          sql: `SELECT finca, ubicacion, empresa_slug, logo_empresa_url, unidad_id, entity_type, plan_tier
+                FROM usuarios WHERE id = ? LIMIT 1`,
+          args: [farmOwnerId],
+        });
+        if (parentRes.rows.length > 0) {
+          const p = parentRes.rows[0] as Record<string, unknown>;
+          if (p.finca) row.finca = p.finca;
+          if (p.ubicacion) row.ubicacion = p.ubicacion;
+          if (p.empresa_slug) row.empresa_slug = p.empresa_slug;
+          if (p.logo_empresa_url) row.logo_empresa_url = p.logo_empresa_url;
+          if (p.unidad_id) row.unidad_id = p.unidad_id;
+          if (p.entity_type) row.entity_type = p.entity_type;
+          if (p.plan_tier) row.plan_tier = p.plan_tier;
+        }
       }
 
       const userPayload = mapUserRowToPayload(row);

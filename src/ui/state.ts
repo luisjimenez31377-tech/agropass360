@@ -32,7 +32,13 @@ export type AppTab =
   | 'pqc';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
 export type EntityType = 'FINCA' | 'AGROINDUSTRIA' | 'COMPRADOR';
-export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B' | 'GRATIS_COMPRADOR';
+export type PlanTier =
+  | 'SEMILLA'
+  | 'FINCA_PRO'
+  | 'HACIENDA_ULTRA'
+  | 'AGROINDUSTRIA_B2B'
+  | 'GRATIS_COMPRADOR';
+export type TeamRole = 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL';
 export type BillingCycle = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
 
 export interface ActiveSession {
@@ -52,6 +58,8 @@ export interface ActiveSession {
   ubicacionPublica?: boolean;
   entityType?: EntityType;
   planTier?: PlanTier;
+  farmOwnerId?: string | null;
+  teamRole?: TeamRole | null;
   subscriptionCycle?: BillingCycle | null;
   subscriptionExpiresAt?: string | null;
   promoMonthsUsed?: number;
@@ -189,6 +197,8 @@ export async function hydrateSessionProfileFromTurso(
         subscription_cycle?: BillingCycle | null;
         subscription_expires_at?: string | null;
         promo_months_used?: number | null;
+        farm_owner_id?: string | null;
+        team_role?: TeamRole | null;
       } | null;
     };
 
@@ -230,6 +240,8 @@ export async function hydrateSessionProfileFromTurso(
           : active.ubicacionPublica,
       entityType: e.entity_type ?? active.entityType,
       planTier: e.plan_tier ?? active.planTier,
+      farmOwnerId: e.farm_owner_id !== undefined ? e.farm_owner_id : (active.farmOwnerId ?? null),
+      teamRole: e.team_role !== undefined ? e.team_role : (active.teamRole ?? null),
       subscriptionCycle: e.subscription_cycle ?? active.subscriptionCycle ?? null,
       subscriptionExpiresAt: e.subscription_expires_at ?? active.subscriptionExpiresAt ?? null,
       promoMonthsUsed:
@@ -727,6 +739,12 @@ export function isCompradorSession(): boolean {
     appState.currentSession?.entityType === 'COMPRADOR' &&
     appState.currentSession?.rol !== 'SUPER_ADMIN'
   );
+}
+
+export function isHaciendaUltraSession(session?: ActiveSession | null): boolean {
+  const s = session ?? appState.currentSession;
+  if (!s) return false;
+  return s.rol === 'SUPER_ADMIN' || s.planTier === 'HACIENDA_ULTRA';
 }
 
 // ============================================================================

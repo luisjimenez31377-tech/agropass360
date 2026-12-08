@@ -28,11 +28,14 @@ import {
   sharePassportDirect,
   writeUrlToNfcTag,
 } from '../shareNfcHelper';
+import { openPaymentCheckoutModal } from '../paymentCheckoutModal';
+import { renderUltraUpgradeCardHtml } from '../plansSection';
 import {
   appState,
   buildAuthHeaders,
   buildPublicUrl,
   escapeHtml,
+  isHaciendaUltraSession,
   isSuperAdminSession,
   notifyState,
   pushToast,
@@ -41,7 +44,7 @@ import {
   SPECIES_CATALOG,
 } from '../state';
 
-type RegistroSubTab = 'cultivos' | 'pecuario' | 'evento';
+type RegistroSubTab = 'cultivos' | 'pecuario' | 'evento' | 'csv';
 
 interface EspecieFormConfig {
   razaPlaceholder: string;
@@ -449,6 +452,11 @@ function restoreRegistroDraft(form: HTMLFormElement): void {
 }
 
 let pendingDemoPreset: 'pecuario' | 'agricola' | null = null;
+let pendingAiExtraction: Record<string, unknown> | null = null;
+let aiScannerOpen = false;
+let stagedCommercialCopy = '';
+let csvImportMode: 'LOTE' | 'ANIMAL' = 'LOTE';
+let csvRawText = '';
 
 function applyDemoPresetToForm(form: HTMLFormElement, preset: 'pecuario' | 'agricola'): void {
   const setVal = (selector: string, val: string): void => {
@@ -485,6 +493,163 @@ function applyDemoPresetToForm(form: HTMLFormElement, preset: 'pecuario' | 'agri
     setVal('[name="agroinsumos"]', 'Control Biológico Trichoderma · Retiro 0 días');
   }
   saveRegistroDraft(form);
+}
+
+function applyAiExtractionToForm(
+  form: HTMLFormElement,
+  extracted: Record<string, unknown>,
+): void {
+  const setVal = (selector: string, val: unknown): void => {
+    if (val === undefined || val === null || String(val).trim() === '') return;
+    const el = form.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector);
+    if (el) el.value = String(val).trim();
+  };
+
+  if (extracted.subTab === 'cultivos') {
+    setVal('[name="codigo_lote"]', extracted.codigo_lote);
+    setVal('[name="rubro"]', extracted.rubro);
+    setVal('[name="variedad"]', extracted.variedad);
+    setVal('[name="superficie_ha"]', extracted.superficie_ha);
+    setVal('[name="fecha_siembra"]', extracted.fecha_siembra);
+    setVal('[name="agroinsumos"]', extracted.agroinsumos);
+  } else {
+    setVal('[name="identificador_visual"]', extracted.identificador_visual);
+    setVal('[name="nombre"]', extracted.nombre);
+    setVal('[name="raza"]', extracted.raza);
+    setVal('[name="proposito"]', extracted.proposito);
+    setVal('[name="sexo"]', extracted.sexo);
+    setVal('[name="peso_actual_kg"]', extracted.peso_actual_kg);
+    setVal('[name="fecha_nacimiento"]', extracted.fecha_nacimiento);
+    setVal('[name="producto_aplicado"]', extracted.producto_aplicado);
+    setVal('[name="dosis"]', extracted.dosis);
+    if (extracted.dias_retiro !== undefined) {
+      setVal('[name="dias_retiro"]', extracted.dias_retiro);
+    }
+  }
+  saveRegistroDraft(form);
+}
+
+interface ParsedCsvBulkRow {
+  tipo: 'ANIMAL' | 'LOTE';
+  label: string;
+  sublabel: string;
+  payload: Record<string, unknown>;
+}
+
+function parseCsvRows(raw: string, mode: 'LOTE' | 'ANIMAL'): ParsedCsvBulkRow[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0) return [];
+
+  const delimiter = lines[0].includes(';') ? ';' : ',';
+  const splitLine = (line: string): string[] =>
+    line.split(delimiter).map((cell) => cell.trim().replace(/^["']|["']$/g, ''));
+
+  const firstCells = splitLine(lines[0]).map((c) => c.toLowerCase());
+  const looksHeader =
+    firstCells.some((c) =>
+      ['codigo_lote', 'rubro', 'especie', 'identificador', 'identificador_visual', 'raza'].includes(c),
+    );
+  const dataLines = looksHeader ? lines.slice(1) : lines;
+
+  return dataLines
+    .slice(0, 100)
+    .map((line, i) => {
+      const cols = splitLine(line);
+      if (mode === 'LOTE') {
+        const codigo_lote = cols[0] || `LOTE-${i + 1}`;
+        const rubro = cols[1] || 'Maíz';
+        const variedad = cols[2] || '';
+        const superficie_ha = Number.parseFloat((cols[3] || '1').replace(',', '.')) || 1;
+        const fecha_siembra = cols[4] || new Date().toISOString().slice(0, 10);
+        const estado_lote = cols[5] || 'ACTIVO';
+        return {
+          tipo: 'LOTE' as const,
+          label: `${rubro}${variedad ? ` (${variedad})` : ''}`,
+          sublabel: `${codigo_lote} · ${superficie_ha} ha · ${fecha_siembra}`,
+          payload: {
+            tipo: 'LOTE',
+            codigo_lote,
+            rubro,
+            variedad: variedad || null,
+            superficie_ha,
+            fecha_siembra,
+            estado_lote,
+          },
+        };
+      }
+      const especie = (cols[0] || 'BOVINO').toUpperCase();
+      const identificador_visual = cols[1] || `VE-CSV-${i + 1}`;
+      const nombre = cols[2] || '';
+      const raza = cols[3] || 'Mestizo';
+      const proposito = (cols[4] || 'CRIA').toUpperCase();
+      const pesoRaw = cols[5] ? Number.parseFloat(cols[5].replace(',', '.')) : NaN;
+      const peso_actual_kg = Number.isFinite(pesoRaw) ? pesoRaw : null;
+      return {
+        tipo: 'ANIMAL' as const,
+        label: nombre ? `${nombre} (${identificador_visual})` : identificador_visual,
+        sublabel: `${especie} · ${raza} · ${proposito}${peso_actual_kg ? ` · ${peso_actual_kg} kg` : ''}`,
+        payload: {
+          tipo: 'ANIMAL',
+          especie,
+          identificador_visual,
+          nombre: nombre || null,
+          raza,
+          proposito,
+          peso_actual_kg,
+        },
+      };
+    });
+}
+
+function renderAiCommercialBoxHtml(hasUltra: boolean): string {
+  if (!hasUltra) {
+    return `
+      <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs text-slate-600">
+          <span class="font-semibold text-slate-800">✨ Redactor Comercial IA para Vitrina:</span>
+          <span class="ml-1">Genera automáticamente la descripción de venta lista para publicar.</span>
+        </div>
+        <button type="button" data-upgrade-ultra="1" class="px-3 py-1 rounded-full text-[11px] font-semibold bg-[#D4AF37]/20 text-[#7F4F24] border border-[#D4AF37]/50 cursor-pointer">
+          Disponible en Hacienda Ultra IA
+        </button>
+      </div>
+    `;
+  }
+  return `
+    <div class="p-4 rounded-2xl bg-[#F8FAF8] border border-[#1B4332]/20 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+          ✨ Ficha Comercial para Vitrina (Copiloto IA)
+        </label>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            id="btn-ia-generate-commercial"
+            class="px-3 py-1.5 rounded-full bg-[#1B4332] hover:bg-[#143022] text-white text-[11px] font-semibold transition cursor-pointer"
+          >
+            ✨ Generar Descripción Comercial con IA
+          </button>
+          ${
+            stagedCommercialCopy
+              ? `<button type="button" id="btn-ia-copy-commercial" class="px-3 py-1.5 rounded-full bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer">
+                  📋 Copiar
+                </button>`
+              : ''
+          }
+        </div>
+      </div>
+      <textarea
+        id="ia-commercial-description"
+        name="descripcion_comercial_ia"
+        rows="2"
+        class="agro-input text-xs leading-relaxed"
+        placeholder="Pulsa el botón para que la IA redacte una ficha comercial profesional con base en los campos del animal o lote…"
+      >${escapeHtml(stagedCommercialCopy)}</textarea>
+    </div>
+  `;
 }
 
 function clearRegistroDraft(): void {
@@ -660,6 +825,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   const session = appState.currentSession;
   const canUseDemoMode = isSuperAdminSession();
+  const hasUltra = isHaciendaUltraSession(session);
+  const parsedCsvPreview = activeSubTab === 'csv' && csvRawText ? parseCsvRows(csvRawText, csvImportMode) : [];
   if (unidades.length === 0) {
     const now = new Date().toISOString();
     unidades = [
@@ -708,16 +875,19 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             <h2 class="mt-2 text-xl sm:text-2xl font-bold text-[#1B4332]">Registro Unificado Agropecuario</h2>
           </div>
           <!-- Sub-tabs -->
-          <div class="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-2xl bg-[#1B4332]/7 p-1 border border-white/70 gap-1">
-            <button type="button" data-subtab="pecuario" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+          <div class="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-2xl bg-[#1B4332]/7 p-1 border border-white/70 gap-1">
+            <button type="button" data-subtab="pecuario" class="px-2 sm:px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
               activeSubTab === 'pecuario' ? 'bg-[#9C4F32] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">🐄 Pecuario</button>
-            <button type="button" data-subtab="cultivos" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+            <button type="button" data-subtab="cultivos" class="px-2 sm:px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
               activeSubTab === 'cultivos' ? 'bg-[#1B4332] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">🌾 Cultivos</button>
-            <button type="button" data-subtab="evento" class="px-2 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+            <button type="button" data-subtab="evento" class="px-2 sm:px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
               activeSubTab === 'evento' ? 'bg-[#D97706] text-white shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
             }">💉 Evento</button>
+            <button type="button" data-subtab="csv" class="px-2 sm:px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+              activeSubTab === 'csv' ? 'bg-[#143022] text-[#F0D878] shadow-sm' : 'text-[#556159] hover:text-[#1B4332]'
+            }">📥 Importar Lote CSV</button>
           </div>
         </div>
 
@@ -747,6 +917,64 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             </button>
           </div>
         </div>`
+            : ''
+        }
+
+        ${
+          activeSubTab === 'pecuario' || activeSubTab === 'cultivos'
+            ? hasUltra
+              ? `
+                <!-- Copiloto IA Agropecuario (Hacienda Ultra IA) -->
+                <div class="mb-5 rounded-2xl p-4 bg-[#F1F5F2] border border-[#D4AF37]/50 space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#1B4332] text-[#F0D878]">Hacienda Ultra IA</span>
+                      <span class="text-xs font-semibold text-[#1B4332]">Copiloto Agropecuario (OCR + Redactor Comercial)</span>
+                    </div>
+                    <button
+                      type="button"
+                      id="btn-toggle-ai-scanner"
+                      class="px-3.5 py-1.5 rounded-full bg-white hover:bg-[#1B4332] hover:text-white border border-[#1B4332]/25 text-[#1B4332] text-xs font-semibold transition cursor-pointer"
+                    >
+                      ${aiScannerOpen ? '✕ Cerrar Escáner IA' : '🤖 Autocompletar desde Guía / Documento con IA'}
+                    </button>
+                  </div>
+                  ${
+                    aiScannerOpen
+                      ? `
+                    <div id="ia-guide-scanner-panel" class="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-3">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label class="block text-xs font-semibold text-slate-700 mb-1">1. Subir Foto de Guía Sanitaria / Factura (Opcional)</label>
+                          <input id="ia-guide-image-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-[#F1F5F2] file:text-[#1B4332] cursor-pointer" />
+                        </div>
+                        <div>
+                          <label class="block text-xs font-semibold text-slate-700 mb-1">2. O Pega Texto / Notas de la Guía o Vacuna</label>
+                          <textarea id="ia-guide-text-input" rows="2" class="agro-input text-xs" placeholder="Ej. Guía INSAI VE-CAR-9021 Toro Brahman Rojo 580 kg vacuna Fiebre Aftosa dosis 5 ml retiro 0 días"></textarea>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span id="ia-guide-status" class="text-[11px] text-slate-500">La IA extraerá especie, identificador, raza, producto y días de retiro automáticamente.</span>
+                        <button type="button" id="btn-run-ai-extract" class="px-4 py-2 rounded-full bg-[#1B4332] hover:bg-[#143022] text-white text-xs font-semibold cursor-pointer">
+                          ✨ Analizar y Autocompletar Formulario
+                        </button>
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              `
+              : `
+                <div class="mb-5">
+                  ${renderUltraUpgradeCardHtml({
+                    featureTitle: 'Copiloto IA Agropecuario (OCR de Guías + Redactor Comercial)',
+                    featureDescription:
+                      'Escanea guías sanitarias o vacunas con IA para autorellenar este formulario y genera descripciones comerciales listas para la vitrina.',
+                    compact: true,
+                  })}
+                </div>
+              `
             : ''
         }
 
@@ -895,6 +1123,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 </div>
               </div>
 
+              ${renderAiCommercialBoxHtml(hasUltra)}
+
               ${renderPhotoDropzone()}
 
               <div class="flex justify-end">
@@ -996,6 +1226,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
                 </div>
               </div>
 
+              ${renderAiCommercialBoxHtml(hasUltra)}
+
               ${renderPhotoDropzone()}
 
               <div class="flex justify-end">
@@ -1005,7 +1237,99 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
               </div>
             </form>
           `
-              : `
+              : activeSubTab === 'csv'
+                ? hasUltra
+                  ? `
+            <div class="space-y-4 view-enter">
+              <div class="p-4 rounded-2xl bg-[#F8FAF8] border border-slate-200 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-[#1B4332]">📥 Importador Masivo CSV / Excel (Hacienda Ultra IA)</h3>
+                    <p class="text-xs text-slate-600">Emite hasta 100 pasaportes firmados con ML-DSA-65 + Ed25519 en un solo bloque bajo el <span class="font-mono">owner_id</span> de tu finca.</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-csv-mode="LOTE" class="px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${csvImportMode === 'LOTE' ? 'bg-[#1B4332] text-white' : 'bg-white border border-slate-300 text-slate-700'}">🌾 Lotes Agrícolas</button>
+                    <button type="button" data-csv-mode="ANIMAL" class="px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${csvImportMode === 'ANIMAL' ? 'bg-[#9C4F32] text-white' : 'bg-white border border-slate-300 text-slate-700'}">🐄 Pecuario</button>
+                    <button type="button" id="btn-download-csv-template" class="px-3 py-1.5 rounded-full bg-white border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">⬇️ Descargar Plantilla CSV</button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Subir archivo .CSV</label>
+                    <input id="csv-file-input" type="file" accept=".csv,text/csv,.txt" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-[#F1F5F2] file:text-[#1B4332] cursor-pointer" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Unidad de Producción destino</label>
+                    <select id="csv-unidad-select" class="agro-input text-xs">${unitOptions}</select>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">
+                    Contenido CSV (${csvImportMode === 'LOTE' ? 'codigo_lote,rubro,variedad,superficie_ha,fecha_siembra,estado_lote' : 'especie,identificador_visual,nombre,raza,proposito,peso_actual_kg'})
+                  </label>
+                  <textarea
+                    id="csv-raw-textarea"
+                    rows="5"
+                    class="agro-input font-mono text-xs"
+                    placeholder="${csvImportMode === 'LOTE' ? 'LOTE-MAIZ-01,Maíz,Himeca 3005,12.5,2026-06-01,ACTIVO\nLOTE-CAFE-02,Café,Caturra Rojo,4.0,2026-05-15,ACTIVO' : 'BOVINO,VE-CAR-101,Estrella,Brahman Rojo,CRIA,480\nBUFALINO,VE-APU-202,Luna,Murrah,LECHE,510'}"
+                  >${escapeHtml(csvRawText)}</textarea>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs text-slate-600">
+                    Registros detectados: <strong class="font-mono text-[#1B4332]">${parsedCsvPreview.length}</strong> (máx. 100 por lote)
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <button type="button" id="btn-preview-csv" class="agro-btn-secondary text-xs">👁️ Previsualizar Filas</button>
+                    <button type="button" id="btn-submit-bulk-csv" ${parsedCsvPreview.length === 0 ? 'disabled' : ''} class="agro-btn-primary text-xs ${parsedCsvPreview.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}">
+                      🚀 Emitir ${parsedCsvPreview.length} Pasaportes en Bloque
+                    </button>
+                  </div>
+                </div>
+
+                ${
+                  parsedCsvPreview.length > 0
+                    ? `
+                  <div class="max-h-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white">
+                    <table class="w-full text-left text-xs">
+                      <thead class="bg-[#F1F5F2] text-[#1B4332]">
+                        <tr>
+                          <th class="p-2">#</th>
+                          <th class="p-2">Tipo</th>
+                          <th class="p-2">Registro</th>
+                          <th class="p-2">Detalle</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100">
+                        ${parsedCsvPreview
+                          .map(
+                            (row, idx) => `
+                              <tr>
+                                <td class="p-2 font-mono text-slate-500">${idx + 1}</td>
+                                <td class="p-2 font-mono font-bold text-[#1B4332]">${row.tipo}</td>
+                                <td class="p-2 font-semibold text-slate-900">${escapeHtml(row.label)}</td>
+                                <td class="p-2 text-slate-600 font-mono">${escapeHtml(row.sublabel)}</td>
+                              </tr>
+                            `,
+                          )
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+            </div>
+          `
+                  : renderUltraUpgradeCardHtml({
+                      featureTitle: 'Carga Masiva de Lotes y Animales por CSV / Excel',
+                      featureDescription:
+                        'Importa archivos CSV exportados desde Excel o Google Sheets y emite hasta 100 pasaportes digitales firmados simultáneamente.',
+                    })
+                : `
             <form id="form-evento" class="space-y-5 view-enter">
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1082,11 +1406,16 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     container.querySelector<HTMLFormElement>('#form-evento');
 
   if (activeFormEl) {
-    if (pendingDemoPreset && canUseDemoMode) {
+    if (pendingAiExtraction && hasUltra) {
+      const extractedToApply = pendingAiExtraction;
+      pendingAiExtraction = null;
+      applyAiExtractionToForm(activeFormEl, extractedToApply);
+    } else if (pendingDemoPreset && canUseDemoMode) {
       const presetToApply = pendingDemoPreset;
       pendingDemoPreset = null;
       applyDemoPresetToForm(activeFormEl, presetToApply);
     } else {
+      pendingAiExtraction = null;
       pendingDemoPreset = null;
       restoreRegistroDraft(activeFormEl);
     }
@@ -1095,6 +1424,271 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       const target = ev.target as HTMLInputElement | null;
       if (target?.type === 'file') return;
       saveRegistroDraft(activeFormEl);
+    });
+  }
+
+  // Upgrade rápido a Hacienda Ultra IA desde tarjetas informativas
+  container.querySelectorAll<HTMLButtonElement>('[data-upgrade-ultra]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void openPaymentCheckoutModal({
+        planTier: 'HACIENDA_ULTRA',
+        billingCycle: 'MONTHLY',
+        promoMonthsUsed: session?.promoMonthsUsed ?? 0,
+        onSubmitted: () => void renderRegistroView(container),
+      });
+    });
+  });
+
+  // Copiloto IA Agropecuario (Escáner de Guías + Redactor Comercial)
+  if (hasUltra) {
+    container.querySelector('#btn-toggle-ai-scanner')?.addEventListener('click', () => {
+      aiScannerOpen = !aiScannerOpen;
+      void renderRegistroView(container);
+    });
+
+    container.querySelector('#btn-run-ai-extract')?.addEventListener('click', async () => {
+      const fileInp = container.querySelector<HTMLInputElement>('#ia-guide-image-input');
+      const textInp = container.querySelector<HTMLTextAreaElement>('#ia-guide-text-input');
+      const statusEl = container.querySelector<HTMLElement>('#ia-guide-status');
+      const runBtn = container.querySelector<HTMLButtonElement>('#btn-run-ai-extract');
+      const guideText = textInp?.value.trim() || '';
+      const imgFile = fileInp?.files?.[0] ?? null;
+
+      if (!guideText && !imgFile) {
+        pushToast('Sube una imagen de la guía o pega el texto/notas del documento.', 'warning');
+        return;
+      }
+
+      if (runBtn) {
+        runBtn.disabled = true;
+        runBtn.textContent = 'Analizando guía con IA…';
+      }
+      if (statusEl) {
+        statusEl.textContent = 'Procesando documento agropecuario…';
+      }
+
+      try {
+        let imageBase64: string | undefined;
+        let imageMime: string | undefined;
+        if (imgFile) {
+          const compressed = await compressImageToWebP(imgFile);
+          imageBase64 = await blobToBase64(compressed.blob);
+          imageMime = 'image/webp';
+        }
+
+        const res = await fetch('/api/ia', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'extract_guide',
+            email: session?.email,
+            usuario_id: session?.credentialId,
+            sub_tab: activeSubTab === 'cultivos' ? 'cultivos' : 'pecuario',
+            guide_text: guideText,
+            image_base64: imageBase64,
+            image_mime: imageMime,
+            filename: imgFile?.name || '',
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          extracted?: Record<string, unknown>;
+        };
+        if (!res.ok || !payload.ok || !payload.extracted) {
+          throw new Error(payload.error || 'No se pudo analizar la guía con IA.');
+        }
+
+        const ext = payload.extracted;
+        const targetTab = ext.subTab === 'cultivos' ? 'cultivos' : 'pecuario';
+        aiScannerOpen = false;
+        if (targetTab === 'pecuario' && typeof ext.especie === 'string') {
+          const matchedSp = SPECIES_CATALOG.find((s) => s.code === ext.especie);
+          if (matchedSp) selectedSpecies = matchedSp.code;
+        }
+        if (targetTab === activeSubTab && activeFormEl) {
+          applyAiExtractionToForm(activeFormEl, ext);
+        } else {
+          activeSubTab = targetTab;
+          pendingAiExtraction = ext;
+          void renderRegistroView(container);
+        }
+        pushToast(`✨ ${String(ext.summary || 'Formulario autocompletado con Copiloto IA.')}`, 'success');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        if (runBtn) {
+          runBtn.disabled = false;
+          runBtn.textContent = '✨ Analizar y Autocompletar Formulario';
+        }
+      }
+    });
+
+    container.querySelector('#btn-ia-generate-commercial')?.addEventListener('click', async () => {
+      if (!activeFormEl) return;
+      const fd = new FormData(activeFormEl);
+      const dataObj: Record<string, unknown> = {
+        subTab: activeSubTab,
+        especie: selectedSpecies,
+        finca: session?.finca || 'Hacienda Certificada',
+        ubicacion: session?.ubicacion || 'Venezuela',
+      };
+      fd.forEach((v, k) => {
+        if (typeof v === 'string' && v.trim()) {
+          dataObj[k] = v.trim();
+        }
+      });
+
+      const genBtn = container.querySelector<HTMLButtonElement>('#btn-ia-generate-commercial');
+      if (genBtn) {
+        genBtn.disabled = true;
+        genBtn.textContent = 'Redactando…';
+      }
+      try {
+        const res = await fetch('/api/ia', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'generate_commercial',
+            mode: 'passport',
+            email: session?.email,
+            usuario_id: session?.credentialId,
+            data: dataObj,
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          description?: string;
+          error?: string;
+        };
+        if (!res.ok || !payload.ok || !payload.description) {
+          throw new Error(payload.error || 'Error redactando ficha comercial.');
+        }
+        stagedCommercialCopy = payload.description;
+        const area = container.querySelector<HTMLTextAreaElement>('#ia-commercial-description');
+        if (area) area.value = stagedCommercialCopy;
+        saveRegistroDraft(activeFormEl);
+        pushToast('✨ Ficha comercial generada y lista para vitrina.', 'success');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        if (genBtn) {
+          genBtn.disabled = false;
+          genBtn.textContent = '✨ Generar Descripción Comercial con IA';
+        }
+      }
+    });
+
+    container.querySelector('#btn-ia-copy-commercial')?.addEventListener('click', async () => {
+      const area = container.querySelector<HTMLTextAreaElement>('#ia-commercial-description');
+      const txt = area?.value.trim() || stagedCommercialCopy;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        pushToast('Ficha comercial copiada al portapapeles.', 'success');
+      } catch {
+        pushToast('No se pudo copiar automáticamente.', 'warning');
+      }
+    });
+  }
+
+  // Importador Masivo CSV (Hacienda Ultra IA)
+  if (activeSubTab === 'csv' && hasUltra) {
+    container.querySelectorAll<HTMLButtonElement>('[data-csv-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.csvMode as 'LOTE' | 'ANIMAL';
+        if (mode !== 'LOTE' && mode !== 'ANIMAL') return;
+        csvImportMode = mode;
+        csvRawText = '';
+        void renderRegistroView(container);
+      });
+    });
+
+    container.querySelector('#btn-download-csv-template')?.addEventListener('click', () => {
+      const content =
+        csvImportMode === 'LOTE'
+          ? 'codigo_lote,rubro,variedad,superficie_ha,fecha_siembra,estado_lote\nLOTE-MAIZ-01,Maíz,Himeca 3005,12.5,2026-06-01,ACTIVO\nLOTE-CACAO-02,Cacao,Criollo Porcelana,6.0,2026-05-15,ACTIVO\n'
+          : 'especie,identificador_visual,nombre,raza,proposito,peso_actual_kg\nBOVINO,VE-CAR-101,Tormenta,Brahman Rojo,CRIA,480\nBUFALINO,VE-APU-202,Reina,Murrah,LECHE,510\n';
+      const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `plantilla-agropass-${csvImportMode.toLowerCase()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    const csvTextarea = container.querySelector<HTMLTextAreaElement>('#csv-raw-textarea');
+    container.querySelector<HTMLInputElement>('#csv-file-input')?.addEventListener('change', async (e) => {
+      const file = (e.currentTarget as HTMLInputElement).files?.[0];
+      if (!file) return;
+      csvRawText = await file.text();
+      void renderRegistroView(container);
+    });
+
+    container.querySelector('#btn-preview-csv')?.addEventListener('click', () => {
+      csvRawText = csvTextarea?.value ?? '';
+      void renderRegistroView(container);
+    });
+
+    container.querySelector('#btn-submit-bulk-csv')?.addEventListener('click', async () => {
+      const currentRaw = csvTextarea?.value ?? csvRawText;
+      const rows = parseCsvRows(currentRaw, csvImportMode);
+      if (rows.length === 0) {
+        pushToast('Pega o sube un archivo CSV con al menos 1 fila válida.', 'warning');
+        return;
+      }
+      const unidadSelect = container.querySelector<HTMLSelectElement>('#csv-unidad-select');
+      const targetUnidadId = unidadSelect?.value || session?.unidadId || appState.activeUnidadId;
+      const unidadActual = unidades.find((u) => u.id === targetUnidadId) ?? unidades[0];
+      const submitBtn = container.querySelector<HTMLButtonElement>('#btn-submit-bulk-csv');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = `Emitiendo ${rows.length} pasaportes…`;
+      }
+
+      try {
+        const res = await fetch('/api/pasaporte', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            tipo: 'BULK_CSV',
+            usuario: session
+              ? {
+                  id: session.credentialId,
+                  email: session.email,
+                  nombre: session.nombre,
+                  rol: session.rol,
+                  finca: session.finca,
+                  ubicacion: session.ubicacion,
+                }
+              : undefined,
+            unidad: unidadActual,
+            items: rows.map((r) => r.payload),
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          createdCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'Error en emisión masiva CSV.');
+        }
+        csvRawText = '';
+        await refreshTelemetry();
+        pushToast(
+          `✔ ${payload.createdCount ?? rows.length} pasaportes firmados PQC y publicados bajo tu finca.`,
+          'success',
+        );
+        void renderRegistroView(container);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = `🚀 Emitir ${rows.length} Pasaportes en Bloque`;
+        }
+      }
     });
   }
 
@@ -1296,6 +1890,10 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       const v = input.value.trim();
       if (k && v) metaObj[k] = v;
     });
+    const iaDesc = String(fd.get('descripcion_comercial_ia') || '').trim();
+    if (iaDesc) {
+      metaObj.descripcion_comercial = iaDesc;
+    }
 
     const animalId = generateUUIDv7();
     const nowIso = new Date().toISOString();
