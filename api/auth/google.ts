@@ -1,9 +1,10 @@
-import { createClient } from '@libsql/client';
+import { createClient, type Client } from '@libsql/client';
 
 // ============================================================================
 // Endpoint Vercel: POST /api/auth/google
-// Verifica ID Token de Google Identity Services contra oauth2.googleapis.com
-// y sincroniza/registra el usuario en la tabla `usuarios` de Turso.
+// Verifica ID Token de Google Identity Services contra oauth2.googleapis.com,
+// sincroniza el usuario en Turso (`usuarios`) e indica `needsOnboarding` si
+// aún no ha completado los datos de su unidad de producción / empresa.
 // ============================================================================
 
 interface VercelRequestLike {
@@ -36,6 +37,61 @@ function normalizeRole(raw: unknown): AllowedUserRole {
   if (val === 'SUPER_ADMIN') return 'SUPER_ADMIN';
   if (val === 'INSPECTOR') return 'INSPECTOR';
   return 'PRODUCTOR';
+}
+
+async function safeAlter(client: Client, sql: string): Promise<void> {
+  try {
+    await client.execute({ sql, args: [] });
+  } catch {
+    // La columna o tabla opcional ya existe o aún no se ha creado
+  }
+}
+
+async function ensureUsuariosSchema(client: Client): Promise<void> {
+  await client.execute({
+    sql: `CREATE TABLE IF NOT EXISTS usuarios (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      nombre TEXT NOT NULL,
+      rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
+      google_sub TEXT,
+      picture_url TEXT,
+      provider TEXT NOT NULL DEFAULT 'GOOGLE',
+      finca TEXT,
+      ubicacion TEXT,
+      telefono TEXT,
+      correo_contacto TEXT,
+      sitio_web TEXT,
+      descripcion_empresa TEXT,
+      empresa_slug TEXT,
+      logo_empresa_url TEXT,
+      rol_unidad TEXT,
+      unidad_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    args: [],
+  });
+
+  const alterStatements = [
+    `ALTER TABLE usuarios ADD COLUMN finca TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN ubicacion TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN telefono TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN correo_contacto TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN sitio_web TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN descripcion_empresa TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN empresa_slug TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN logo_empresa_url TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN rol_unidad TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN unidad_id TEXT`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
+    `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
+  ];
+
+  for (const stmt of alterStatements) {
+    await safeAlter(client, stmt);
+  }
 }
 
 async function readJsonBody(req: VercelRequestLike): Promise<{ credential?: string }> {
@@ -164,6 +220,7 @@ export default async function handler(
       ok: true,
       mode: 'GOOGLE_OAUTH',
       persistedInTurso: false,
+      needsOnboarding: true,
       user: {
         id: `google-${googleSub}`,
         sub: googleSub,
@@ -173,6 +230,16 @@ export default async function handler(
         picture,
         email_verified: true,
         isNewUser: false,
+        finca: null,
+        ubicacion: null,
+        telefono: null,
+        correo_contacto: email,
+        sitio_web: null,
+        descripcion_empresa: null,
+        empresa_slug: null,
+        logo_empresa_url: null,
+        rol_unidad: null,
+        unidad_id: null,
       },
     });
     return;
@@ -184,29 +251,31 @@ export default async function handler(
   });
 
   try {
-    await client.execute({
-      sql: `CREATE TABLE IF NOT EXISTS usuarios (
-        id TEXT PRIMARY KEY,
-        email TEXT UNIQUE NOT NULL,
-        nombre TEXT NOT NULL,
-        rol TEXT NOT NULL DEFAULT 'PRODUCTOR',
-        google_sub TEXT,
-        picture_url TEXT,
-        provider TEXT NOT NULL DEFAULT 'GOOGLE',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`,
-      args: [],
-    });
+    await ensureUsuariosSchema(client);
 
     const existing = await client.execute({
-      sql: `SELECT id, email, nombre, rol FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+      sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
+                   sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
+                   rol_unidad, unidad_id
+            FROM usuarios
+            WHERE LOWER(email) = ?
+            LIMIT 1`,
       args: [email],
     });
 
     let userId = `google-${googleSub}`;
     let userNombre = displayName;
     let userRol: AllowedUserRole = 'PRODUCTOR';
+    let finca: string | null = null;
+    let ubicacion: string | null = null;
+    let telefono: string | null = null;
+    let correoContacto: string | null = email;
+    let sitioWeb: string | null = null;
+    let descripcionEmpresa: string | null = null;
+    let empresaSlug: string | null = null;
+    let logoEmpresaUrl: string | null = null;
+    let rolUnidad: string | null = null;
+    let unidadId: string | null = null;
     let isNewUser = false;
 
     if (existing.rows.length > 0) {
@@ -214,6 +283,16 @@ export default async function handler(
       userId = String(row.id ?? userId);
       userNombre = String(row.nombre ?? displayName);
       userRol = normalizeRole(row.rol);
+      finca = row.finca ? String(row.finca).trim() : null;
+      ubicacion = row.ubicacion ? String(row.ubicacion).trim() : null;
+      telefono = row.telefono ? String(row.telefono).trim() : null;
+      correoContacto = row.correo_contacto ? String(row.correo_contacto).trim() : email;
+      sitioWeb = row.sitio_web ? String(row.sitio_web).trim() : null;
+      descripcionEmpresa = row.descripcion_empresa ? String(row.descripcion_empresa).trim() : null;
+      empresaSlug = row.empresa_slug ? String(row.empresa_slug).trim() : null;
+      logoEmpresaUrl = row.logo_empresa_url ? String(row.logo_empresa_url).trim() : null;
+      rolUnidad = row.rol_unidad ? String(row.rol_unidad).trim() : null;
+      unidadId = row.unidad_id ? String(row.unidad_id).trim() : null;
 
       await client.execute({
         sql: `UPDATE usuarios
@@ -225,16 +304,19 @@ export default async function handler(
       isNewUser = true;
       await client.execute({
         sql: `INSERT INTO usuarios (
-          id, email, nombre, rol, google_sub, picture_url, provider, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'GOOGLE', ?, ?)`,
-        args: [userId, email, userNombre, userRol, googleSub, picture, nowIso, nowIso],
+          id, email, nombre, rol, google_sub, picture_url, provider, correo_contacto, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'GOOGLE', ?, ?, ?)`,
+        args: [userId, email, userNombre, userRol, googleSub, picture, email, nowIso, nowIso],
       });
     }
+
+    const needsOnboarding = !finca || !ubicacion;
 
     res.status(200).json({
       ok: true,
       mode: 'GOOGLE_OAUTH',
       persistedInTurso: true,
+      needsOnboarding,
       user: {
         id: userId,
         sub: googleSub,
@@ -244,6 +326,16 @@ export default async function handler(
         picture,
         email_verified: true,
         isNewUser,
+        finca,
+        ubicacion,
+        telefono,
+        correo_contacto: correoContacto,
+        sitio_web: sitioWeb,
+        descripcion_empresa: descripcionEmpresa,
+        empresa_slug: empresaSlug,
+        logo_empresa_url: logoEmpresaUrl,
+        rol_unidad: rolUnidad,
+        unidad_id: unidadId,
       },
     });
   } catch (err) {

@@ -114,16 +114,17 @@ function updateTelemetryAndChrome(): void {
   if (!rootContainer) return;
 
   const online = isEffectivelyOnline();
-  const netPill = rootContainer.querySelector<HTMLButtonElement>('#telemetry-net-pill');
+  const netPill = rootContainer.querySelector<HTMLElement>('#telemetry-net-pill');
   if (netPill) {
-    netPill.className = `inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold backdrop-blur-md transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
+    netPill.className = `inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold backdrop-blur-md whitespace-nowrap ${
       online
-        ? 'bg-emerald-500/12 text-emerald-900 border border-emerald-500/25 hover:bg-emerald-500/18'
-        : 'bg-amber-500/15 text-amber-900 border border-amber-500/35 hover:bg-amber-500/22'
+        ? 'bg-emerald-500/12 text-emerald-900 border border-emerald-500/25'
+        : 'bg-amber-500/15 text-amber-900 border border-amber-500/35'
     }`;
     netPill.innerHTML = `
       <span class="w-2 h-2 rounded-full shrink-0 status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
-      <span>${online ? 'En Línea' : 'Modo Respaldo Offline'}</span>
+      <span class="sm:hidden">${online ? 'En Línea' : 'Sin Red'}</span>
+      <span class="hidden sm:inline">${online ? 'En Línea · Turso + R2' : 'Sin Conexión'}</span>
     `;
   }
 
@@ -489,11 +490,10 @@ export async function mountAgroPassApp(
 
           <!-- Estado de Conexión + Mi Perfil / Biometría + Cerrar Sesión -->
           <div class="flex items-center gap-1 sm:gap-2 shrink-0">
-            <button
-              type="button"
+            <span
               id="telemetry-net-pill"
-              title="Clic para alternar simulación Modo Respaldo Offline / En Línea"
-            ></button>
+              title="Conexión activa en la nube (Turso + Cloudflare R2)"
+            ></span>
 
             <button
               type="button"
@@ -569,18 +569,6 @@ export async function mountAgroPassApp(
       appState.activeTab = btn.dataset.shellTab as AppTab;
       notifyState();
     });
-  });
-
-  // Alternar simulación Modo Avión al hacer clic en la píldora de red
-  root.querySelector('#telemetry-net-pill')?.addEventListener('click', () => {
-    appState.simulatedOffline = !appState.simulatedOffline;
-    pushToast(
-      appState.simulatedOffline
-        ? 'Modo Respaldo Offline activado: operación 100 % local en IndexedDB.'
-        : 'Conexión en línea restablecida.',
-      appState.simulatedOffline ? 'warning' : 'success',
-    );
-    notifyState();
   });
 
   // Listeners nativos de conectividad del navegador

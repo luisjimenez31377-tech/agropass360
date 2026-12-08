@@ -5,11 +5,15 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/empresa/:slug",
+      "destination": "/api/empresa?slug=:slug"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },
     {
-      "source": "/((?!api/|assets/|img/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|favicon.*|apple-touch-icon\\.png|pwa-.*\\.png|logo-agropass360\\.jpeg).*)",
+      "source": "/((?!api/|assets/|img/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|favicon.*|apple-touch-icon\\.png|icon-.*\\.png).*)",
       "destination": "/index.html"
     }
   ],

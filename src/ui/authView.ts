@@ -251,8 +251,23 @@ export async function mountAuthView(
   await bootstrapLocalEnvironment();
   await ensureDefaultDemoAccounts();
 
+  interface PendingGoogleOnboarding {
+    email: string;
+    nombre: string;
+    rol: DemoRoleProfile;
+    credentialId: string;
+    unidadId: string;
+    telefono: string;
+    finca: string;
+    ubicacion: string;
+    correoContacto: string;
+    sitioWeb: string;
+    rolUnidad: string;
+  }
+
   let activeTab: AuthModeTab = 'login';
   let showGoogleOfficialButton = false;
+  let pendingOnboarding: PendingGoogleOnboarding | null = null;
   let feedbackMsg = '';
   let feedbackKind: 'error' | 'info' | 'success' = 'info';
   let busy = false;
@@ -306,10 +321,118 @@ export async function mountAuthView(
                     : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
                 }">
                   <span class="w-2 h-2 rounded-full status-dot-pulse ${online ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]'}"></span>
-                  <span>${online ? 'Sistema Conectado' : 'Modo Respaldo Offline'}</span>
+                  <span>${online ? 'En Línea · Turso + R2' : 'Sin Conexión'}</span>
                 </div>
               </div>
 
+              ${
+                pendingOnboarding
+                  ? `
+                <div class="space-y-4 view-enter">
+                  <div class="rounded-2xl p-3.5 bg-emerald-50/90 border border-emerald-200/80 text-center space-y-1">
+                    <p class="text-xs font-bold text-[#143022]">Completa tu Unidad de Producción / Empresa</p>
+                    <p class="text-[11px] text-[#3C4B42]">
+                      Conectado como <span class="font-semibold">${escapeHtml(pendingOnboarding.nombre)}</span> (<span class="font-mono">${escapeHtml(pendingOnboarding.email)}</span>). Estos datos activan tu vitrina pública QR / NFC.
+                    </p>
+                  </div>
+
+                  ${
+                    feedbackMsg
+                      ? `<div class="rounded-2xl px-3.5 py-2.5 text-xs font-semibold border ${
+                          feedbackKind === 'error'
+                            ? 'bg-red-50/95 text-red-800 border-red-200'
+                            : feedbackKind === 'success'
+                              ? 'bg-emerald-50/95 text-emerald-900 border-emerald-200'
+                              : 'bg-amber-50/95 text-amber-900 border-amber-200'
+                        }">${escapeHtml(feedbackMsg)}</div>`
+                      : ''
+                  }
+
+                  <form id="auth-onboarding-form" class="space-y-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre de la Finca o Empresa Agropecuaria *</label>
+                      <input
+                        name="finca"
+                        type="text"
+                        required
+                        value="${escapeHtml(pendingOnboarding.finca)}"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="Ej. Hacienda San Rafael C.A."
+                      />
+                    </div>
+
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Ubicación (Estado y Municipio) *</label>
+                      <input
+                        name="ubicacion"
+                        type="text"
+                        required
+                        value="${escapeHtml(pendingOnboarding.ubicacion)}"
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="Ej. Carabobo, Municipio Valencia"
+                      />
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Teléfono / WhatsApp *</label>
+                        <input
+                          name="telefono"
+                          type="tel"
+                          required
+                          value="${escapeHtml(pendingOnboarding.telefono)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="+58 412-555-0192"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Rol en la Unidad *</label>
+                        <select
+                          name="rol_unidad"
+                          required
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        >
+                          <option value="Productor / Propietario" ${pendingOnboarding.rolUnidad === 'Productor / Propietario' ? 'selected' : ''}>Productor / Propietario</option>
+                          <option value="Médico Veterinario / Técnico" ${pendingOnboarding.rolUnidad === 'Médico Veterinario / Técnico' ? 'selected' : ''}>Médico Veterinario / Técnico</option>
+                          <option value="Administrador" ${pendingOnboarding.rolUnidad === 'Administrador' ? 'selected' : ''}>Administrador</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Correo de Contacto</label>
+                        <input
+                          name="correo_contacto"
+                          type="email"
+                          value="${escapeHtml(pendingOnboarding.correoContacto)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="contacto@finca.ve"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Sitio Web / Red Social (opcional)</label>
+                        <input
+                          name="sitio_web"
+                          type="text"
+                          value="${escapeHtml(pendingOnboarding.sitioWeb)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="instagram.com/mifinca"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      ${busy ? 'disabled' : ''}
+                      class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-8px_rgba(20,48,34,0.55)] transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      <span>${busy ? 'Guardando en Turso…' : 'Guardar y Entrar al Panel'}</span>
+                    </button>
+                  </form>
+                </div>
+              `
+                  : `
               <!-- Selector Segmentado Iniciar Sesión / Registrarse -->
               <div class="grid grid-cols-2 rounded-full bg-[#143022]/8 p-1 border border-[#143022]/10">
                 <button
@@ -572,11 +695,13 @@ export async function mountAuthView(
               `
                   : ''
               }
+            `
+              }
             </div>
           </div>
 
           <p class="text-center text-[11px] text-white/75 tracking-wide">
-            PWA Instalable · Criptografía Ed25519 / ECDSA P-256 · Web NFC + QR
+            Plataforma en la Nube · Turso + Cloudflare R2 · QR & Web NFC
           </p>
         </div>
 
@@ -865,6 +990,7 @@ export async function mountAuthView(
 
           const payload = (await verifyRes.json()) as {
             ok?: boolean;
+            needsOnboarding?: boolean;
             user?: {
               id?: string;
               sub?: string;
@@ -872,6 +998,16 @@ export async function mountAuthView(
               name: string;
               rol?: DemoRoleProfile;
               picture?: string | null;
+              finca?: string | null;
+              ubicacion?: string | null;
+              telefono?: string | null;
+              correo_contacto?: string | null;
+              sitio_web?: string | null;
+              descripcion_empresa?: string | null;
+              empresa_slug?: string | null;
+              logo_empresa_url?: string | null;
+              rol_unidad?: string | null;
+              unidad_id?: string | null;
             };
             error?: string;
           };
@@ -896,7 +1032,8 @@ export async function mountAuthView(
             existingLocal?.credentialId ||
             payload.user.id ||
             `google-${payload.user.sub || verifiedEmail}`;
-          const targetUnidadId = existingLocal?.unidadId || appState.activeUnidadId;
+          const targetUnidadId =
+            payload.user.unidad_id || existingLocal?.unidadId || appState.activeUnidadId;
 
           const db = await getLocalDb();
           const existingKey = await db.get('keystore_local', deterministicCredId);
@@ -939,9 +1076,40 @@ export async function mountAuthView(
           }
           saveLocalAccounts(accounts);
 
+          // Si aún no tiene finca o ubicación en Turso, desplegar Onboarding obligatorio
+          if (payload.needsOnboarding || !payload.user.finca || !payload.user.ubicacion) {
+            busy = false;
+            showGoogleOfficialButton = false;
+            feedbackMsg = '';
+            pendingOnboarding = {
+              email: verifiedEmail,
+              nombre: verifiedName,
+              rol: verifiedRol,
+              credentialId: deterministicCredId,
+              unidadId: targetUnidadId,
+              finca: payload.user.finca ?? '',
+              ubicacion: payload.user.ubicacion ?? '',
+              telefono: payload.user.telefono ?? '',
+              correoContacto: payload.user.correo_contacto || verifiedEmail,
+              sitioWeb: payload.user.sitio_web ?? '',
+              rolUnidad: payload.user.rol_unidad || 'Productor / Propietario',
+            };
+            render();
+            return;
+          }
+
           completeSignIn({
             email: verifiedEmail,
             nombre: verifiedName,
+            telefono: payload.user.telefono ?? undefined,
+            finca: payload.user.finca ?? undefined,
+            ubicacion: payload.user.ubicacion ?? undefined,
+            correoContacto: payload.user.correo_contacto ?? verifiedEmail,
+            sitioWeb: payload.user.sitio_web ?? undefined,
+            descripcionEmpresa: payload.user.descripcion_empresa ?? undefined,
+            empresaSlug: payload.user.empresa_slug ?? undefined,
+            logoEmpresaUrl: payload.user.logo_empresa_url ?? undefined,
+            rolUnidad: payload.user.rol_unidad ?? undefined,
             rol: verifiedRol,
             credentialId: deterministicCredId,
             unidadId: targetUnidadId,
@@ -1035,6 +1203,121 @@ export async function mountAuthView(
         render();
       }
     });
+
+    // Submit Onboarding Obligatorio de Unidad de Producción / Empresa (Turso)
+    root
+      .querySelector<HTMLFormElement>('#auth-onboarding-form')
+      ?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!pendingOnboarding) return;
+
+        const fd = new FormData(e.currentTarget as HTMLFormElement);
+        const finca = String(fd.get('finca') || '').trim();
+        const ubicacion = String(fd.get('ubicacion') || '').trim();
+        const telefono = String(fd.get('telefono') || '').trim();
+        const correoContacto =
+          String(fd.get('correo_contacto') || '').trim() || pendingOnboarding.email;
+        const sitioWeb = String(fd.get('sitio_web') || '').trim();
+        const rolUnidad =
+          String(fd.get('rol_unidad') || '').trim() || 'Productor / Propietario';
+
+        if (!finca || !ubicacion || !telefono) {
+          feedbackKind = 'error';
+          feedbackMsg = 'Completa el nombre de la finca, ubicación y teléfono de contacto.';
+          render();
+          return;
+        }
+
+        pendingOnboarding = {
+          ...pendingOnboarding,
+          finca,
+          ubicacion,
+          telefono,
+          correoContacto,
+          sitioWeb,
+          rolUnidad,
+        };
+        busy = true;
+        feedbackKind = 'info';
+        feedbackMsg = 'Guardando tu Unidad de Producción en Turso…';
+        render();
+
+        try {
+          const db = await getLocalDb();
+          const nowIso = new Date().toISOString();
+          const unidadId = pendingOnboarding.unidadId || generateUUIDv7();
+
+          const res = await fetch('/api/empresa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: pendingOnboarding.email,
+              nombre: pendingOnboarding.nombre,
+              finca,
+              ubicacion,
+              telefono,
+              correo_contacto: correoContacto,
+              sitio_web: sitioWeb || undefined,
+              rol_unidad: rolUnidad,
+              unidad_id: unidadId,
+            }),
+          });
+
+          const payload = (await res.json()) as {
+            ok?: boolean;
+            error?: string;
+            empresa?: {
+              empresa_slug?: string;
+              finca?: string;
+              ubicacion?: string;
+              telefono?: string;
+              correo_contacto?: string;
+              sitio_web?: string | null;
+              rol_unidad?: string;
+            };
+          };
+
+          if (!res.ok || !payload.ok || !payload.empresa) {
+            throw new Error(payload.error || 'No se pudo guardar la unidad de producción.');
+          }
+
+          // Actualizar unidad local en IndexedDB para mantener coherencia en el panel
+          const existingUnit = await db.get('unidades_produccion', unidadId);
+          await db.put('unidades_produccion', {
+            id: unidadId,
+            nombre: finca,
+            codigo_estado: existingUnit?.codigo_estado ?? 'VE-G',
+            municipio: ubicacion,
+            vocacion: existingUnit?.vocacion ?? 'MIXTA',
+            propietario_nombre: pendingOnboarding.nombre,
+            created_at: existingUnit?.created_at ?? nowIso,
+            updated_at: nowIso,
+          });
+
+          completeSignIn({
+            email: pendingOnboarding.email,
+            nombre: pendingOnboarding.nombre,
+            telefono,
+            finca,
+            ubicacion,
+            correoContacto,
+            sitioWeb: sitioWeb || undefined,
+            empresaSlug: payload.empresa.empresa_slug,
+            rolUnidad,
+            rol: pendingOnboarding.rol,
+            credentialId: pendingOnboarding.credentialId,
+            unidadId,
+            provider: 'GOOGLE',
+            authenticatedAt: nowIso,
+          });
+        } catch (err) {
+          busy = false;
+          feedbackKind = 'error';
+          feedbackMsg =
+            err instanceof Error ? err.message : 'Error guardando la unidad de producción.';
+          render();
+        }
+      });
 
     renderOfficialGoogleButtonIfVisible();
   };

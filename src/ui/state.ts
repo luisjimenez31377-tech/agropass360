@@ -28,6 +28,14 @@ export interface ActiveSession {
   email: string;
   nombre: string;
   telefono?: string;
+  finca?: string;
+  ubicacion?: string;
+  correoContacto?: string;
+  sitioWeb?: string;
+  descripcionEmpresa?: string;
+  empresaSlug?: string;
+  logoEmpresaUrl?: string;
+  rolUnidad?: string;
   rol: DemoRoleProfile;
   credentialId: string;
   unidadId: string;

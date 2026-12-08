@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import {
   enrollFingerprintOnline,
   verifyEnrolledFingerprint,
@@ -67,7 +68,23 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   const hasAnyBiometrics = Boolean(fpRecord || faceRecord);
   const onlineNow = isEffectivelyOnline();
   const telefonoActual = session.telefono ?? savedPhone ?? '';
-  const fincaActual = unidad?.nombre ?? '';
+  const fincaActual = session.finca ?? unidad?.nombre ?? '';
+  const ubicacionActual = session.ubicacion ?? unidad?.municipio ?? '';
+  const correoContactoActual = session.correoContacto ?? session.email;
+  const sitioWebActual = session.sitioWeb ?? '';
+  const descripcionActual = session.descripcionEmpresa ?? '';
+  const empresaSlugActual = session.empresaSlug ?? '';
+  const publicVitrinaUrl = empresaSlugActual
+    ? `${window.location.origin}/empresa/${encodeURIComponent(empresaSlugActual)}`
+    : '';
+  const vitrinaQrDataUrl = publicVitrinaUrl
+    ? await QRCode.toDataURL(publicVitrinaUrl, {
+        width: 240,
+        margin: 1,
+        color: { dark: '#0f3d24', light: '#FFFFFF' },
+      })
+    : '';
+  const hasWebNfcApi = typeof window !== 'undefined' && 'NDEFReader' in window;
 
   const hasCameraApi =
     typeof navigator !== 'undefined' &&
@@ -92,19 +109,85 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           </div>
           <span class="self-start sm:self-center font-mono text-xs px-3 py-1.5 rounded-full border ${
             onlineNow
-              ? 'bg-[#E9F2EC] text-[#1B4332] border-[#B7E4C7]'
-              : 'bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]'
+              ? 'bg-emerald-500/12 text-emerald-900 border-emerald-500/25'
+              : 'bg-amber-500/15 text-amber-900 border-amber-500/35'
           }">
-            ${onlineNow ? '● En Línea (Enrolamiento habilitado)' : '● Modo Avión (Solo verificación local)'}
+            ${onlineNow ? '● En Línea · Turso + R2' : '● Sin Conexión'}
           </span>
         </div>
+      </section>
+
+      <!-- Bloque 0: Vitrina Pública y Tarjeta Comercial (QR / NFC / Link) -->
+      <section class="glass-card p-5 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-900 bg-emerald-500/12 px-2.5 py-0.5 rounded-full">
+              Vitrina Pública de Empresa
+            </span>
+            <h3 class="mt-1.5 text-lg font-bold text-[#143022]">Tarjeta Comercial QR / NFC</h3>
+            <p class="text-xs text-[#556159]">
+              Comparte tu catálogo público y contacto directo sin que tus compradores necesiten iniciar sesión.
+            </p>
+          </div>
+          ${
+            publicVitrinaUrl
+              ? `<a href="${escapeHtml(publicVitrinaUrl)}" target="_blank" rel="noopener noreferrer" class="agro-btn-secondary text-xs w-full sm:w-auto">
+                  <span>🌐 Abrir Vitrina Pública</span>
+                </a>`
+              : ''
+          }
+        </div>
+
+        ${
+          publicVitrinaUrl
+            ? `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+            <div class="flex flex-col items-center p-4 rounded-2xl bg-white/85 border border-[#143022]/12">
+              <img src="${vitrinaQrDataUrl}" alt="Código QR de Vitrina Pública" class="w-44 h-44 rounded-xl border border-stone-200 bg-white p-1.5" />
+              <a
+                href="${vitrinaQrDataUrl}"
+                download="vitrina-${escapeHtml(empresaSlugActual)}.png"
+                class="mt-3 agro-btn-secondary w-full text-xs"
+              >
+                ⬇️ Descargar QR (.png)
+              </a>
+            </div>
+            <div class="md:col-span-2 space-y-3 min-w-0">
+              <div class="p-3.5 rounded-2xl bg-white/75 border border-stone-200/80 space-y-1">
+                <p class="text-[11px] font-semibold uppercase tracking-wide text-[#556159]">Enlace Público de tu Vitrina</p>
+                <p class="text-xs sm:text-sm font-mono font-bold text-[#143022] break-all">${escapeHtml(publicVitrinaUrl)}</p>
+              </div>
+              <div class="flex flex-col sm:flex-row flex-wrap gap-2.5">
+                <button type="button" id="btn-copy-vitrina-link" class="agro-btn-primary w-full sm:w-auto text-xs">
+                  <span>📋 Copiar Enlace</span>
+                </button>
+                <button type="button" id="btn-write-vitrina-nfc" class="${hasWebNfcApi ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:w-auto text-xs">
+                  <span>📡 Grabar en Tag NFC</span>
+                </button>
+              </div>
+              <p id="vitrina-nfc-status" class="text-[11px] text-[#556159]">
+                ${
+                  hasWebNfcApi
+                    ? 'Web NFC disponible: acerca una etiqueta NTAG213/215 para grabar el enlace directo a tu vitrina.'
+                    : 'Este navegador no soporta Web NFC (requiere Chrome en Android). Comparte tu vitrina con el Código QR o el enlace copiable.'
+                }
+              </p>
+            </div>
+          </div>
+        `
+            : `
+          <div class="rounded-2xl p-4 bg-amber-50/90 border border-amber-300/70 text-amber-900 text-xs font-semibold">
+            Completa el nombre de tu Finca, Ubicación y Teléfono abajo y pulsa <strong>Guardar Cambios</strong> para generar automáticamente tu enlace público, Código QR y soporte NFC.
+          </div>
+        `
+        }
       </section>
 
       <!-- Bloque 1: Datos Editables del Usuario -->
       <section class="agro-card p-5 sm:p-6 space-y-4">
         <div>
           <h3 class="text-lg font-bold text-[#1B4332]">Datos del Titular y Unidad Productiva</h3>
-          <p class="text-xs text-[#5C645E]">Actualiza tu información local en IndexedDB sin cerrar sesión ni perder tu estado offline.</p>
+          <p class="text-xs text-[#5C645E]">Sincronizado directamente con Turso para actualizar tu tarjeta comercial y vitrina pública.</p>
         </div>
 
         ${
@@ -138,30 +221,73 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
               />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción / Finca</label>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción / Finca *</label>
               <input
                 name="finca"
                 type="text"
+                required
                 value="${escapeHtml(fincaActual)}"
                 class="agro-input"
                 placeholder="Ej. Hacienda San Rafael"
               />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Teléfono de Contacto</label>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Ubicación (Estado y Municipio) *</label>
+              <input
+                name="ubicacion"
+                type="text"
+                required
+                value="${escapeHtml(ubicacionActual)}"
+                class="agro-input"
+                placeholder="Ej. Carabobo, Valencia"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Teléfono / WhatsApp *</label>
               <input
                 name="telefono"
                 type="tel"
+                required
                 value="${escapeHtml(telefonoActual)}"
                 class="agro-input font-mono"
                 placeholder="Ej. +58 412-555-0192"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Correo de Contacto Público</label>
+              <input
+                name="correo_contacto"
+                type="email"
+                value="${escapeHtml(correoContactoActual)}"
+                class="agro-input"
+                placeholder="contacto@finca.ve"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Sitio Web / Red Social (opcional)</label>
+              <input
+                name="sitio_web"
+                type="text"
+                value="${escapeHtml(sitioWebActual)}"
+                class="agro-input"
+                placeholder="instagram.com/haciendasanrafael"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Descripción Comercial (opcional)</label>
+              <input
+                name="descripcion_empresa"
+                type="text"
+                value="${escapeHtml(descripcionActual)}"
+                class="agro-input"
+                placeholder="Producción lechera, genética bovina y maíz certificado"
               />
             </div>
           </div>
 
           <div class="flex justify-end">
             <button type="submit" class="agro-btn-primary w-full sm:w-auto">
-              <span>💾 Guardar Cambios</span>
+              <span>💾 Guardar Cambios y Sincronizar Vitrina</span>
             </button>
           </div>
         </form>
@@ -361,27 +487,110 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     </div>
   `;
 
-  // Guardar Cambios de Perfil
+  // Copiar Enlace de Vitrina Pública
+  container.querySelector('#btn-copy-vitrina-link')?.addEventListener('click', async () => {
+    if (!publicVitrinaUrl) return;
+    try {
+      await navigator.clipboard.writeText(publicVitrinaUrl);
+      pushToast('Enlace de vitrina pública copiado al portapapeles.', 'success');
+    } catch {
+      pushToast('No se pudo copiar automáticamente; selecciona el enlace manualmente.', 'warning');
+    }
+  });
+
+  // Grabar URL de Vitrina Pública en Tag NFC (NDEFReader con respaldo visual claro)
+  container.querySelector('#btn-write-vitrina-nfc')?.addEventListener('click', async () => {
+    if (!publicVitrinaUrl) return;
+    const statusEl = container.querySelector<HTMLElement>('#vitrina-nfc-status');
+
+    if (!hasWebNfcApi) {
+      const msg =
+        'Web NFC no está soportado en este navegador/dispositivo (usa Chrome en Android con NFC activo). Comparte tu vitrina usando el Código QR o el enlace.';
+      if (statusEl) statusEl.textContent = msg;
+      pushToast(msg, 'info');
+      return;
+    }
+
+    try {
+      if (statusEl) {
+        statusEl.textContent = 'Acerca la etiqueta NFC (NTAG213/215) a la parte trasera del teléfono…';
+      }
+      pushToast('Acerca la etiqueta NFC para grabar el enlace de tu vitrina…', 'info');
+      const NdefCtor = (window as unknown as {
+        NDEFReader: new () => {
+          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
+        };
+      }).NDEFReader;
+      const ndef = new NdefCtor();
+      await ndef.write({
+        records: [{ recordType: 'url', data: publicVitrinaUrl }],
+      });
+      const okMsg = '✔ Enlace de vitrina pública grabado correctamente en la etiqueta NFC.';
+      if (statusEl) statusEl.textContent = okMsg;
+      pushToast(okMsg, 'success');
+    } catch (err) {
+      const errMsg = `No se pudo grabar la etiqueta NFC: ${err instanceof Error ? err.message : String(err)}`;
+      if (statusEl) statusEl.textContent = errMsg;
+      pushToast(errMsg, 'error');
+    }
+  });
+
+  // Guardar Cambios de Perfil y Sincronizar con Turso (POST /api/empresa)
   container.querySelector<HTMLFormElement>('#form-perfil-usuario')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget as HTMLFormElement);
     const nuevoNombre = String(fd.get('nombre') || '').trim();
     const nuevaFinca = String(fd.get('finca') || '').trim();
+    const nuevaUbicacion = String(fd.get('ubicacion') || '').trim();
     const nuevoTelefono = String(fd.get('telefono') || '').trim();
+    const nuevoCorreoContacto = String(fd.get('correo_contacto') || '').trim() || session.email;
+    const nuevoSitioWeb = String(fd.get('sitio_web') || '').trim();
+    const nuevaDescripcion = String(fd.get('descripcion_empresa') || '').trim();
 
-    if (!nuevoNombre) {
-      pushToast('El nombre completo es obligatorio.', 'warning');
+    if (!nuevoNombre || !nuevaFinca || !nuevaUbicacion || !nuevoTelefono) {
+      pushToast('Nombre, Finca, Ubicación y Teléfono son obligatorios.', 'warning');
       return;
     }
 
     try {
       const nowIso = new Date().toISOString();
+      let syncedSlug = session.empresaSlug;
 
-      // Actualizar Unidad de Producción si existe
+      // Sincronizar datos comerciales en Turso para actualizar/crear la vitrina pública
+      const apiRes = await fetch('/api/empresa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: session.email,
+          nombre: nuevoNombre,
+          finca: nuevaFinca,
+          ubicacion: nuevaUbicacion,
+          telefono: nuevoTelefono,
+          correo_contacto: nuevoCorreoContacto,
+          sitio_web: nuevoSitioWeb || undefined,
+          descripcion_empresa: nuevaDescripcion || undefined,
+          rol_unidad: session.rolUnidad || 'Productor / Propietario',
+          unidad_id: session.unidadId || appState.activeUnidadId,
+        }),
+      });
+      const apiPayload = (await apiRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        empresa?: { empresa_slug?: string };
+      };
+      if (!apiRes.ok || !apiPayload.ok) {
+        throw new Error(apiPayload.error || 'No se pudo sincronizar la empresa en Turso.');
+      }
+      if (apiPayload.empresa?.empresa_slug) {
+        syncedSlug = apiPayload.empresa.empresa_slug;
+      }
+
+      // Actualizar Unidad de Producción local
       if (unidad && nuevaFinca) {
         await db.put('unidades_produccion', {
           ...unidad,
           nombre: nuevaFinca,
+          municipio: nuevaUbicacion,
           propietario_nombre: nuevoNombre,
           updated_at: nowIso,
         });
@@ -396,14 +605,12 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         });
       }
 
-      // Guardar teléfono en configuracion_sistema local
       await setConfigValue(
         `perfil_telefono::${session.email.toLowerCase()}`,
         nuevoTelefono,
         session.credentialId,
       );
 
-      // Actualizar registros biométricos existentes con el nuevo nombre
       for (const rec of enrolled) {
         await db.put('biometria_enrolada', { ...rec, nombre: nuevoNombre });
       }
@@ -414,12 +621,18 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         ...session,
         nombre: nuevoNombre,
         telefono: nuevoTelefono,
+        finca: nuevaFinca,
+        ubicacion: nuevaUbicacion,
+        correoContacto: nuevoCorreoContacto,
+        sitioWeb: nuevoSitioWeb || undefined,
+        descripcionEmpresa: nuevaDescripcion || undefined,
+        empresaSlug: syncedSlug,
       });
       appState.activeTab = 'perfil';
       notifyState();
 
-      lastProfileFeedback = 'Perfil actualizado correctamente en IndexedDB y sesión activa.';
-      pushToast('Datos de perfil guardados.', 'success');
+      lastProfileFeedback = 'Perfil y vitrina pública sincronizados en Turso.';
+      pushToast('Datos comerciales y vitrina pública actualizados.', 'success');
       void renderPerfilView(container);
     } catch (err) {
       pushToast(
