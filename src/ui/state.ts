@@ -332,6 +332,21 @@ export function formatUsd(usd: number): string {
   })}`;
 }
 
+export const PRODUCTION_BASE_URL = 'https://agropass360.vercel.app';
+
+export function buildPublicUrl(path: string): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const rawOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin.trim()
+      : '';
+  const base =
+    /^https?:\/\//i.test(rawOrigin) && rawOrigin !== 'null'
+      ? rawOrigin.replace(/\/+$/, '')
+      : PRODUCTION_BASE_URL;
+  return `${base}${cleanPath}`;
+}
+
 export function isEffectivelyOnline(): boolean {
   return appState.online && !appState.simulatedOffline;
 }

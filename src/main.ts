@@ -4,6 +4,7 @@ import { mountAgroPassApp } from './ui/appShell';
 import { mountAuthView } from './ui/authView';
 import { getActiveSession } from './ui/state';
 import { mountPublicEmpresaView } from './ui/views/publicEmpresaView';
+import { mountPublicPasaporteView } from './ui/views/publicPasaporteView';
 
 registerSW({ immediate: true });
 
@@ -11,8 +12,11 @@ const app = document.querySelector<HTMLDivElement>('#app');
 
 if (app) {
   const empresaMatch = window.location.pathname.match(/^\/empresa\/([^/?#]+)\/?$/i);
+  const pasaporteMatch = window.location.pathname.match(/^\/v\/([^/?#]+)\/?$/i);
 
-  if (empresaMatch?.[1]) {
+  if (pasaporteMatch?.[1]) {
+    void mountPublicPasaporteView(app, decodeURIComponent(pasaporteMatch[1]));
+  } else if (empresaMatch?.[1]) {
     void mountPublicEmpresaView(app, decodeURIComponent(empresaMatch[1]));
   } else {
     const showLogin = (): void => {

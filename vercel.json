@@ -5,6 +5,10 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/pasaporte/:id",
+      "destination": "/api/pasaporte?id=:id"
+    },
+    {
       "source": "/api/empresa/:slug",
       "destination": "/api/empresa?slug=:slug"
     },

@@ -1,7 +1,6 @@
 # Estado del Proyecto — AgroPass 360
 
-- **Paso 1 completado:** Migración idempotente en Turso (`usuarios` con `finca`, `ubicacion`, `telefono`, `correo_contacto`, `sitio_web`, `descripcion_empresa`, `empresa_slug`, `logo_empresa_url`, `rol`; `publico_vitrina` en `animales` y `lotes_cultivo`).
-- **Onboarding obligatorio tras Google OAuth:** Si el usuario no tiene finca o ubicación en Turso, completa su Unidad de Producción dentro de `authView.ts` (generando `empresa_slug` único) antes de ingresar al panel.
-- **Vitrina Pública `/empresa/<slug>`:** Endpoint `GET/POST /api/empresa` (con rewrite `/api/empresa/:slug` y SPA fallback en `vercel.json`) y vista pública glassmorphism sin login con botones de WhatsApp, Llamar, Correo, Sitio Web y catálogo R2.
-- **Tarjeta Comercial QR / NFC en Perfil:** Generación de Código QR descargable, enlace copiable y grabación directa en Tag NFC (`NDEFReader` con respaldo visual) dentro de `perfilView.ts`.
-- **Enfoque 100 % Online:** Limpieza de controles/banners de modo offline manual en `appShell.ts` y `authView.ts`, manteniendo el indicador `● En Línea · Turso + R2`.
+- **URL Absoluta en QR y NFC (`buildPublicUrl`):** Todos los QR en pantalla, descargas PNG, enlaces copiables y escrituras `NDEFReader` codifican URLs completas (`https://agropass360.vercel.app/v/<id>` y `https://agropass360.vercel.app/empresa/<slug>`).
+- **Endpoint y Vista Pública de Pasaporte (`/v/:id` y `GET /api/pasaporte`):** `api/pasaporte.ts` consulta animales y lotes en Turso con foto R2, historial de eventos, finca propietaria y verificación Hash-Chain sin requerir sesión.
+- **Enrutamiento SPA en `vercel.json` y `src/main.ts`:** Rewrites configurados para `/api/pasaporte/:id`, `/api/empresa/:slug`, `/v/:id` y `/empresa/:slug`, renderizando `publicPasaporteView.ts` y `publicEmpresaView.ts` en solo lectura.
+- **Onboarding y Vitrina Comercial:** Onboarding obligatorio tras Google OAuth, tarjeta comercial QR/NFC en `perfilView.ts` y enfoque 100 % online (`● En Línea · Turso + R2`).

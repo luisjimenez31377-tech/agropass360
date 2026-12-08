@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import {
   GENESIS_HASH,
   signChainedEvent,
@@ -22,11 +23,11 @@ import {
 import {
   generateSignedQrDataUrl,
   isWebNfcSupported,
-  writeSignedEventToNfc,
 } from '../../nfc/hybridReaderWriter';
 import { enqueueSignedEnvelope } from '../../sync/syncEngine';
 import {
   appState,
+  buildPublicUrl,
   escapeHtml,
   notifyState,
   pushToast,
@@ -162,12 +163,22 @@ function getVariedadPlaceholderForRubro(rubroInput: string): string {
 interface IssuedPassportState {
   title: string;
   subtitle: string;
+  publicUrl: string;
   payload: string;
   qrDataUrl: string;
   envelope: SignedEventEnvelope;
   photoPreviewUrl: string | null;
   photoSizeKb: number | null;
   nfcWrittenUid: string | null;
+}
+
+async function generatePublicPassportQrDataUrl(publicUrl: string): Promise<string> {
+  return QRCode.toDataURL(publicUrl, {
+    errorCorrectionLevel: 'M',
+    width: 320,
+    margin: 2,
+    color: { dark: '#0f3d24', light: '#FFFFFF' },
+  });
 }
 
 let activeSubTab: RegistroSubTab = 'pecuario';
@@ -252,6 +263,12 @@ function renderPassportCard(): string {
 
         <!-- Metadatos Criptográficos y Acciones NFC -->
         <div class="md:col-span-2 space-y-3 min-w-0">
+          <div class="p-3 rounded-xl bg-emerald-50/80 border border-emerald-500/25 min-w-0">
+            <span class="text-[11px] font-semibold uppercase tracking-wide text-emerald-900 block">URL Pública del Pasaporte (Codificada en QR y NFC)</span>
+            <a href="${escapeHtml(issuedPassport.publicUrl)}" target="_blank" rel="noopener noreferrer" class="text-xs sm:text-sm font-mono font-bold text-[#0f3d24] underline break-all">
+              ${escapeHtml(issuedPassport.publicUrl)}
+            </a>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
             <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">Event ID (UUIDv7)</span>
@@ -262,8 +279,8 @@ function renderPassportCard(): string {
               <span class="font-semibold text-[#1B4332] break-all">${escapeHtml(shortHash(envelope.event_hash, 10))}</span>
             </div>
             <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
-              <span class="text-[#5C645E] block">UID Físico NFC</span>
-              <span class="font-semibold text-[#7F4F24] break-all">${escapeHtml(issuedPassport.nfcWrittenUid ?? envelope.event.nfc_uid ?? 'Modo QR (sin chip)')}</span>
+              <span class="text-[#5C645E] block">Estado NFC</span>
+              <span class="font-semibold text-[#7F4F24] break-all">${escapeHtml(issuedPassport.nfcWrittenUid ?? envelope.event.nfc_uid ?? 'Listo para grabar URL')}</span>
             </div>
             <div class="p-3 rounded-xl bg-[#F6F4EE] border border-[#E2DDD2] min-w-0">
               <span class="text-[#5C645E] block">foto_sha256</span>
@@ -273,13 +290,13 @@ function renderPassportCard(): string {
 
           <div class="flex flex-col sm:flex-row flex-wrap gap-2.5 pt-2">
             <button type="button" id="btn-write-nfc-tag" class="${nfcSupported ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:w-auto">
-              <span>📡 Grabar en Tag NFC${nfcSupported ? '' : ' (Android Web NFC)'}</span>
+              <span>📡 Grabar URL en Tag NFC${nfcSupported ? '' : ' (Android Web NFC)'}</span>
             </button>
             <button type="button" id="btn-copy-passport-payload" class="agro-btn-secondary w-full sm:w-auto">
-              <span>📋 Copiar Payload</span>
+              <span>📋 Copiar Enlace</span>
             </button>
             <button type="button" id="btn-send-to-audit" class="agro-btn-amber w-full sm:w-auto">
-              <span>🔍 Probar en Auditoría Offline</span>
+              <span>🔍 Probar en Auditoría</span>
             </button>
           </div>
         </div>
@@ -815,12 +832,15 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(animalId)}`);
+      const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {
         title: `${activeSpeciesMeta.icon} ${nombre || identificador} (${selectedSpecies})`,
         subtitle: `Raza ${raza} · ${selectedModalidad} · ${diasRetiro > 0 ? `Retiro ${diasRetiro} días` : 'APTO'}`,
+        publicUrl,
         payload: qr.payload,
-        qrDataUrl: qr.dataUrl,
+        qrDataUrl: publicQrDataUrl,
         envelope,
         photoPreviewUrl,
         photoSizeKb,
@@ -910,12 +930,15 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(loteId)}`);
+      const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {
         title: `🌾 ${rubro} · ${codigoLote}`,
         subtitle: `${superficieHa} ha · Siembra ${fechaSiembra}`,
+        publicUrl,
         payload: qr.payload,
-        qrDataUrl: qr.dataUrl,
+        qrDataUrl: publicQrDataUrl,
         envelope,
         photoPreviewUrl,
         photoSizeKb,
@@ -1021,12 +1044,15 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
       await enqueueSignedEnvelope({ envelope });
       const qr = await generateSignedQrDataUrl(envelope);
+      const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(entidadId)}`);
+      const publicQrDataUrl = await generatePublicPassportQrDataUrl(publicUrl);
 
       issuedPassport = {
         title: `⛓️ Evento #${nextSeq} · ${categoria}`,
         subtitle: descripcion,
+        publicUrl,
         payload: qr.payload,
-        qrDataUrl: qr.dataUrl,
+        qrDataUrl: publicQrDataUrl,
         envelope,
         photoPreviewUrl: null,
         photoSizeKb: null,
@@ -1046,8 +1072,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   container.querySelector('#btn-copy-passport-payload')?.addEventListener('click', async () => {
     if (!issuedPassport) return;
     try {
-      await navigator.clipboard.writeText(issuedPassport.payload);
-      pushToast('Payload firmado copiado al portapapeles.', 'success');
+      await navigator.clipboard.writeText(issuedPassport.publicUrl);
+      pushToast('URL pública del pasaporte copiada al portapapeles.', 'success');
     } catch {
       pushToast('No se pudo acceder al portapapeles.', 'warning');
     }
@@ -1064,44 +1090,29 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     if (!issuedPassport) return;
     if (!isWebNfcSupported()) {
       pushToast(
-        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR descargable como respaldo.',
+        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR descargable o el enlace copiable.',
         'info',
       );
       return;
     }
 
-    const ev = issuedPassport.envelope.event;
-    pushToast('Acerca la etiqueta NFC (NTAG213/215) para vincular UID y grabar…', 'info');
+    pushToast('Acerca la etiqueta NFC (NTAG213/215) para grabar la URL pública del pasaporte…', 'info');
     try {
-      const nfcWrite = await writeSignedEventToNfc({
-        credentialId: ev.credential_id,
-        unidadId: ev.unidad_id,
-        entidadTipo: ev.entidad_tipo,
-        entidadId: ev.entidad_id,
-        seq: ev.seq + 1,
-        prevHash: issuedPassport.envelope.event_hash,
-        categoriaEvento: ev.categoria_evento,
-        descripcion: `${ev.descripcion} [Sellado NFC]`,
-        productoAplicado: ev.producto_aplicado,
-        dosis: ev.dosis,
-        diasRetiro: ev.dias_retiro,
-        fotoSha256: ev.foto_sha256,
-        requireBiometric: false,
+      const NdefCtor = (window as unknown as {
+        NDEFReader: new () => {
+          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
+        };
+      }).NDEFReader;
+      const ndef = new NdefCtor();
+      await ndef.write({
+        records: [{ recordType: 'url', data: issuedPassport.publicUrl }],
       });
-
-      await db.put('eventos_trazabilidad', nfcWrite.eventRecord);
-      await enqueueSignedEnvelope({ envelope: nfcWrite.envelope });
-      const qr = await generateSignedQrDataUrl(nfcWrite.envelope);
 
       issuedPassport = {
         ...issuedPassport,
-        payload: nfcWrite.payload,
-        qrDataUrl: qr.dataUrl,
-        envelope: nfcWrite.envelope,
-        nfcWrittenUid: nfcWrite.physicalNfcUid,
+        nfcWrittenUid: 'URL grabada en Tag NFC',
       };
-      await refreshTelemetry();
-      pushToast(`Tag NFC grabado y vinculado al UID físico ${nfcWrite.physicalNfcUid}.`, 'success');
+      pushToast(`URL pública grabada en etiqueta NFC: ${issuedPassport.publicUrl}`, 'success');
       void renderRegistroView(container);
     } catch (err) {
       pushToast(`Error NFC: ${err instanceof Error ? err.message : String(err)}`, 'error');

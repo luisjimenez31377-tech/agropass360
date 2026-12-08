@@ -16,6 +16,7 @@ import {
 } from '../biometricModal';
 import {
   appState,
+  buildPublicUrl,
   escapeHtml,
   isEffectivelyOnline,
   notifyState,
@@ -75,7 +76,7 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   const descripcionActual = session.descripcionEmpresa ?? '';
   const empresaSlugActual = session.empresaSlug ?? '';
   const publicVitrinaUrl = empresaSlugActual
-    ? `${window.location.origin}/empresa/${encodeURIComponent(empresaSlugActual)}`
+    ? buildPublicUrl(`/empresa/${encodeURIComponent(empresaSlugActual)}`)
     : '';
   const vitrinaQrDataUrl = publicVitrinaUrl
     ? await QRCode.toDataURL(publicVitrinaUrl, {
