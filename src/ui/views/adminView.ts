@@ -224,6 +224,67 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
   }
 
   const db = await getLocalDb();
+  const seededV2 = await getConfigValue('planes_oficiales_seeded_v2');
+  if (seededV2 !== '1') {
+    const nowIso = new Date().toISOString();
+    const defaultPlans: PlanSuscripcionRecord[] = [
+      {
+        id: 'plan-finca-pro',
+        nombre: 'Plan Finca Pro',
+        descripcion:
+          'Hasta 50 pasaportes activos, validación prioritaria (< 12 h), chips NFC y analítica (promo 3m: $15/mes).',
+        precio_usd: 20,
+        es_gratuito: 0,
+        max_registros: 50,
+        activo: 1,
+        orden: 2,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: 'plan-hacienda-ultra',
+        nombre: 'Plan Hacienda Ultra IA',
+        descripcion:
+          'Pasaportes ilimitados, Copiloto IA (OCR + Redactor), CSV masivo, 10 subcuentas, alertas y Dossier PDF (promo 3m: $33.75/mes).',
+        precio_usd: 45,
+        es_gratuito: 0,
+        max_registros: null,
+        activo: 1,
+        orden: 3,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: 'plan-agroindustria-b2b',
+        nombre: 'Plan Agroindustria / B2B',
+        descripcion:
+          'Trazabilidad integral de proveedores, auditoría multi-lote, reportes ejecutivos y API (promo 3m: $60/mes).',
+        precio_usd: 80,
+        es_gratuito: 0,
+        max_registros: null,
+        activo: 1,
+        orden: 4,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+    ];
+    for (const dp of defaultPlans) {
+      const existing = await db.get('planes_suscripcion', dp.id);
+      if (!existing) {
+        await db.put('planes_suscripcion', dp);
+      }
+    }
+    const semillaExisting = await db.get('planes_suscripcion', SEED_PLAN_SEMILLA_ID);
+    if (semillaExisting && semillaExisting.max_registros === null) {
+      await db.put('planes_suscripcion', {
+        ...semillaExisting,
+        max_registros: 5,
+        updated_at: nowIso,
+      });
+    }
+    await setConfigValue('planes_oficiales_seeded_v2', '1', SEED_SUPER_ADMIN_ID);
+  }
+
   const [unidades, animales, lotes, credenciales, planes, monetizacionRaw] = await Promise.all([
     db.getAll('unidades_produccion'),
     db.getAll('animales'),
@@ -236,7 +297,7 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
   const monetizacionActiva = monetizacionRaw === '1';
   const sortedPlanes = [...planes].sort((a, b) => a.orden - b.orden);
   const paidPlanes = sortedPlanes.filter((p) => p.es_gratuito === 0);
-  const canAddPaidPlan = paidPlanes.length < 3;
+  const canAddPaidPlan = true;
   const bcvRate = appState.bcvRate;
 
   const tabBtn = (id: AdminSubTab, label: string, count?: number): string => `
@@ -349,15 +410,15 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           </div>
         </section>
 
-        <!-- Tarjetas de Planes: Plan Semilla ($0) + hasta 3 planes USD -->
+        <!-- Tarjetas de Planes: Plan Semilla ($0) + Planes Mensuales USD -->
         <section class="agro-card p-5 sm:p-6 space-y-5">
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
-              <h3 class="text-lg font-bold text-[#1B4332]">Planes de Suscripción (1 Semilla $0 + hasta 3 Mensuales USD)</h3>
-              <p class="text-xs text-[#5C645E]">Conversión automática en tiempo real a Bolívares (<span class="font-mono">Bs.</span>) con la tasa BCV almacenada.</p>
+              <h3 class="text-lg font-bold text-[#1B4332]">Planes de Suscripción (Plan Semilla $0 + Planes Mensuales USD)</h3>
+              <p class="text-xs text-[#5C645E]">Conversión automática en tiempo real a Bolívares (<span class="font-mono">Bs.</span>) con la tasa BCV almacenada. Crea, edita o elimina planes.</p>
             </div>
             <span class="font-mono text-xs px-3 py-1 rounded-full bg-[#F6F4EE] border border-[#E2DDD2] text-[#7F4F24]">
-              Planes pagos: ${paidPlanes.length} / 3
+              Planes pagos: ${paidPlanes.length}
             </span>
           </div>
 
@@ -430,9 +491,9 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           ${
             canAddPaidPlan
               ? `
-            <form id="form-new-plan" class="pt-4 border-t border-[#E2DDD2] grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+            <form id="form-new-plan" class="pt-4 border-t border-[#E2DDD2] grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
               <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nuevo Plan Mensual</label>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Nuevo Plan Mensual *</label>
                 <input name="nombre" type="text" required class="agro-input text-xs" placeholder="Ej. Plan Hato Pro" />
               </div>
               <div class="sm:col-span-2">
@@ -440,8 +501,12 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                 <input name="descripcion" type="text" class="agro-input text-xs" placeholder="Trazabilidad multiespecie + sincronización nube" />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Precio USD</label>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Precio USD *</label>
                 <input name="precio_usd" type="number" step="0.5" min="1" required class="agro-input font-mono text-xs" placeholder="15" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Máx. registros</label>
+                <input name="max_registros" type="number" min="1" class="agro-input font-mono text-xs" placeholder="∞" />
               </div>
               <button type="submit" class="agro-btn-amber text-xs">+ Agregar Plan</button>
             </form>
@@ -1382,13 +1447,15 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
     if (!canAddPaidPlan) return;
     const fd = new FormData(e.currentTarget as HTMLFormElement);
     const now = new Date().toISOString();
+    const maxRegRaw = String(fd.get('max_registros') || '').trim();
+    const maxRegistros = maxRegRaw ? Number.parseInt(maxRegRaw, 10) : null;
     const record: PlanSuscripcionRecord = {
       id: generateUUIDv7(),
       nombre: String(fd.get('nombre') || '').trim(),
       descripcion: String(fd.get('descripcion') || '').trim() || null,
       precio_usd: Math.max(1, Number.parseFloat(String(fd.get('precio_usd') || '10')) || 10),
       es_gratuito: 0,
-      max_registros: null,
+      max_registros: maxRegistros && Number.isFinite(maxRegistros) ? maxRegistros : null,
       activo: 1,
       orden: sortedPlanes.length + 1,
       created_at: now,
