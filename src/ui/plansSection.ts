@@ -226,8 +226,11 @@ export function renderConditionalPlansHtml(params: {
 }): string {
   if (params.entityType === 'COMPRADOR') {
     return `
-      <div class="rounded-2xl px-4 py-3 bg-emerald-50/95 border border-emerald-200/90 text-xs text-emerald-950 leading-relaxed">
-        <strong>🛒 Acceso 100 % Gratuito para Compradores y Consultores:</strong> Sin planes, sin suscripciones ni cobros. Podrás explorar la vitrina pública verificada, auditar pasaportes QR/NFC en tiempo real, guardar favoritos y contactar directo a los productores.
+      <div class="max-w-2xl mx-auto rounded-3xl px-6 py-5 bg-white border border-slate-200 text-center space-y-1.5 shadow-xs">
+        <p class="text-sm font-semibold text-[#1B4332]">Acceso 100 % Gratuito para Compradores y Consultores</p>
+        <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
+          Sin planes, sin suscripciones ni cobros. Explora la vitrina pública verificada, audita pasaportes QR/NFC en tiempo real y contacta directo a los productores.
+        </p>
       </div>
     `;
   }
@@ -237,89 +240,94 @@ export function renderConditionalPlansHtml(params: {
   const promoUsed = params.promoMonthsUsed ?? 0;
   const hasPromoAvailable = promoUsed < 3;
   const plans = CONDITIONAL_PLANS[params.entityType];
-  const gridCols = plans.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1';
   const compact = params.mode === 'onboarding';
+  const gridClass =
+    plans.length > 1
+      ? 'max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 items-stretch'
+      : 'max-w-md mx-auto grid grid-cols-1';
   const pending = params.pendingPayment ?? null;
 
-  const cycleBtn = (id: BillingCycle, title: string, hint: string): string => {
+  const headline =
+    params.entityType === 'AGROINDUSTRIA'
+      ? 'Elige el plan ideal para tu agroindustria'
+      : 'Elige el plan ideal para tu producción';
+
+  const activePlanText = escapeHtml(getPlanLabel(params.selectedPlan));
+  const expirationHint =
+    params.subscriptionExpiresAt && params.selectedPlan !== 'SEMILLA'
+      ? ` · Vigente hasta <span class="font-mono font-medium text-[#1B4332]">${escapeHtml(params.subscriptionExpiresAt.slice(0, 10))}</span>`
+      : '';
+
+  const cycleBtn = (id: BillingCycle, title: string): string => {
     const active = cycle === id;
     return `
       <button
         type="button"
         data-billing-cycle="${id}"
-        class="px-3 py-2 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer flex flex-col items-center justify-center ${
+        class="px-4 sm:px-5 py-1.5 rounded-full text-xs sm:text-sm transition-all duration-150 cursor-pointer whitespace-nowrap ${
           active
-            ? 'bg-[#1b4332] text-white shadow-sm ring-2 ring-[#d4af37]'
-            : 'bg-white text-[#3C4B42] border border-stone-200 hover:border-[#1b4332]/50'
+            ? 'bg-white text-[#1B4332] font-semibold shadow-sm'
+            : 'text-slate-600 hover:text-[#1B4332] font-medium'
         }"
       >
-        <span>${title}</span>
-        <span class="text-[10px] font-normal ${active ? 'text-[#f0d878]' : 'text-[#556159]'}">${hint}</span>
+        ${title}
       </button>
     `;
   };
 
   return `
-    <div class="space-y-3">
-      <!-- Aviso explícito: Compradores 100 % gratis -->
-      <div class="rounded-2xl px-3.5 py-2.5 bg-emerald-50/90 border border-emerald-200/80 text-[11px] text-emerald-950 leading-relaxed">
-        <strong>🛒 Compradores 100 % Gratis:</strong> Quienes solo consultan la vitrina pública o verifican pasaportes tienen acceso <strong>100 % gratuito sin suscripción ni registro</strong>.
-      </div>
+    <div class="${compact ? 'space-y-5 py-1' : 'space-y-7 py-2'}">
+      <!-- Encabezado centrado estilo Google Gemini / Google One -->
+      <div class="max-w-2xl mx-auto text-center space-y-2">
+        <h3 class="${compact ? 'text-xl sm:text-2xl' : 'text-2xl sm:text-3xl'} font-semibold tracking-tight text-slate-900">
+          ${headline}
+        </h3>
+        <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
+          ${params.mode === 'perfil' ? 'Plan activo:' : 'Plan seleccionado:'}
+          <span class="font-semibold text-[#1B4332]">${activePlanText}</span>${expirationHint}
+          <span class="hidden sm:inline text-slate-300 mx-1.5">·</span>
+          <span class="block sm:inline text-slate-500">Los compradores consultan la vitrina 100 % gratis.</span>
+        </p>
 
-      ${
-        hasPromoAvailable
-          ? `
-        <div class="rounded-2xl px-3.5 py-2.5 bg-gradient-to-r from-[#1b4332] to-[#2D6A4F] text-white border border-[#d4af37]/70 flex flex-wrap items-center justify-between gap-2 shadow-xs">
-          <span class="text-xs font-bold">
-            🎉 Oferta de bienvenida: 25 % de descuento en tus primeros 3 meses
-          </span>
-          <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#d4af37] text-[#143022] font-bold">
-            Te quedan ${3 - promoUsed} mes(es) promo
-          </span>
+        <!-- Selector de ciclo tipo píldora segmentada -->
+        <div class="pt-3 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+          <div
+            role="tablist"
+            aria-label="Ciclo de facturación"
+            class="inline-flex items-center p-1 rounded-full bg-[#F1F5F2] border border-slate-200/80"
+          >
+            ${cycleBtn('MONTHLY', 'Mensual')}
+            ${cycleBtn('QUARTERLY', 'Trimestral')}
+            ${cycleBtn('ANNUAL', 'Anual')}
+          </div>
+          ${
+            hasPromoAvailable
+              ? `<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold bg-[#D4AF37]/15 text-[#7F4F24] border border-[#D4AF37]/40">
+                  Ahorra 25 % (3 meses)
+                </span>`
+              : `<span class="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-semibold bg-[#1B4332]/10 text-[#1B4332]">
+                  Anual · 20 % menos
+                </span>`
+          }
         </div>
-      `
-          : ''
-      }
+      </div>
 
       ${
         pending
           ? `
-        <div class="rounded-2xl px-4 py-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold">⏳ Pago en revisión (${escapeHtml(pending.plan_tier)} · ${escapeHtml(getCycleLabel(pending.billing_cycle as BillingCycle))})</span>
-            <span class="font-mono font-bold text-[#9C4F32]">$${Number(pending.final_amount_usd).toFixed(2)} USD</span>
+        <div class="max-w-3xl mx-auto rounded-2xl px-4 py-3 bg-amber-50/90 border border-amber-200 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-semibold">Pago en revisión (${escapeHtml(pending.plan_tier)} · ${escapeHtml(getCycleLabel(pending.billing_cycle as BillingCycle))})</span>
+            <span class="text-amber-800 ml-1.5">Ref: <span class="font-mono font-semibold">${escapeHtml(pending.reference_code)}</span></span>
           </div>
-          <p class="text-[11px] text-amber-900">
-            Referencia reportada: <span class="font-mono font-bold">${escapeHtml(pending.reference_code)}</span>. Un administrador validará tu comprobante para activar automáticamente tu suscripción.
-          </p>
+          <span class="font-mono font-semibold text-[#9C4F32]">$${Number(pending.final_amount_usd).toFixed(2)} USD</span>
         </div>
       `
           : ''
       }
 
-      ${
-        params.subscriptionExpiresAt && params.selectedPlan !== 'SEMILLA'
-          ? `
-        <div class="rounded-xl px-3.5 py-2 bg-[#E9F2EC] border border-[#B7E4C7] text-[11px] text-[#1B4332] font-semibold">
-          ✔ Suscripción activa vigente hasta: <span class="font-mono font-bold">${escapeHtml(params.subscriptionExpiresAt.slice(0, 10))}</span>
-        </div>
-      `
-          : ''
-      }
-
-      <!-- Selector de Ciclo de Facturación (Mensual / Trimestral / Anual) -->
-      <div class="p-2.5 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-1.5">
-        <p class="text-[10px] font-bold uppercase tracking-wider text-[#556159] text-center">
-          Elige tu ciclo de facturación (Planes Pro y B2B)
-        </p>
-        <div class="grid grid-cols-3 gap-2">
-          ${cycleBtn('MONTHLY', 'Mensual', hasPromoAvailable ? '-25 % (3m)' : '1 mes')}
-          ${cycleBtn('QUARTERLY', 'Trimestral', '3 meses')}
-          ${cycleBtn('ANNUAL', 'Anual', '12 meses · Ahorro')}
-        </div>
-      </div>
-
-      <div class="grid ${gridCols} gap-3">
+      <!-- Tarjetas minimalistas estilo Google One / Gemini -->
+      <div class="${gridClass}">
         ${plans
           .map((plan) => {
             const isSelected = params.selectedPlan === plan.tier;
@@ -335,119 +343,161 @@ export function renderConditionalPlansHtml(params: {
             const displayUsd = pricing ? pricing.finalAmountUsd : 0;
             const baseUsd = pricing ? pricing.baseAmountUsd : 0;
             const savingsUsd = pricing ? pricing.discountAppliedUsd : 0;
-            const periodSuffix = pricing ? pricing.periodSuffix : '/mes';
+            const rawSuffix = pricing ? pricing.periodSuffix : '/mes';
+            const periodLabel = rawSuffix.replace('/', '/ ');
             const bsEquiv = displayUsd > 0 ? formatBs(displayUsd, rate) : 'Bs. 0,00';
 
-            const cardStyle = isSelected
-              ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
-              : plan.highlighted
-                ? 'bg-white/95 text-[#1F2421] border-2 border-[#d4af37]/75 shadow-sm'
-                : 'bg-white/90 text-[#1F2421] border border-stone-200/90';
-            const mutedText = isSelected ? 'text-emerald-100/85' : 'text-[#556159]';
-            const featureText = isSelected ? 'text-emerald-50' : 'text-[#1F2421]';
+            const isFeatured = Boolean(plan.highlighted);
+            const cardClasses = isFeatured
+              ? 'relative overflow-hidden bg-white rounded-3xl ring-2 ring-[#1B4332] shadow-[0_14px_38px_-14px_rgba(27,67,50,0.22)]'
+              : 'bg-white rounded-3xl border border-slate-200 shadow-xs';
+
+            const featuredLabel =
+              plan.tier === 'FINCA_PRO'
+                ? 'Obtener Finca Pro'
+                : 'Obtener Agroindustria B2B';
+
+            const ctaHtml =
+              params.mode === 'perfil' && isPaid
+                ? `
+                  <button
+                    type="button"
+                    data-subscribe-plan="${plan.tier}"
+                    class="w-full py-2.5 px-5 rounded-full text-sm font-semibold transition-all duration-150 active:scale-[0.99] cursor-pointer ${
+                      isFeatured
+                        ? 'bg-[#1B4332] hover:bg-[#143022] text-white shadow-xs'
+                        : 'border border-slate-300 bg-white hover:bg-slate-50 text-[#1B4332]'
+                    }"
+                  >
+                    ${isSelected ? 'Renovar / Extender Suscripción' : featuredLabel}
+                  </button>
+                `
+                : !isPaid && params.mode === 'perfil' && isSelected
+                  ? `
+                    <button
+                      type="button"
+                      disabled
+                      class="w-full py-2.5 px-5 rounded-full text-sm font-semibold border border-slate-200 bg-slate-50 text-slate-400 cursor-default"
+                    >
+                      Plan actual
+                    </button>
+                  `
+                  : `
+                    <button
+                      type="button"
+                      data-select-plan="${plan.tier}"
+                      class="w-full py-2.5 px-5 rounded-full text-sm font-semibold transition-all duration-150 active:scale-[0.99] cursor-pointer ${
+                        isFeatured
+                          ? 'bg-[#1B4332] hover:bg-[#143022] text-white shadow-xs'
+                          : isSelected
+                            ? 'border border-[#1B4332]/40 bg-[#F1F5F2] text-[#1B4332]'
+                            : 'border border-slate-300 bg-white hover:bg-slate-50 text-[#1B4332]'
+                      }"
+                    >
+                      ${
+                        isSelected
+                          ? params.mode === 'perfil'
+                            ? 'Plan actual'
+                            : '✓ Plan seleccionado'
+                          : isFeatured
+                            ? featuredLabel
+                            : escapeHtml(plan.ctaLabel)
+                      }
+                    </button>
+                  `;
 
             return `
-              <div class="rounded-2xl ${compact ? 'p-3.5' : 'p-4 sm:p-5'} flex flex-col justify-between gap-3 transition-all duration-200 ${cardStyle}">
-                <div class="space-y-2">
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
+              <div class="${cardClasses} ${compact ? 'p-5 sm:p-6' : 'p-6 sm:p-8'} flex flex-col justify-between gap-6">
+                ${
+                  isFeatured
+                    ? '<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#1B4332]/[0.06] via-[#D4AF37]/[0.04] to-transparent"></div>'
+                    : ''
+                }
+
+                <div class="relative space-y-5">
+                  <!-- Cabecera de tarjeta: píldora + título -->
+                  <div class="space-y-2.5">
+                    <div class="min-h-[26px] flex items-center justify-between gap-2">
                       ${
-                        plan.badge
-                          ? `<span class="inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
-                              isSelected
-                                ? 'bg-[#d4af37] text-[#143022]'
-                                : plan.highlighted
-                                  ? 'bg-[#d4af37]/20 text-[#7F4F24] border border-[#d4af37]/50'
-                                  : 'bg-emerald-500/12 text-emerald-900'
-                            }">${escapeHtml(plan.badge)}</span>`
-                          : ''
+                        isFeatured
+                          ? `<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-[#1B4332]/10 text-[#1B4332] border border-[#D4AF37]/45">
+                              <span class="w-1.5 h-1.5 rounded-full bg-[#D4AF37]"></span>
+                              ${hasPromoAvailable ? 'Recomendado · 25 % OFF primeros 3 meses' : 'Recomendado'}
+                            </span>`
+                          : `<span class="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
+                              ${isSelected ? 'Plan actual' : 'Gratuito'}
+                            </span>`
                       }
-                      <h4 class="mt-1.5 ${compact ? 'text-sm' : 'text-base'} font-bold leading-tight">${escapeHtml(plan.name)}</h4>
                     </div>
-                    <div class="text-right shrink-0">
-                      ${
-                        savingsUsd > 0
-                          ? `<p class="text-[11px] font-mono line-through ${isSelected ? 'text-emerald-200/70' : 'text-stone-400'}">$${baseUsd}</p>`
-                          : ''
-                      }
-                      <p class="${compact ? 'text-lg' : 'text-2xl'} font-mono font-extrabold leading-none">
-                        $${displayUsd}<span class="text-[11px] font-normal ${mutedText}">${periodSuffix}</span>
+
+                    <h4 class="text-xl font-semibold text-slate-900 tracking-tight">
+                      ${escapeHtml(plan.name)}
+                    </h4>
+
+                    <!-- Bloque de precio limpio -->
+                    <div class="pt-1 space-y-1">
+                      <div class="flex items-baseline gap-2.5 flex-wrap">
+                        <span class="text-4xl font-semibold tracking-tight text-slate-900">$${displayUsd}</span>
+                        <span class="text-sm text-slate-500 font-normal">${periodLabel}</span>
+                        ${
+                          savingsUsd > 0
+                            ? `<span class="text-base text-slate-400 line-through font-normal">$${baseUsd}</span>`
+                            : ''
+                        }
+                      </div>
+                      <p class="text-xs font-mono text-slate-500">
+                        ${escapeHtml(bsEquiv)} <span class="text-slate-400">· BCV</span>
                       </p>
-                      <p class="mt-0.5 text-[10px] font-mono ${mutedText}">${escapeHtml(bsEquiv)} BCV</p>
                       ${
-                        savingsUsd > 0
-                          ? `<p class="mt-0.5 text-[10px] font-bold ${isSelected ? 'text-[#f0d878]' : 'text-emerald-700'}">Ahorras $${savingsUsd} USD</p>`
-                          : ''
+                        pricing && savingsUsd > 0
+                          ? `<p class="text-xs font-medium text-[#1B4332] pt-0.5">
+                              ${escapeHtml(pricing.promoDetail)} · Ahorras $${savingsUsd} USD
+                            </p>`
+                          : pricing
+                            ? `<p class="text-xs text-slate-500 pt-0.5">${escapeHtml(pricing.promoDetail)}</p>`
+                            : ''
                       }
                     </div>
+
+                    <p class="text-sm text-slate-600 leading-relaxed pt-1">
+                      ${escapeHtml(plan.subtitle)}
+                    </p>
                   </div>
 
-                  ${
-                    pricing
-                      ? `<p class="text-[11px] font-semibold ${isSelected ? 'text-[#f0d878]' : 'text-[#1b4332]'}">${escapeHtml(pricing.promoDetail)}</p>`
-                      : ''
-                  }
+                  <!-- Botón CTA estilo píldora -->
+                  <div class="space-y-2">
+                    ${ctaHtml}
+                    ${
+                      plan.entityType === 'AGROINDUSTRIA'
+                        ? `<a
+                            href="mailto:agropass360@gmail.com?subject=Cotizaci%C3%B3n%20Corporativa%20AgroPass%20360%20B2B"
+                            class="block w-full text-center py-2.5 px-4 rounded-full text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50 transition"
+                          >
+                            Contacto Comercial Corporativo
+                          </a>`
+                        : ''
+                    }
+                  </div>
 
-                  <p class="text-[11px] leading-snug ${mutedText}">${escapeHtml(plan.subtitle)}</p>
-
-                  <ul class="space-y-1.5 pt-1 text-[11px] ${featureText}">
-                    ${plan.features
-                      .map(
-                        (feat) => `
-                          <li class="flex items-start gap-1.5">
-                            <span class="shrink-0 font-bold ${isSelected ? 'text-[#f0d878]' : 'text-emerald-700'}">✔</span>
-                            <span>${escapeHtml(feat)}</span>
-                          </li>
-                        `,
-                      )
-                      .join('')}
-                  </ul>
-                </div>
-
-                <div class="pt-1 space-y-2">
-                  ${
-                    params.mode === 'perfil' && isPaid
-                      ? `
-                        <button
-                          type="button"
-                          data-subscribe-plan="${plan.tier}"
-                          class="w-full py-2.5 px-3 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#d4af37] text-[#143022] shadow-sm'
-                              : 'bg-[#1b4332] hover:bg-[#143022] text-white'
-                          }"
-                        >
-                          ${isSelected ? '🔄 Renovar / Extender Suscripción' : `💳 Suscribirme ($${displayUsd} USD)`}
-                        </button>
-                      `
-                      : `
-                        <button
-                          type="button"
-                          data-select-plan="${plan.tier}"
-                          class="w-full py-2.5 px-3 rounded-xl text-xs font-bold transition-all duration-200 active:scale-[0.98] cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#d4af37] text-[#143022] shadow-sm'
-                              : 'bg-[#1b4332] hover:bg-[#143022] text-white'
-                          }"
-                        >
-                          ${isSelected ? '✔ Plan Seleccionado' : escapeHtml(plan.ctaLabel)}
-                        </button>
-                      `
-                  }
-                  ${
-                    plan.entityType === 'AGROINDUSTRIA'
-                      ? `<a
-                          href="mailto:agropass360@gmail.com?subject=Cotizaci%C3%B3n%20Corporativa%20AgroPass%20360%20B2B"
-                          class="block w-full text-center py-2 px-3 rounded-xl text-[11px] font-semibold border transition ${
-                            isSelected
-                              ? 'border-white/30 text-emerald-100 hover:bg-white/10'
-                              : 'border-[#1b4332]/25 text-[#1b4332] hover:bg-emerald-50'
-                          }"
-                        >
-                          🤝 Contacto Comercial Corporativo (Volumen / API a medida)
-                        </a>`
-                      : ''
-                  }
+                  <!-- Lista de beneficios -->
+                  <div class="pt-5 border-t border-slate-100">
+                    <ul class="${isFeatured ? 'space-y-3' : 'space-y-2.5'} text-sm text-slate-700">
+                      ${plan.features
+                        .map(
+                          (feat) => `
+                            <li class="flex items-start gap-2.5">
+                              <span class="mt-0.5 shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${
+                                isFeatured
+                                  ? 'bg-[#D4AF37]/15 text-[#9C6B16]'
+                                  : 'bg-[#1B4332]/10 text-[#1B4332]'
+                              }">✓</span>
+                              <span class="leading-snug">${escapeHtml(feat)}</span>
+                            </li>
+                          `,
+                        )
+                        .join('')}
+                    </ul>
+                  </div>
                 </div>
               </div>
             `;
@@ -455,8 +505,9 @@ export function renderConditionalPlansHtml(params: {
           .join('')}
       </div>
 
-      <p class="text-[10px] text-[#556159] text-center">
-        Pagos verificados vía Transferencia / Pago Móvil Bancario o USDT (Binance Pay / Red BEP20-TRC20). Plan Semilla ($0) no requiere pago.
+      <!-- Pie discreto -->
+      <p class="text-xs text-slate-500 text-center max-w-xl mx-auto">
+        Métodos disponibles: Transferencia / Pago Móvil Bancario o USDT vía Binance (BEP20 / TRC20).
       </p>
     </div>
   `;
