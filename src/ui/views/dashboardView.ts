@@ -475,6 +475,27 @@ function openEditRecordModal(params: {
   });
 }
 
+function extractApiErrorMessage(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== 'object') return fallback;
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.error === 'string' && obj.error.trim()) return obj.error;
+  if (obj.error && typeof obj.error === 'object') {
+    const nested = obj.error as Record<string, unknown>;
+    if (typeof nested.message === 'string' && nested.message.trim()) return nested.message;
+    try {
+      return JSON.stringify(obj.error);
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+  try {
+    return JSON.stringify(payload);
+  } catch {
+    return fallback;
+  }
+}
+
 export async function renderDashboardView(container: HTMLElement): Promise<void> {
   const nfcSupported = isWebNfcSupported();
   const online = isEffectivelyOnline();
@@ -492,17 +513,26 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
-    const payload = (await res.json()) as {
+    const rawText = await res.text();
+    let payload: {
       ok?: boolean;
-      error?: string;
+      error?: unknown;
+      message?: unknown;
       unidades?: UnidadProduccionRecord[];
       animales?: AnimalRecord[];
       lotes?: LoteCultivoRecord[];
       eventos?: EventoTrazabilidadRecord[];
       evidenciasCount?: number;
-    };
+    } = {};
+    try {
+      payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
+    } catch {
+      throw new Error(rawText.slice(0, 180) || `Respuesta inválida del servidor (${res.status}).`);
+    }
     if (!res.ok || !payload.ok) {
-      throw new Error(payload.error || `Error del servidor (${res.status}) al consultar Turso.`);
+      throw new Error(
+        extractApiErrorMessage(payload, `Error del servidor (${res.status}) al consultar Turso.`),
+      );
     }
     unidades = payload.unidades ?? [];
     animales = payload.animales ?? [];
@@ -511,7 +541,11 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
     evidenciasCount = payload.evidenciasCount ?? 0;
   } catch (err) {
     serverError =
-      err instanceof Error ? err.message : 'No se pudo conectar con la base de datos Turso.';
+      err instanceof Error
+        ? err.message
+        : typeof err === 'object' && err !== null
+          ? JSON.stringify(err)
+          : String(err || 'No se pudo conectar con la base de datos Turso.');
   }
 
   const session = appState.currentSession;

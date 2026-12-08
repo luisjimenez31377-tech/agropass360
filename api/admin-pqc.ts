@@ -9,7 +9,7 @@ import {
   PQC_ALGORITHM_DISPLAY,
   signHybridPqc,
   verifyHybridPqc,
-} from './lib/pqc';
+} from './lib/pqc.js';
 
 // ============================================================================
 // Endpoint Protegido SUPER_ADMIN: /api/admin-pqc

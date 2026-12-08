@@ -8,7 +8,7 @@ import {
   PQC_ALGORITHM_DISPLAY,
   signHybridPqc,
   verifyHybridPqc,
-} from './lib/pqc';
+} from './lib/pqc.js';
 
 // ============================================================================
 // Endpoint Vercel:
@@ -130,11 +130,26 @@ interface PasaportePostBody {
   fecha_fin_retiro_update?: string | null;
 }
 
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const maybeMsg = (err as { message?: unknown }).message;
+    if (typeof maybeMsg === 'string' && maybeMsg.trim()) return maybeMsg;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
+  return String(err);
+}
+
 async function safeExecute(client: Client, sql: string): Promise<void> {
   try {
     await client.execute({ sql, args: [] });
   } catch {
-    // Columna o índice ya existente
+    // Columna o índice ya existente (duplicate column name, etc.)
   }
 }
 
@@ -263,15 +278,29 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
   const alterStatements = [
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE animales ADD COLUMN token_publico TEXT`,
+    `ALTER TABLE animales ADD COLUMN hash_sha3_256 TEXT`,
+    `ALTER TABLE animales ADD COLUMN firma_ed25519 TEXT`,
+    `ALTER TABLE animales ADD COLUMN firma_mldsa65 TEXT`,
+    `ALTER TABLE animales ADD COLUMN pqc_algoritmo TEXT`,
+    `ALTER TABLE animales ADD COLUMN nonce_unico TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN token_publico TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN hash_sha3_256 TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN firma_ed25519 TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN firma_mldsa65 TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN pqc_algoritmo TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN nonce_unico TEXT`,
   ];
 
   for (const sql of alterStatements) {
     await safeExecute(client, sql);
   }
 
-  await ensurePqcSchemaAndAuditTable(client);
+  try {
+    await ensurePqcSchemaAndAuditTable(client);
+  } catch {
+    // Ignorar errores idempotentes de migración PQC
+  }
 }
 
 interface PasaportePutBody {
@@ -477,7 +506,7 @@ export default async function handler(
       try {
         body = await readJsonBody(req);
       } catch (err) {
-        res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
+        res.status(400).json({ ok: false, error: `JSON inválido: ${formatErrorMessage(err)}` });
         return;
       }
 
@@ -949,7 +978,7 @@ export default async function handler(
       try {
         body = await readJsonBody<PasaportePutBody>(req);
       } catch (err) {
-        res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
+        res.status(400).json({ ok: false, error: `JSON inválido: ${formatErrorMessage(err)}` });
         return;
       }
 
@@ -1776,7 +1805,7 @@ export default async function handler(
   } catch (err) {
     res.status(500).json({
       ok: false,
-      error: `Error procesando pasaporte en Turso: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Error procesando pasaporte en Turso: ${formatErrorMessage(err)}`,
     });
   } finally {
     client.close();
