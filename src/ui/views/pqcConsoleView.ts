@@ -65,12 +65,14 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
   const session = appState.currentSession;
   const actorEmail = (session.email || '').trim().toLowerCase();
   const actorUserId = (session.credentialId || '').trim();
+  const actorUsername = (session.nombre || session.email || '').trim();
 
   const buildAuthHeaders = (includeJson = false): Record<string, string> => {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'X-User-Email': actorEmail,
       'X-User-Id': actorUserId,
+      'X-User-Name': actorUsername,
       'X-Actor-Email': actorEmail,
     };
     if (includeJson) {
@@ -271,6 +273,7 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
         action: 'logs',
         email: actorEmail,
         usuario_id: actorUserId,
+        username: actorUsername,
         actor_email: actorEmail,
       });
       const res = await fetch(`/api/admin-pqc?${qs.toString()}`, {
@@ -380,6 +383,7 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
           action: 'sign_demo',
           email: actorEmail,
           usuario_id: actorUserId,
+          username: actorUsername,
           actor_email: actorEmail,
           record_tipo: record_tipo || undefined,
           record_id: record_id || undefined,
@@ -422,6 +426,7 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
           action: 'simulate_replay',
           email: actorEmail,
           usuario_id: actorUserId,
+          username: actorUsername,
           actor_email: actorEmail,
         }),
       });
@@ -453,6 +458,7 @@ export async function renderPqcConsoleView(container: HTMLElement): Promise<void
           action: 'simulate_tamper',
           email: actorEmail,
           usuario_id: actorUserId,
+          username: actorUsername,
           actor_email: actorEmail,
         }),
       });
