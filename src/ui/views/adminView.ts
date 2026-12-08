@@ -93,6 +93,13 @@ interface AccessLogRow {
 }
 
 let activeAdminTab: AdminSubTab = 'monetizacion';
+
+export function setActiveAdminTab(tab: AdminSubTab): void {
+  activeAdminTab = tab;
+  if (tab === 'accesos') {
+    accessLogsLoaded = false;
+  }
+}
 let accessLogsCache: AccessLogRow[] = [];
 let accessLogsLoaded = false;
 let accessLogsLoading = false;
@@ -1117,7 +1124,30 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                             No hay registros en <span class="font-mono">access_logs</span> que coincidan con el filtro actual.
                           </p>`
                         : `
-                          <div class="overflow-x-auto rounded-2xl border border-[#E2DDD2]">
+                          <!-- Tarjetas Responsivas (Móvil) -->
+                          <div class="md:hidden space-y-2.5">
+                            ${filteredLogs
+                              .map(
+                                (row) => `
+                                  <div class="p-3.5 rounded-2xl bg-white border border-[#E2DDD2] space-y-1.5 text-xs">
+                                    <div class="flex items-center justify-between gap-2">
+                                      <span class="font-mono font-bold text-[#143022]">${escapeHtml(row.ip_address)}</span>
+                                      ${eventBadge(row.event_type)}
+                                    </div>
+                                    <p class="font-mono text-[#1F2421] break-all">${escapeHtml(row.email)}</p>
+                                    <p class="text-[11px] text-[#5C645E]">${escapeHtml(summarizeUserAgent(row.user_agent))}</p>
+                                    <div class="flex items-center justify-between gap-2 pt-1 border-t border-stone-100 text-[10px] font-mono text-[#5C645E]">
+                                      <span>${escapeHtml(row.created_at.slice(0, 19).replace('T', ' '))}</span>
+                                      <span>${escapeHtml(row.entity_type || 'N/A')}</span>
+                                    </div>
+                                  </div>
+                                `,
+                              )
+                              .join('')}
+                          </div>
+
+                          <!-- Tabla Escritorio -->
+                          <div class="hidden md:block overflow-x-auto rounded-2xl border border-[#E2DDD2]">
                             <table class="w-full text-left text-xs">
                               <thead class="bg-[#1B4332] text-white text-[11px] uppercase tracking-wider">
                                 <tr>

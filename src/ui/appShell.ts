@@ -25,7 +25,7 @@ import {
   type AppTab,
   type DemoRoleProfile,
 } from './state';
-import { renderAdminView } from './views/adminView';
+import { renderAdminView, setActiveAdminTab } from './views/adminView';
 import { cleanupAuditoriaResources, renderAuditoriaView } from './views/auditoriaView';
 import { renderDashboardView } from './views/dashboardView';
 import { renderFavoritosView } from './views/favoritosView';
@@ -633,6 +633,9 @@ export async function mountAgroPassApp(
               ? `<button type="button" data-mobile-menu-tab="admin" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
                   <span>⚙️</span><span>Panel SUPER_ADMIN</span>
                 </button>
+                <button type="button" data-mobile-menu-action="open-access-logs" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
+                  <span>🕵️</span><span>Accesos / Bitácora IP</span>
+                </button>
                 <button type="button" data-mobile-menu-tab="pqc" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#143022] hover:bg-emerald-50 text-left cursor-pointer">
                   <span>🛡️</span><span>Consola API & PQC</span>
                 </button>`
@@ -766,6 +769,16 @@ export async function mountAgroPassApp(
         appState.activeTab = tab;
         notifyState();
       }
+      mobileMenuEl?.classList.add('hidden');
+      mobileMenuBtn?.setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    if (target.closest('[data-mobile-menu-action="open-access-logs"]')) {
+      event.preventDefault();
+      setActiveAdminTab('accesos');
+      appState.activeTab = 'admin';
+      notifyState();
       mobileMenuEl?.classList.add('hidden');
       mobileMenuBtn?.setAttribute('aria-expanded', 'false');
       return;
