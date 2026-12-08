@@ -48,6 +48,18 @@ interface EspecieFormConfig {
   propositos: Array<{ value: PropositoAnimal; label: string }>;
 }
 
+const PEC_ESPECIE_SUBTITLES: Record<EspeciePecuaria, string> = {
+  BOVINO: 'Carne / Doble Propósito',
+  BUFALINO: 'Leche / Carne de Agua',
+  EQUINO: 'Trabajo / Cría y Paso',
+  PORCINO: 'Engorde / Genética',
+  OVINO: 'Carne / Lana Tropical',
+  CAPRINO: 'Leche / Quesería',
+  AVICOLA: 'Ponedoras / Engorde',
+  CUNICOLA: 'Carne / Reproducción',
+  APICOLA: 'Miel / Polinización',
+};
+
 const PEC_ESPECIE_CONFIG: Record<EspeciePecuaria, EspecieFormConfig> = {
   BOVINO: {
     razaPlaceholder: 'Ej. Carora, Brahman, Gyr, Girolando, Holstein',
@@ -743,26 +755,32 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             <form id="form-pecuario" class="space-y-5 view-enter">
               <!-- Selector Visual de 9 Especies -->
               <div>
-                <label class="block text-xs font-bold uppercase tracking-wide text-[#9C4F32] mb-2.5">
+                <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332] mb-2.5">
                   1. Selecciona la Especie Pecuaria (9 Especies Soportadas)
                 </label>
-                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-                  ${SPECIES_CATALOG.map(
-                    (sp) => `
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                  ${SPECIES_CATALOG.map((sp) => {
+                    const isActive = selectedSpecies === sp.code;
+                    const subtitle = PEC_ESPECIE_SUBTITLES[sp.code] ?? '';
+                    return `
                       <button
                         type="button"
                         data-species="${sp.code}"
-                        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition-all duration-200 active:scale-[0.98] cursor-pointer ${
-                          selectedSpecies === sp.code
-                            ? 'bg-[#9C4F32] text-white border-[#9C4F32] shadow-sm'
-                            : 'bg-white/75 text-[#1F2421] border-[#DCE4DA] hover:border-[#9C4F32]'
+                        aria-pressed="${isActive ? 'true' : 'false'}"
+                        class="flex flex-col items-center justify-center p-2.5 rounded-2xl text-center transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+                          isActive
+                            ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-md'
+                            : 'bg-white/80 text-[#1F2421] border border-[#DCE4DA] hover:border-[#1b4332]/50 hover:bg-emerald-50/40'
                         }"
                       >
                         <span class="text-xl sm:text-2xl leading-none">${sp.icon}</span>
-                        <span class="mt-1 text-[11px] font-bold leading-tight truncate max-w-full">${sp.label}</span>
+                        <span class="mt-1.5 text-[11px] font-bold leading-tight truncate max-w-full">${sp.label}</span>
+                        <span class="mt-0.5 text-[10px] leading-tight truncate max-w-full ${
+                          isActive ? 'text-[#f0d878]' : 'text-[#556159]'
+                        }">${escapeHtml(subtitle)}</span>
                       </button>
-                    `,
-                  ).join('')}
+                    `;
+                  }).join('')}
                 </div>
               </div>
 
