@@ -1,13 +1,156 @@
+import QRCode from 'qrcode';
 import { getLocalDb, type AnimalRecord, type EventoTrazabilidadRecord, type LoteCultivoRecord } from '../../db/localDb';
 import { isWebNfcSupported } from '../../nfc/hybridReaderWriter';
 import {
   appState,
+  buildPublicUrl,
   escapeHtml,
   isEffectivelyOnline,
   notifyState,
+  pushToast,
   shortHash,
   SPECIES_CATALOG,
 } from '../state';
+
+async function openPersistentQrModal(params: {
+  id: string;
+  title: string;
+  subtitle: string;
+}): Promise<void> {
+  document.querySelectorAll('[data-agropass-modal="persistent-qr"]').forEach((el) => el.remove());
+
+  const publicUrl = buildPublicUrl(`/v/${encodeURIComponent(params.id)}`);
+  const qrDataUrl = await QRCode.toDataURL(publicUrl, {
+    errorCorrectionLevel: 'M',
+    width: 340,
+    margin: 2,
+    color: { dark: '#000000', light: '#FFFFFF' },
+  });
+  const hasWebNfc = typeof window !== 'undefined' && 'NDEFReader' in window;
+
+  const overlay = document.createElement('div');
+  overlay.setAttribute('data-agropass-modal', 'persistent-qr');
+  overlay.className =
+    'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/65 backdrop-blur-sm overflow-y-auto overlay-enter';
+
+  const closeModal = (): void => {
+    document.removeEventListener('keydown', onEscape);
+    overlay.remove();
+  };
+  const onEscape = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') closeModal();
+  };
+  document.addEventListener('keydown', onEscape);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal();
+  });
+
+  overlay.innerHTML = `
+    <div class="relative z-10 w-full max-w-md glass-card !bg-white/96 rounded-3xl shadow-2xl overflow-hidden my-auto modal-enter">
+      <div class="h-1.5 w-full bg-gradient-to-r from-[#0f3d24] via-[#2D6A4F] to-[#B85D3B]"></div>
+      <div class="p-5 sm:p-6 space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-900">
+              Pasaporte QR / NFC
+            </span>
+            <h3 class="mt-2 text-lg font-bold text-[#143022] truncate">${escapeHtml(params.title)}</h3>
+            <p class="text-xs text-[#556159] truncate">${escapeHtml(params.subtitle)}</p>
+          </div>
+          <button type="button" id="qr-modal-close" aria-label="Cerrar" class="inline-flex items-center justify-center shrink-0 w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 text-sm font-bold text-[#1F2421] cursor-pointer">
+            ✕
+          </button>
+        </div>
+
+        <!-- QR de Alto Contraste para Escaneo Directo en Pantalla -->
+        <div class="flex flex-col items-center p-4 rounded-2xl bg-white border-2 border-[#143022]/15 shadow-inner">
+          <img
+            src="${qrDataUrl}"
+            alt="Código QR Pasaporte ${escapeHtml(params.title)}"
+            class="w-60 h-60 sm:w-64 sm:h-64 rounded-xl bg-white"
+          />
+          <a
+            href="${escapeHtml(publicUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="mt-2.5 text-[11px] font-mono font-semibold text-[#0f3d24] underline break-all text-center"
+          >
+            ${escapeHtml(publicUrl)}
+          </a>
+        </div>
+
+        <!-- Acciones Directas -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <a
+            href="${qrDataUrl}"
+            download="agropass360-${escapeHtml(params.id.slice(0, 8))}.png"
+            class="agro-btn-primary w-full text-xs"
+          >
+            <span>⬇️ Descargar QR (PNG)</span>
+          </a>
+          <button type="button" id="qr-modal-copy" class="agro-btn-secondary w-full text-xs">
+            <span>📋 Copiar Enlace</span>
+          </button>
+          <button
+            type="button"
+            id="qr-modal-nfc"
+            class="${hasWebNfc ? 'agro-btn-leather' : 'agro-btn-secondary'} w-full sm:col-span-2 text-xs"
+          >
+            <span>📡 Grabar en Tag NFC${hasWebNfc ? '' : ' (Solo Android Chrome)'}</span>
+          </button>
+        </div>
+
+        <p id="qr-modal-nfc-status" class="text-[11px] text-center text-[#556159]">
+          Escanea este QR directamente desde otro teléfono o descárgalo para imprimir.
+        </p>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  overlay.querySelector('#qr-modal-close')?.addEventListener('click', closeModal);
+
+  overlay.querySelector('#qr-modal-copy')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      pushToast('Enlace público copiado al portapapeles.', 'success');
+    } catch {
+      pushToast('No se pudo copiar automáticamente.', 'warning');
+    }
+  });
+
+  overlay.querySelector('#qr-modal-nfc')?.addEventListener('click', async () => {
+    const statusEl = overlay.querySelector<HTMLElement>('#qr-modal-nfc-status');
+    if (!hasWebNfc) {
+      const msg =
+        'Web NFC requiere Chrome en Android con chip NFC activo. Usa el QR en pantalla o el enlace copiable.';
+      if (statusEl) statusEl.textContent = msg;
+      pushToast(msg, 'info');
+      return;
+    }
+    try {
+      if (statusEl) {
+        statusEl.textContent = 'Acerca la etiqueta NFC (NTAG213/215) al teléfono…';
+      }
+      const NdefCtor = (window as unknown as {
+        NDEFReader: new () => {
+          write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>;
+        };
+      }).NDEFReader;
+      const ndef = new NdefCtor();
+      await ndef.write({
+        records: [{ recordType: 'url', data: publicUrl }],
+      });
+      const okMsg = '✔ URL pública grabada correctamente en la etiqueta NFC.';
+      if (statusEl) statusEl.textContent = okMsg;
+      pushToast(okMsg, 'success');
+    } catch (err) {
+      const errMsg = `Error NFC: ${err instanceof Error ? err.message : String(err)}`;
+      if (statusEl) statusEl.textContent = errMsg;
+      pushToast(errMsg, 'error');
+    }
+  });
+}
 
 export async function renderDashboardView(container: HTMLElement): Promise<void> {
   const db = await getLocalDb();
@@ -214,7 +357,7 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                 </p>`
               : `<div class="space-y-2.5">
                   ${animales
-                    .slice(-5)
+                    .slice(-20)
                     .reverse()
                     .map((animal: AnimalRecord) => {
                       const sp = speciesMap.get(animal.especie);
@@ -224,21 +367,34 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                           : animal.estado_sanitario === 'EN_RETIRO'
                             ? 'bg-amber-500/18 text-amber-900'
                             : 'bg-red-100 text-red-800';
+                      const displayTitle = animal.nombre || animal.identificador_visual;
+                      const displaySub = `${animal.especie} · ID ${animal.identificador_visual} · Raza ${animal.raza}`;
                       return `
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-2xl bg-white/65 border border-white/75">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/65 border border-white/75">
                           <div class="min-w-0">
                             <div class="flex items-center flex-wrap gap-1.5">
                               <span class="text-base leading-none">${sp?.icon ?? '🐾'}</span>
-                              <span class="font-semibold text-sm text-[#1F2421] truncate max-w-full">${escapeHtml(animal.nombre || animal.identificador_visual)}</span>
+                              <span class="font-semibold text-sm text-[#1F2421] truncate max-w-full">${escapeHtml(displayTitle)}</span>
                               <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F9EBE4] text-[#9C4F32]">${escapeHtml(animal.especie)}</span>
                             </div>
                             <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
                               ID: ${escapeHtml(animal.identificador_visual)} · ${escapeHtml(animal.modalidad_registro)} · seq #${animal.seq_actual}
                             </p>
                           </div>
-                          <span class="self-start sm:self-center shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full ${statusClass}">
-                            ${escapeHtml(animal.estado_sanitario)}
-                          </span>
+                          <div class="flex items-center flex-wrap gap-2 shrink-0">
+                            <span class="text-[10px] font-bold px-2.5 py-1 rounded-full ${statusClass}">
+                              ${escapeHtml(animal.estado_sanitario)}
+                            </span>
+                            <button
+                              type="button"
+                              data-open-qr-id="${escapeHtml(animal.id)}"
+                              data-open-qr-title="${escapeHtml(displayTitle)}"
+                              data-open-qr-subtitle="${escapeHtml(displaySub)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>📱 Ver QR / NFC</span>
+                            </button>
+                          </div>
                         </div>
                       `;
                     })
@@ -260,26 +416,39 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
                 </p>`
               : `<div class="space-y-2.5">
                   ${lotes
-                    .slice(-5)
+                    .slice(-20)
                     .reverse()
-                    .map(
-                      (lote: LoteCultivoRecord) => `
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-2xl bg-white/65 border border-white/75">
+                    .map((lote: LoteCultivoRecord) => {
+                      const displayTitle = `${lote.rubro}${lote.variedad ? ` (${lote.variedad})` : ''}`;
+                      const displaySub = `Lote ${lote.codigo_lote} · ${lote.superficie_ha} ha · Siembra ${lote.fecha_siembra}`;
+                      return `
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/65 border border-white/75">
                           <div class="min-w-0">
                             <div class="flex items-center gap-1.5 min-w-0">
                               <span class="shrink-0">🌾</span>
-                              <span class="font-semibold text-sm text-[#1F2421] truncate">${escapeHtml(lote.rubro)} ${lote.variedad ? `(${escapeHtml(lote.variedad)})` : ''}</span>
+                              <span class="font-semibold text-sm text-[#1F2421] truncate">${escapeHtml(displayTitle)}</span>
                             </div>
                             <p class="mt-1 text-[11px] text-[#556159] font-mono break-words">
                               ${escapeHtml(lote.codigo_lote)} · ${lote.superficie_ha} ha · hash ${escapeHtml(shortHash(lote.ultimo_hash, 6))}
                             </p>
                           </div>
-                          <span class="self-start sm:self-center shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/14 text-emerald-900">
-                            ${escapeHtml(lote.estado_lote)}
-                          </span>
+                          <div class="flex items-center flex-wrap gap-2 shrink-0">
+                            <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/14 text-emerald-900">
+                              ${escapeHtml(lote.estado_lote)}
+                            </span>
+                            <button
+                              type="button"
+                              data-open-qr-id="${escapeHtml(lote.id)}"
+                              data-open-qr-title="${escapeHtml(displayTitle)}"
+                              data-open-qr-subtitle="${escapeHtml(displaySub)}"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#143022] hover:bg-[#1B4332] text-white text-[11px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                            >
+                              <span>📱 Ver QR / NFC</span>
+                            </button>
+                          </div>
                         </div>
-                      `,
-                    )
+                      `;
+                    })
                     .join('')}
                 </div>`
           }
@@ -405,6 +574,18 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
       appState.pendingAuditPayload = btn.dataset.auditPayload ?? '';
       appState.activeTab = 'auditoria';
       notifyState();
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-open-qr-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.openQrId ?? '';
+      if (!id) return;
+      void openPersistentQrModal({
+        id,
+        title: btn.dataset.openQrTitle ?? 'Pasaporte AgroPass 360',
+        subtitle: btn.dataset.openQrSubtitle ?? '',
+      });
     });
   });
 }

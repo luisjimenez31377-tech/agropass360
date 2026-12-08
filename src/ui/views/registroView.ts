@@ -200,29 +200,35 @@ function clearStagedPhoto(): void {
 
 function renderPhotoDropzone(): string {
   return `
-    <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
-      <div class="flex items-center justify-between gap-2 mb-2">
+    <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <label class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
-          Evidencia Fotográfica WebP (~60–80 KB Offline)
+          Evidencia Fotográfica WebP (~60–80 KB)
         </label>
-        <span class="font-mono text-[11px] text-[#7F4F24]">SHA-256 vinculado a firma</span>
+        <span class="font-mono text-[11px] text-[#7F4F24]">Compresión automática para Cloudflare R2</span>
       </div>
-      <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-        <label class="agro-btn-secondary shrink-0">
-          <span>📸 Capturar / Subir Foto</span>
-          <input id="registro-photo-input" type="file" accept="image/*" capture="environment" class="hidden" />
-        </label>
-        <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1">
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+          <label class="agro-btn-secondary text-xs text-center">
+            <span>🖼️ Subir de Galería</span>
+            <input id="registro-photo-gallery-input" data-photo-input type="file" accept="image/*" class="hidden" />
+          </label>
+          <label class="agro-btn-primary text-xs text-center">
+            <span>📸 Tomar Foto</span>
+            <input id="registro-photo-camera-input" data-photo-input type="file" accept="image/*" capture="environment" class="hidden" />
+          </label>
+        </div>
+        <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1 min-w-0">
           ${
             stagedCompressed && stagedPhotoUrl
               ? `<div class="flex items-center gap-3">
-                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-cover border border-[#D5CEC0]" />
-                  <div class="font-mono text-[11px] space-y-0.5">
+                  <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-cover border border-[#D5CEC0] shrink-0" />
+                  <div class="font-mono text-[11px] space-y-0.5 min-w-0">
                     <p class="font-bold text-[#1B4332]">✔ WebP ${(stagedCompressed.peso_bytes / 1024).toFixed(1)} KB (${stagedCompressed.width}×${stagedCompressed.height})</p>
-                    <p class="text-[#5C645E]">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
+                    <p class="text-[#5C645E] truncate">SHA-256: ${escapeHtml(shortHash(stagedCompressed.foto_sha256, 8))}</p>
                   </div>
                 </div>`
-              : 'Opcional. Se comprime automáticamente en navegador a WebP y se guarda en IndexedDB.'
+              : 'Opcional. Elige una foto de tu galería o tómala al instante; se comprime automáticamente a WebP.'
           }
         </div>
       </div>
@@ -712,30 +718,31 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     });
   });
 
-  // Input de foto WebP
-  const photoInput = container.querySelector<HTMLInputElement>('#registro-photo-input');
-  photoInput?.addEventListener('change', async () => {
-    const file = photoInput.files?.[0];
-    if (!file) return;
-    const statusEl = container.querySelector<HTMLElement>('#registro-photo-status');
-    if (statusEl) statusEl.textContent = 'Comprimiendo imagen a WebP (~60–80 KB)…';
-    try {
-      clearStagedPhoto();
-      const compressed = await compressImageToWebP(file);
-      stagedPhotoFile = file;
-      stagedCompressed = compressed;
-      stagedPhotoUrl = URL.createObjectURL(compressed.blob);
-      pushToast(
-        `Foto comprimida a ${(compressed.peso_bytes / 1024).toFixed(1)} KB WebP.`,
-        'success',
-      );
-      void renderRegistroView(container);
-    } catch (err) {
-      pushToast(
-        `Error comprimiendo imagen: ${err instanceof Error ? err.message : String(err)}`,
-        'error',
-      );
-    }
+  // Inputs de foto WebP (Galería sin capture + Cámara con capture="environment")
+  container.querySelectorAll<HTMLInputElement>('[data-photo-input]').forEach((photoInput) => {
+    photoInput.addEventListener('change', async () => {
+      const file = photoInput.files?.[0];
+      if (!file) return;
+      const statusEl = container.querySelector<HTMLElement>('#registro-photo-status');
+      if (statusEl) statusEl.textContent = 'Comprimiendo imagen a WebP (~60–80 KB)…';
+      try {
+        clearStagedPhoto();
+        const compressed = await compressImageToWebP(file);
+        stagedPhotoFile = file;
+        stagedCompressed = compressed;
+        stagedPhotoUrl = URL.createObjectURL(compressed.blob);
+        pushToast(
+          `Foto comprimida a ${(compressed.peso_bytes / 1024).toFixed(1)} KB WebP.`,
+          'success',
+        );
+        void renderRegistroView(container);
+      } catch (err) {
+        pushToast(
+          `Error comprimiendo imagen: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
+    });
   });
 
   // Form Pecuario
