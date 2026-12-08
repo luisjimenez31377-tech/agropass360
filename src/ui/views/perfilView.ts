@@ -27,6 +27,13 @@ import {
   sharePassportDirect,
 } from '../shareNfcHelper';
 import {
+  getDefaultPlanForEntity,
+  getEntityLabel,
+  getPlanLabel,
+  renderConditionalPlansHtml,
+  SECTOR_INDUSTRIAL_OPTIONS,
+} from '../plansSection';
+import {
   appState,
   buildPublicUrl,
   escapeHtml,
@@ -35,6 +42,8 @@ import {
   pushToast,
   saveActiveSession,
   shortHash,
+  type EntityType,
+  type PlanTier,
 } from '../state';
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
@@ -91,6 +100,14 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
   const longitudActual = session.longitud ?? null;
   const ubicacionPublicaActual = Boolean(session.ubicacionPublica);
   const empresaSlugActual = session.empresaSlug ?? '';
+  const entityTypeActual: EntityType =
+    session.entityType === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA';
+  const planTierActual: PlanTier =
+    session.planTier ?? getDefaultPlanForEntity(entityTypeActual);
+  const codigoSanitarioActual = session.codigoSanitario ?? '';
+  const rifActual = session.rif ?? '';
+  const sectorIndustrialActual = session.sectorIndustrial ?? SECTOR_INDUSTRIAL_OPTIONS[0];
+  const isAgroindustria = entityTypeActual === 'AGROINDUSTRIA';
   const empresaInitials =
     (fincaActual || session.nombre)
       .trim()
@@ -120,15 +137,24 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       <section class="agro-card p-5 sm:p-6 bg-gradient-to-br from-white via-[#FCFBF8] to-[#F4EFE6] space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div class="min-w-0">
-            <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
-              <span>🛡️</span>
-              <span>Mi Perfil y Seguridad Biométrica</span>
-            </span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#1B4332] bg-[#E9F2EC] px-3 py-1 rounded-full">
+                <span>🛡️</span>
+                <span>Mi Perfil y Seguridad Biométrica</span>
+              </span>
+              <span class="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-[#1b4332] text-white border border-[#d4af37]">
+                <span>${isAgroindustria ? '🏭' : '🚜'}</span>
+                <span>${escapeHtml(getEntityLabel(entityTypeActual))}</span>
+              </span>
+              <span class="inline-flex items-center gap-1 text-xs font-mono font-bold px-2.5 py-1 rounded-full bg-[#d4af37]/20 text-[#7F4F24] border border-[#d4af37]/50">
+                💎 ${escapeHtml(getPlanLabel(planTierActual))}
+              </span>
+            </div>
             <h2 class="mt-2.5 text-2xl font-bold text-[#1B4332] tracking-tight">
               ${escapeHtml(fincaActual || session.nombre)}
             </h2>
             <p class="mt-0.5 text-xs sm:text-sm text-[#5C645E] break-all">
-              <span class="font-mono">${escapeHtml(session.email)}</span> · Rol <span class="font-mono font-bold text-[#7F4F24]">${escapeHtml(session.rol)}</span>
+              <span class="font-mono">${escapeHtml(session.email)}</span> · Rol <span class="font-mono font-bold text-[#7F4F24]">${escapeHtml(session.rol)}</span>${rifActual ? ` · RIF <span class="font-mono font-bold text-[#1B4332]">${escapeHtml(rifActual)}</span>` : codigoSanitarioActual ? ` · Cód. Sanitario <span class="font-mono font-bold text-[#1B4332]">${escapeHtml(codigoSanitarioActual)}</span>` : ''}
             </p>
           </div>
           <span class="self-start sm:self-center font-mono text-xs px-3 py-1.5 rounded-full border ${
@@ -287,6 +313,29 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         }
       </section>
 
+      <!-- Bloque 0.5: Planes y Suscripciones Condicionales según Perfil de Entidad -->
+      <section class="agro-card p-5 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7F4F24] bg-[#d4af37]/20 px-2.5 py-0.5 rounded-full">
+              💎 Planes y Suscripciones · ${escapeHtml(getEntityLabel(entityTypeActual))}
+            </span>
+            <h3 class="mt-1.5 text-lg font-bold text-[#1B4332]">
+              ${isAgroindustria ? 'Suscripción Corporativa B2B' : 'Planes Exclusivos para Fincas y Productores'}
+            </h3>
+            <p class="text-xs text-[#5C645E]">
+              Mostramos únicamente los planes diseñados para tu perfil <strong>${escapeHtml(entityTypeActual)}</strong>. Plan activo actual: <span class="font-mono font-bold text-[#1B4332]">${escapeHtml(getPlanLabel(planTierActual))}</span>.
+            </p>
+          </div>
+        </div>
+
+        ${renderConditionalPlansHtml({
+          entityType: entityTypeActual,
+          selectedPlan: planTierActual,
+          mode: 'perfil',
+        })}
+      </section>
+
       <!-- Bloque 1: Datos Editables del Usuario -->
       <section class="agro-card p-5 sm:p-6 space-y-4">
         <div>
@@ -325,16 +374,55 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
               />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-[#5C645E] mb-1">Unidad de Producción / Finca *</label>
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1">
+                ${isAgroindustria ? 'Razón Social de la Empresa / Agroindustria *' : 'Unidad de Producción / Finca *'}
+              </label>
               <input
                 name="finca"
                 type="text"
                 required
                 value="${escapeHtml(fincaActual)}"
                 class="agro-input"
-                placeholder="Ej. Hacienda San Rafael"
+                placeholder="${isAgroindustria ? 'Ej. Agroindustrial Los Llanos C.A.' : 'Ej. Hacienda San Rafael'}"
               />
             </div>
+            ${
+              isAgroindustria
+                ? `
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">RIF / ID Fiscal *</label>
+                <input
+                  name="rif"
+                  type="text"
+                  required
+                  value="${escapeHtml(rifActual)}"
+                  class="agro-input font-mono uppercase"
+                  placeholder="Ej. J-30482910-4"
+                />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Sector Industrial *</label>
+                <select name="sector_industrial" required class="agro-input text-xs font-semibold">
+                  ${SECTOR_INDUSTRIAL_OPTIONS.map(
+                    (sec) =>
+                      `<option value="${escapeHtml(sec)}" ${sectorIndustrialActual === sec ? 'selected' : ''}>${escapeHtml(sec)}</option>`,
+                  ).join('')}
+                </select>
+              </div>
+            `
+                : `
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Hierro / Código Sanitario INSAI (opcional)</label>
+                <input
+                  name="codigo_sanitario"
+                  type="text"
+                  value="${escapeHtml(codigoSanitarioActual)}"
+                  class="agro-input font-mono"
+                  placeholder="Ej. HSR-VE-CAR-2026"
+                />
+              </div>
+            `
+            }
             <div>
               <label class="block text-xs font-semibold text-[#5C645E] mb-1">Ubicación (Estado y Municipio) *</label>
               <input
@@ -836,6 +924,65 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     }
   });
 
+  // Selección / Activación Controlada MVP de Plan Condicional (Turso -> POST /api/empresa)
+  container.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextPlan = btn.dataset.selectPlan as PlanTier;
+      if (nextPlan !== 'SEMILLA' && nextPlan !== 'FINCA_PRO' && nextPlan !== 'AGROINDUSTRIA_B2B') {
+        return;
+      }
+      if (nextPlan === planTierActual) {
+        pushToast(`Ya tienes activo el ${getPlanLabel(nextPlan)} en modo MVP.`, 'info');
+        return;
+      }
+
+      btn.disabled = true;
+      const originalText = btn.textContent || '';
+      btn.textContent = 'Actualizando plan…';
+
+      try {
+        const res = await fetch('/api/empresa', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': session.email,
+          },
+          body: JSON.stringify({
+            email: session.email,
+            entity_type: entityTypeActual,
+            plan_tier: nextPlan,
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          empresa?: { entity_type?: EntityType; plan_tier?: PlanTier };
+        };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'No se pudo actualizar el plan en Turso.');
+        }
+
+        const confirmedPlan = payload.empresa?.plan_tier ?? nextPlan;
+        saveActiveSession({
+          ...session,
+          entityType: payload.empresa?.entity_type ?? entityTypeActual,
+          planTier: confirmedPlan,
+        });
+        appState.activeTab = 'perfil';
+        notifyState();
+        pushToast(`✔ ${getPlanLabel(confirmedPlan)} activado en modo MVP.`, 'success');
+        void renderPerfilView(container);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = originalText;
+        pushToast(
+          `Error actualizando plan: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
+    });
+  });
+
   // Guardar Cambios de Perfil y Sincronizar con Turso (POST /api/empresa)
   container.querySelector<HTMLFormElement>('#form-perfil-usuario')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -848,12 +995,19 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
     const nuevoCorreoContacto = String(fd.get('correo_contacto') || '').trim() || session.email;
     const nuevoSitioWeb = String(fd.get('sitio_web') || '').trim();
     const nuevaDescripcion = String(fd.get('descripcion_empresa') || '').trim();
+    const nuevoCodigoSanitario = String(fd.get('codigo_sanitario') || '').trim();
+    const nuevoRif = String(fd.get('rif') || '').trim().toUpperCase();
+    const nuevoSectorIndustrial = String(fd.get('sector_industrial') || '').trim();
     const nuevaUbicacionPublica = Boolean(
       formEl.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked,
     );
 
     if (!nuevoNombre || !nuevaFinca || !nuevaUbicacion || !nuevoTelefono) {
-      pushToast('Nombre, Finca, Ubicación y Teléfono son obligatorios.', 'warning');
+      pushToast('Nombre, Finca/Razón Social, Ubicación y Teléfono son obligatorios.', 'warning');
+      return;
+    }
+    if (isAgroindustria && !nuevoRif) {
+      pushToast('El RIF / ID Fiscal es obligatorio para perfiles de Agroindustria.', 'warning');
       return;
     }
 
@@ -861,10 +1015,13 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       const nowIso = new Date().toISOString();
       let syncedSlug = session.empresaSlug;
 
-      // Sincronizar datos comerciales, logo R2 y GPS en Turso
+      // Sincronizar datos comerciales, perfil de entidad, logo R2 y GPS en Turso
       const apiRes = await fetch('/api/empresa', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Email': session.email,
+        },
         body: JSON.stringify({
           email: session.email,
           nombre: nuevoNombre,
@@ -877,6 +1034,11 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
           logo_empresa_url: stagedLogoUrl || undefined,
           rol_unidad: session.rolUnidad || 'Productor / Propietario',
           unidad_id: session.unidadId || appState.activeUnidadId,
+          entity_type: entityTypeActual,
+          plan_tier: planTierActual,
+          codigo_sanitario: !isAgroindustria ? nuevoCodigoSanitario || undefined : undefined,
+          rif: isAgroindustria ? nuevoRif : undefined,
+          sector_industrial: isAgroindustria ? nuevoSectorIndustrial || undefined : undefined,
           latitud: stagedLat,
           longitud: stagedLng,
           ubicacion_publica: nuevaUbicacionPublica ? 1 : 0,
@@ -885,7 +1047,15 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
       const apiPayload = (await apiRes.json()) as {
         ok?: boolean;
         error?: string;
-        empresa?: { empresa_slug?: string; logo_empresa_url?: string | null };
+        empresa?: {
+          empresa_slug?: string;
+          logo_empresa_url?: string | null;
+          entity_type?: EntityType;
+          plan_tier?: PlanTier;
+          codigo_sanitario?: string | null;
+          rif?: string | null;
+          sector_industrial?: string | null;
+        };
       };
       if (!apiRes.ok || !apiPayload.ok) {
         throw new Error(apiPayload.error || 'No se pudo sincronizar la empresa en Turso.');
@@ -936,6 +1106,15 @@ export async function renderPerfilView(container: HTMLElement): Promise<void> {
         sitioWeb: nuevoSitioWeb || undefined,
         descripcionEmpresa: nuevaDescripcion || undefined,
         logoEmpresaUrl: apiPayload.empresa?.logo_empresa_url || stagedLogoUrl || undefined,
+        entityType: apiPayload.empresa?.entity_type ?? entityTypeActual,
+        planTier: apiPayload.empresa?.plan_tier ?? planTierActual,
+        codigoSanitario: !isAgroindustria
+          ? apiPayload.empresa?.codigo_sanitario || nuevoCodigoSanitario || undefined
+          : undefined,
+        rif: isAgroindustria ? apiPayload.empresa?.rif || nuevoRif : undefined,
+        sectorIndustrial: isAgroindustria
+          ? apiPayload.empresa?.sector_industrial || nuevoSectorIndustrial || undefined
+          : undefined,
         latitud: stagedLat,
         longitud: stagedLng,
         ubicacionPublica: nuevaUbicacionPublica,

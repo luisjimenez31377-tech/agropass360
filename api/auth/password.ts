@@ -5,7 +5,11 @@ import { logApiAuditEvent } from '../lib/pqc.js';
 import {
   enforceRateLimit,
   getHeaderValue,
+  normalizeEntityType,
+  normalizePlanTierForEntity,
+  parseEntityTypeStrict,
   sanitizeEmail,
+  sanitizeOptionalText,
   sanitizeText,
 } from '../lib/security.js';
 
@@ -33,9 +37,27 @@ interface VercelResponseLike {
 }
 
 interface PasswordActionBody {
-  action?: 'login' | 'set_password' | 'request_otp' | 'verify_otp' | 'reset_password' | 'verify_and_reset';
+  action?:
+    | 'register'
+    | 'login'
+    | 'set_password'
+    | 'request_otp'
+    | 'verify_otp'
+    | 'reset_password'
+    | 'verify_and_reset';
   email?: string;
+  nombre?: string;
+  rol?: string;
+  finca?: string;
+  ubicacion?: string;
+  telefono?: string;
+  unidad_id?: string;
   usuario_id?: string;
+  entity_type?: string;
+  plan_tier?: string;
+  codigo_sanitario?: string;
+  rif?: string;
+  sector_industrial?: string;
   password?: string;
   new_password?: string;
   confirm_password?: string;
@@ -134,6 +156,11 @@ async function ensurePasswordSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN otp_expires_at INTEGER`,
     `ALTER TABLE usuarios ADD COLUMN reset_token_hash TEXT`,
     `ALTER TABLE usuarios ADD COLUMN reset_token_expires_at INTEGER`,
+    `ALTER TABLE usuarios ADD COLUMN entity_type TEXT DEFAULT 'FINCA'`,
+    `ALTER TABLE usuarios ADD COLUMN plan_tier TEXT DEFAULT 'SEMILLA'`,
+    `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
   ];
   for (const sql of alterStmts) {
     await safeAlter(client, sql);
@@ -150,12 +177,19 @@ function mapUserRowToPayload(row: Record<string, unknown>): Record<string, unkno
       : rawRol === 'SUPER_ADMIN' || rawRol === 'INSPECTOR'
         ? rawRol
         : 'PRODUCTOR';
+  const entityType = normalizeEntityType(row.entity_type);
+  const planTier = normalizePlanTierForEntity(row.plan_tier, entityType);
 
   return {
     id: String(row.id ?? ''),
     email,
     name: String(row.nombre ?? email.split('@')[0]),
     rol,
+    entity_type: entityType,
+    plan_tier: planTier,
+    codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario).trim() : null,
+    rif: row.rif ? String(row.rif).trim() : null,
+    sector_industrial: row.sector_industrial ? String(row.sector_industrial).trim() : null,
     finca: row.finca ? String(row.finca).trim() : null,
     ubicacion: row.ubicacion ? String(row.ubicacion).trim() : null,
     telefono: row.telefono ? String(row.telefono).trim() : null,
@@ -319,6 +353,146 @@ export default async function handler(
     if (!rateAllowed) return;
 
     // ========================================================================
+    // 0. REGISTER — Alta de cuenta en Turso con entity_type y plan_tier estrictos
+    // ========================================================================
+    if (action === 'register') {
+      const nombre = sanitizeText(body.nombre, 160);
+      const password = typeof body.password === 'string' ? body.password : '';
+      const parsedEntity = parseEntityTypeStrict(body.entity_type);
+      const finca = sanitizeText(body.finca, 180);
+      const ubicacion = sanitizeText(body.ubicacion, 180);
+      const telefono = sanitizeOptionalText(body.telefono, 60);
+      const codigoSanitario = sanitizeOptionalText(body.codigo_sanitario, 80);
+      const rif = sanitizeOptionalText(body.rif, 40);
+      const sectorIndustrial = sanitizeOptionalText(body.sector_industrial, 120);
+      const unidadId = sanitizeOptionalText(body.unidad_id, 128);
+      const rawRol = sanitizeText(body.rol ?? 'PRODUCTOR', 32).toUpperCase();
+      const dbRol = rawRol === 'INSPECTOR' ? 'INSPECTOR' : 'PRODUCTOR';
+
+      if (!parsedEntity) {
+        res.status(400).json({
+          ok: false,
+          error: 'Debes seleccionar un perfil de entidad válido (`FINCA` o `AGROINDUSTRIA`).',
+        });
+        return;
+      }
+      if (!email || !nombre || !finca) {
+        res.status(400).json({
+          ok: false,
+          error: 'Completa nombre, correo y nombre de la finca o razón social.',
+        });
+        return;
+      }
+      if (parsedEntity === 'AGROINDUSTRIA' && !rif) {
+        res.status(400).json({
+          ok: false,
+          error: 'Para Agroindustria / Empresa B2B el RIF o ID fiscal es obligatorio.',
+        });
+        return;
+      }
+      if (password.length < MIN_PASSWORD_LEN) {
+        res.status(400).json({
+          ok: false,
+          error: `La contraseña debe tener al menos ${MIN_PASSWORD_LEN} caracteres.`,
+        });
+        return;
+      }
+
+      const existing = await client.execute({
+        sql: `SELECT id FROM usuarios WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+        args: [email],
+      });
+      if (existing.rows.length > 0) {
+        res.status(409).json({
+          ok: false,
+          error: 'Este correo ya está registrado. Inicia sesión o recupera tu contraseña.',
+        });
+        return;
+      }
+
+      const planTier = normalizePlanTierForEntity(body.plan_tier, parsedEntity);
+      const nowIso = new Date().toISOString();
+      const newUserId = usuarioId || `user-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+      const baseSlug = finca
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 42) || 'agropass';
+      const empresaSlug = `${baseSlug}-${randomBytes(2).toString('hex')}`;
+      const passwordHash = hashSecret(password);
+      const rolUnidad =
+        parsedEntity === 'AGROINDUSTRIA'
+          ? 'Director / Comprador B2B'
+          : 'Productor / Propietario';
+
+      await client.execute({
+        sql: `INSERT INTO usuarios (
+          id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
+          empresa_slug, rol_unidad, unidad_id, password_hash,
+          entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          newUserId,
+          email,
+          nombre,
+          dbRol,
+          finca,
+          ubicacion || 'Venezuela',
+          telefono,
+          email,
+          empresaSlug,
+          rolUnidad,
+          unidadId,
+          passwordHash,
+          parsedEntity,
+          planTier,
+          codigoSanitario,
+          rif,
+          sectorIndustrial,
+          nowIso,
+          nowIso,
+        ],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/auth/password',
+        method: 'POST',
+        actor_email: email,
+        status_code: 201,
+        latency_ms: performance.now() - tStart,
+        event_type: 'USER_REGISTERED_ENTITY',
+        severity: 'SUCCESS',
+        detail: `Alta ${parsedEntity} (${planTier}) registrada en Turso para ${email}.`,
+      });
+
+      res.status(201).json({
+        ok: true,
+        user: mapUserRowToPayload({
+          id: newUserId,
+          email,
+          nombre,
+          rol: dbRol,
+          finca,
+          ubicacion: ubicacion || 'Venezuela',
+          telefono,
+          correo_contacto: email,
+          empresa_slug: empresaSlug,
+          rol_unidad: rolUnidad,
+          unidad_id: unidadId,
+          entity_type: parsedEntity,
+          plan_tier: planTier,
+          codigo_sanitario: codigoSanitario,
+          rif,
+          sector_industrial: sectorIndustrial,
+        }),
+      });
+      return;
+    }
+
+    // ========================================================================
     // 1. LOGIN CLÁSICO CON CORREO Y CONTRASEÑA (contra password_hash en Turso)
     // ========================================================================
     if (action === 'login') {
@@ -331,7 +505,8 @@ export default async function handler(
       const lookup = await client.execute({
         sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                      sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
-                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica, password_hash
+                     rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial, password_hash
               FROM usuarios
               WHERE LOWER(email) = LOWER(?)
               LIMIT 1`,
@@ -635,6 +810,7 @@ export default async function handler(
         sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                      sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
                      rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
                      reset_token_hash, reset_token_expires_at
               FROM usuarios
               WHERE LOWER(email) = LOWER(?)
@@ -723,6 +899,7 @@ export default async function handler(
         sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                      sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
                      rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                     entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
                      otp_code_hash, otp_expires_at
               FROM usuarios
               WHERE LOWER(email) = LOWER(?)

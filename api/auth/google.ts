@@ -1,4 +1,9 @@
 import { createClient, type Client } from '@libsql/client';
+import {
+  normalizeEntityType,
+  normalizePlanTierForEntity,
+  parseEntityTypeStrict,
+} from '../lib/security.js';
 
 // ============================================================================
 // Endpoint Vercel: POST /api/auth/google
@@ -99,6 +104,11 @@ async function ensureUsuariosSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN latitud REAL`,
     `ALTER TABLE usuarios ADD COLUMN longitud REAL`,
     `ALTER TABLE usuarios ADD COLUMN ubicacion_publica INTEGER DEFAULT 0`,
+    `ALTER TABLE usuarios ADD COLUMN entity_type TEXT DEFAULT 'FINCA'`,
+    `ALTER TABLE usuarios ADD COLUMN plan_tier TEXT DEFAULT 'SEMILLA'`,
+    `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -109,12 +119,14 @@ async function ensureUsuariosSchema(client: Client): Promise<void> {
   }
 }
 
-async function readJsonBody(req: VercelRequestLike): Promise<{ credential?: string }> {
+async function readJsonBody(
+  req: VercelRequestLike,
+): Promise<{ credential?: string; entity_type?: string; plan_tier?: string }> {
   if (req.body && typeof req.body === 'object') {
-    return req.body as { credential?: string };
+    return req.body as { credential?: string; entity_type?: string; plan_tier?: string };
   }
   if (typeof req.body === 'string') {
-    return JSON.parse(req.body) as { credential?: string };
+    return JSON.parse(req.body) as { credential?: string; entity_type?: string; plan_tier?: string };
   }
   if (typeof req.on === 'function') {
     const raw = await new Promise<string>((resolve, reject) => {
@@ -125,7 +137,7 @@ async function readJsonBody(req: VercelRequestLike): Promise<{ credential?: stri
       req.on?.('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       req.on?.('error', (err) => reject(err));
     });
-    return JSON.parse(raw) as { credential?: string };
+    return JSON.parse(raw) as { credential?: string; entity_type?: string; plan_tier?: string };
   }
   return {};
 }
@@ -162,13 +174,15 @@ export default async function handler(
     return;
   }
 
-  let body: { credential?: string };
+  let body: { credential?: string; entity_type?: string; plan_tier?: string };
   try {
     body = await readJsonBody(req);
   } catch (err) {
     res.status(400).json({ ok: false, error: `JSON inválido: ${String(err)}` });
     return;
   }
+
+  const requestedEntityType = parseEntityTypeStrict(body.entity_type);
 
   const credential = body.credential?.trim();
   if (!credential) {
@@ -249,7 +263,8 @@ export default async function handler(
     const existing = await client.execute({
       sql: `SELECT id, email, nombre, rol, finca, ubicacion, telefono, correo_contacto,
                    sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url,
-                   rol_unidad, unidad_id, latitud, longitud, ubicacion_publica
+                   rol_unidad, unidad_id, latitud, longitud, ubicacion_publica,
+                   entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
             FROM usuarios
             WHERE LOWER(email) = ?
             LIMIT 1`,
@@ -260,6 +275,11 @@ export default async function handler(
     let userId = `google-${googleSub}`;
     let userNombre = displayName;
     let userRol: AllowedUserRole = forcedSuperAdmin ? 'SUPER_ADMIN' : 'PRODUCTOR';
+    let entityType = requestedEntityType ?? 'FINCA';
+    let planTier = normalizePlanTierForEntity(body.plan_tier, entityType);
+    let codigoSanitario: string | null = null;
+    let rif: string | null = null;
+    let sectorIndustrial: string | null = null;
     let finca: string | null = null;
     let ubicacion: string | null = null;
     let telefono: string | null = null;
@@ -280,6 +300,11 @@ export default async function handler(
       userId = String(row.id ?? userId);
       userNombre = String(row.nombre ?? displayName);
       userRol = forcedSuperAdmin ? 'SUPER_ADMIN' : normalizeRole(row.rol);
+      entityType = requestedEntityType ?? normalizeEntityType(row.entity_type);
+      planTier = normalizePlanTierForEntity(body.plan_tier ?? row.plan_tier, entityType);
+      codigoSanitario = row.codigo_sanitario ? String(row.codigo_sanitario).trim() : null;
+      rif = row.rif ? String(row.rif).trim() : null;
+      sectorIndustrial = row.sector_industrial ? String(row.sector_industrial).trim() : null;
       finca = row.finca ? String(row.finca).trim() : null;
       ubicacion = row.ubicacion ? String(row.ubicacion).trim() : null;
       telefono = row.telefono ? String(row.telefono).trim() : null;
@@ -296,17 +321,33 @@ export default async function handler(
 
       await client.execute({
         sql: `UPDATE usuarios
-              SET google_sub = ?, picture_url = ?, rol = ?, updated_at = ?
+              SET google_sub = ?, picture_url = ?, rol = ?,
+                  entity_type = COALESCE(entity_type, ?),
+                  plan_tier = COALESCE(plan_tier, ?),
+                  updated_at = ?
               WHERE id = ?`,
-        args: [googleSub, picture, userRol, nowIso, userId],
+        args: [googleSub, picture, userRol, entityType, planTier, nowIso, userId],
       });
     } else {
       isNewUser = true;
       await client.execute({
         sql: `INSERT INTO usuarios (
-          id, email, nombre, rol, google_sub, picture_url, provider, correo_contacto, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'GOOGLE', ?, ?, ?)`,
-        args: [userId, email, userNombre, userRol, googleSub, picture, email, nowIso, nowIso],
+          id, email, nombre, rol, google_sub, picture_url, provider, correo_contacto,
+          entity_type, plan_tier, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'GOOGLE', ?, ?, ?, ?, ?)`,
+        args: [
+          userId,
+          email,
+          userNombre,
+          userRol,
+          googleSub,
+          picture,
+          email,
+          entityType,
+          planTier,
+          nowIso,
+          nowIso,
+        ],
       });
     }
 
@@ -323,6 +364,11 @@ export default async function handler(
         email,
         name: userNombre,
         rol: userRol,
+        entity_type: entityType,
+        plan_tier: planTier,
+        codigo_sanitario: codigoSanitario,
+        rif,
+        sector_industrial: sectorIndustrial,
         picture,
         email_verified: true,
         isNewUser,

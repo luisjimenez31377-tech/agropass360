@@ -23,6 +23,8 @@ import {
 
 export type AppTab = 'panel' | 'registro' | 'auditoria' | 'perfil' | 'admin' | 'pqc';
 export type DemoRoleProfile = 'PRODUCTOR' | 'INSPECTOR' | 'SUPER_ADMIN';
+export type EntityType = 'FINCA' | 'AGROINDUSTRIA';
+export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
 
 export interface ActiveSession {
   email: string;
@@ -39,6 +41,11 @@ export interface ActiveSession {
   latitud?: number | null;
   longitud?: number | null;
   ubicacionPublica?: boolean;
+  entityType?: EntityType;
+  planTier?: PlanTier;
+  codigoSanitario?: string;
+  rif?: string;
+  sectorIndustrial?: string;
   rol: DemoRoleProfile;
   credentialId: string;
   unidadId: string;

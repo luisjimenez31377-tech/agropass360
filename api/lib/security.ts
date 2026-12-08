@@ -379,3 +379,37 @@ export function extensionForMime(mime: string): string {
   if (mime === 'image/png') return 'png';
   return 'webp';
 }
+
+// ============================================================================
+// Validación Estricta de Perfil de Entidad (FINCA vs AGROINDUSTRIA) y Planes
+// ============================================================================
+
+export type EntityType = 'FINCA' | 'AGROINDUSTRIA';
+export type PlanTier = 'SEMILLA' | 'FINCA_PRO' | 'AGROINDUSTRIA_B2B';
+
+export function parseEntityTypeStrict(raw: unknown): EntityType | null {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim().toUpperCase();
+  if (val === 'FINCA' || val === 'AGROINDUSTRIA') {
+    return val;
+  }
+  return null;
+}
+
+export function normalizeEntityType(raw: unknown): EntityType {
+  return parseEntityTypeStrict(raw) ?? 'FINCA';
+}
+
+export function normalizePlanTierForEntity(
+  rawPlan: unknown,
+  entityType: EntityType,
+): PlanTier {
+  const val = typeof rawPlan === 'string' ? rawPlan.trim().toUpperCase() : '';
+  if (entityType === 'AGROINDUSTRIA') {
+    return 'AGROINDUSTRIA_B2B';
+  }
+  if (val === 'FINCA_PRO') {
+    return 'FINCA_PRO';
+  }
+  return 'SEMILLA';
+}

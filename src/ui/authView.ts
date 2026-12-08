@@ -22,6 +22,12 @@ import {
   compressAndUploadEnterpriseLogo,
 } from './logoUploadHelper';
 import {
+  getDefaultPlanForEntity,
+  getEntityLabel,
+  renderConditionalPlansHtml,
+  SECTOR_INDUSTRIAL_OPTIONS,
+} from './plansSection';
+import {
   appState,
   bootstrapLocalEnvironment,
   escapeHtml,
@@ -29,6 +35,8 @@ import {
   saveActiveSession,
   type ActiveSession,
   type DemoRoleProfile,
+  type EntityType,
+  type PlanTier,
 } from './state';
 
 type AuthModeTab = 'login' | 'register';
@@ -41,6 +49,8 @@ interface LocalUserAccount {
   credentialId: string;
   unidadId: string;
   codigoEstado: string;
+  entityType?: EntityType;
+  planTier?: PlanTier;
   provider: 'LOCAL' | 'GOOGLE';
   createdAt: string;
 }
@@ -271,9 +281,18 @@ export async function mountAuthView(
     latitud: number | null;
     longitud: number | null;
     ubicacionPublica: boolean;
+    entityType: EntityType | null;
+    entityConfirmed: boolean;
+    planTier: PlanTier;
+    codigoSanitario: string;
+    rif: string;
+    sectorIndustrial: string;
   }
 
   let activeTab: AuthModeTab = 'login';
+  let selectedRegisterEntity: EntityType | null = null;
+  let registerProfileConfirmed = false;
+  let selectedRegisterPlan: PlanTier = 'SEMILLA';
   let recoveryStep: 0 | 1 | 2 | 3 = 0;
   let recoveryEmail = '';
   let recoveryResetToken = '';
@@ -302,12 +321,113 @@ export async function mountAuthView(
     onAuthenticated(session);
   };
 
+  const renderEntitySelectorCardsHtml = (params: {
+    selected: EntityType | null;
+    context: 'register' | 'onboarding';
+  }): string => {
+    const isFinca = params.selected === 'FINCA';
+    const isAgro = params.selected === 'AGROINDUSTRIA';
+    return `
+      <div class="space-y-3.5 view-enter">
+        <div class="text-center space-y-1">
+          <span class="inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E9F2EC] text-[#1B4332]">
+            Paso 1 · Selección Obligatoria de Perfil
+          </span>
+          <h2 class="text-base sm:text-lg font-bold text-[#143022]">¿Cómo te vas a registrar en AgroPass 360?</h2>
+          <p class="text-[11px] text-[#556159]">
+            Elige tu perfil para adaptar los campos de alta y mostrarte exclusivamente los planes diseñados para tu operación.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            data-pick-entity="FINCA"
+            data-entity-ctx="${params.context}"
+            aria-pressed="${isFinca ? 'true' : 'false'}"
+            class="text-left p-4 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
+              isFinca
+                ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
+                : 'bg-white/90 text-[#1F2421] border border-stone-200/90 hover:border-[#1b4332]/60 hover:bg-emerald-50/40'
+            }"
+          >
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-2xl leading-none">🚜</span>
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                  isFinca ? 'bg-[#d4af37] text-[#143022]' : 'bg-emerald-500/12 text-emerald-900'
+                }">Opción A</span>
+              </div>
+              <p class="text-sm font-bold leading-snug">Soy Finca o Productor</p>
+              <p class="text-[11px] leading-relaxed ${isFinca ? 'text-emerald-100/85' : 'text-[#556159]'}">
+                Productores pecuarios y agrícolas individuales o medianos que registran animales/lotes y venden directo en la vitrina.
+              </p>
+            </div>
+            <p class="text-[10px] font-mono font-semibold ${isFinca ? 'text-[#f0d878]' : 'text-[#1b4332]'}">
+              Planes: Semilla ($0) · Finca Pro ($20)
+            </p>
+          </button>
+
+          <button
+            type="button"
+            data-pick-entity="AGROINDUSTRIA"
+            data-entity-ctx="${params.context}"
+            aria-pressed="${isAgro ? 'true' : 'false'}"
+            class="text-left p-4 rounded-2xl transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-2.5 ${
+              isAgro
+                ? 'bg-[#1b4332] text-white border-2 border-[#d4af37] shadow-lg'
+                : 'bg-white/90 text-[#1F2421] border border-stone-200/90 hover:border-[#1b4332]/60 hover:bg-emerald-50/40'
+            }"
+          >
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-2xl leading-none">🏭</span>
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                  isAgro ? 'bg-[#d4af37] text-[#143022]' : 'bg-[#F9EBE4] text-[#9C4F32]'
+                }">Opción B</span>
+              </div>
+              <p class="text-sm font-bold leading-snug">Soy Agroindustria o Empresa B2B</p>
+              <p class="text-[11px] leading-relaxed ${isAgro ? 'text-emerald-100/85' : 'text-[#556159]'}">
+                Plantas procesadoras, grandes haciendas, asociaciones ganaderas y compradores institucionales con auditoría multi-lote.
+              </p>
+            </div>
+            <p class="text-[10px] font-mono font-semibold ${isAgro ? 'text-[#f0d878]' : 'text-[#9C4F32]'}">
+              Plan: Agroindustria / B2B ($80) + API
+            </p>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-confirm-entity="${params.context}"
+          ${!params.selected ? 'disabled' : ''}
+          class="w-full h-11 rounded-xl text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+            params.selected
+              ? 'bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white shadow-md active:scale-[0.98] cursor-pointer'
+              : 'bg-stone-200 text-stone-500 cursor-not-allowed'
+          }"
+        >
+          <span>${
+            params.selected
+              ? `Continuar como ${getEntityLabel(params.selected)} →`
+              : 'Selecciona una opción para continuar'
+          }</span>
+        </button>
+
+        <p class="text-[11px] text-center text-[#556159]">
+          ¿Solo quieres consultar lotes o comprar en la vitrina pública? Es <strong>100 % gratuito y sin registro</strong>.
+        </p>
+      </div>
+    `;
+  };
+
   const render = (): void => {
     const online = isNavigatorOnline();
+    const isWideMode = Boolean(pendingOnboarding) || activeTab === 'register';
 
     root.innerHTML = `
       <div class="auth-atmosphere min-h-screen w-full overflow-x-hidden text-[#1F2421] flex flex-col items-center justify-center px-4 py-6 sm:p-8">
-        <div class="w-full max-w-md space-y-5 view-enter">
+        <div class="w-full ${isWideMode ? 'max-w-xl' : 'max-w-md'} space-y-5 view-enter transition-all duration-200">
           <!-- Tarjeta Principal Estilizada Glassmorphism -->
           <div class="glass-card !bg-white/85 backdrop-blur-xl border border-white/60 rounded-3xl shadow-[0_24px_60px_-15px_rgba(8,24,16,0.52)] overflow-hidden">
             <!-- Halo Superior Decorativo Verde Bosque -> Terracota -->
@@ -339,12 +459,35 @@ export async function mountAuthView(
 
               ${
                 pendingOnboarding
-                  ? `
+                  ? !pendingOnboarding.entityConfirmed
+                    ? `
+                  <div class="space-y-4 view-enter">
+                    <div class="rounded-2xl p-3 bg-emerald-50/90 border border-emerald-200/80 text-center">
+                      <p class="text-[11px] text-[#3C4B42]">
+                        Conectado con Google como <span class="font-semibold">${escapeHtml(pendingOnboarding.nombre)}</span> (<span class="font-mono">${escapeHtml(pendingOnboarding.email)}</span>)
+                      </p>
+                    </div>
+                    ${renderEntitySelectorCardsHtml({ selected: pendingOnboarding.entityType, context: 'onboarding' })}
+                  </div>
+                `
+                    : `
                 <div class="space-y-4 view-enter">
-                  <div class="rounded-2xl p-3.5 bg-emerald-50/90 border border-emerald-200/80 text-center space-y-1">
-                    <p class="text-xs font-bold text-[#143022]">Completa tu Unidad de Producción / Empresa</p>
+                  <div class="rounded-2xl p-3.5 bg-emerald-50/90 border border-emerald-200/80 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#1b4332] text-white border border-[#d4af37]">
+                        <span>${pendingOnboarding.entityType === 'AGROINDUSTRIA' ? '🏭' : '🚜'}</span>
+                        <span>Registrando como: ${escapeHtml(getEntityLabel(pendingOnboarding.entityType ?? 'FINCA'))}</span>
+                      </span>
+                      <button
+                        type="button"
+                        data-change-entity="onboarding"
+                        class="text-[11px] font-semibold text-[#1b4332] hover:text-[#9C4F32] underline cursor-pointer"
+                      >
+                        Cambiar perfil
+                      </button>
+                    </div>
                     <p class="text-[11px] text-[#3C4B42]">
-                      Conectado como <span class="font-semibold">${escapeHtml(pendingOnboarding.nombre)}</span> (<span class="font-mono">${escapeHtml(pendingOnboarding.email)}</span>). Estos datos activan tu vitrina pública QR / NFC.
+                      Conectado como <span class="font-semibold">${escapeHtml(pendingOnboarding.nombre)}</span> (<span class="font-mono">${escapeHtml(pendingOnboarding.email)}</span>). Completa tus datos para activar la vitrina QR / NFC.
                     </p>
                   </div>
 
@@ -362,16 +505,70 @@ export async function mountAuthView(
 
                   <form id="auth-onboarding-form" class="space-y-3">
                     <div>
-                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre de la Finca o Empresa Agropecuaria *</label>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">
+                        ${
+                          pendingOnboarding.entityType === 'AGROINDUSTRIA'
+                            ? 'Razón Social de la Empresa / Agroindustria *'
+                            : 'Nombre de la Finca / Unidad de Producción *'
+                        }
+                      </label>
                       <input
                         name="finca"
                         type="text"
                         required
                         value="${escapeHtml(pendingOnboarding.finca)}"
                         class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                        placeholder="Ej. Hacienda San Rafael C.A."
+                        placeholder="${
+                          pendingOnboarding.entityType === 'AGROINDUSTRIA'
+                            ? 'Ej. Agroindustrial Los Llanos C.A.'
+                            : 'Ej. Hacienda San Rafael'
+                        }"
                       />
                     </div>
+
+                    ${
+                      pendingOnboarding.entityType === 'AGROINDUSTRIA'
+                        ? `
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label class="block text-xs font-semibold text-[#3C4B42] mb-1">RIF / ID Fiscal *</label>
+                          <input
+                            name="rif"
+                            type="text"
+                            required
+                            value="${escapeHtml(pendingOnboarding.rif)}"
+                            class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono uppercase text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                            placeholder="Ej. J-30482910-4"
+                          />
+                        </div>
+                        <div>
+                          <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Sector Industrial *</label>
+                          <select
+                            name="sector_industrial"
+                            required
+                            class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          >
+                            ${SECTOR_INDUSTRIAL_OPTIONS.map(
+                              (sec) =>
+                                `<option value="${escapeHtml(sec)}" ${pendingOnboarding?.sectorIndustrial === sec ? 'selected' : ''}>${escapeHtml(sec)}</option>`,
+                            ).join('')}
+                          </select>
+                        </div>
+                      </div>
+                    `
+                        : `
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Hierro / Código Sanitario INSAI (opcional)</label>
+                        <input
+                          name="codigo_sanitario"
+                          type="text"
+                          value="${escapeHtml(pendingOnboarding.codigoSanitario)}"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="Ej. HSR-VE-CAR-2026"
+                        />
+                      </div>
+                    `
+                    }
 
                     <div>
                       <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Ubicación (Estado y Municipio) *</label>
@@ -405,6 +602,7 @@ export async function mountAuthView(
                           class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
                         >
                           <option value="Productor / Propietario" ${pendingOnboarding.rolUnidad === 'Productor / Propietario' ? 'selected' : ''}>Productor / Propietario</option>
+                          <option value="Director / Comprador B2B" ${pendingOnboarding.rolUnidad === 'Director / Comprador B2B' ? 'selected' : ''}>Director / Comprador B2B</option>
                           <option value="Médico Veterinario / Técnico" ${pendingOnboarding.rolUnidad === 'Médico Veterinario / Técnico' ? 'selected' : ''}>Médico Veterinario / Técnico</option>
                           <option value="Administrador" ${pendingOnboarding.rolUnidad === 'Administrador' ? 'selected' : ''}>Administrador</option>
                         </select>
@@ -432,6 +630,18 @@ export async function mountAuthView(
                           placeholder="instagram.com/mifinca"
                         />
                       </div>
+                    </div>
+
+                    <!-- Planes Condicionales según Perfil Elegido -->
+                    <div class="pt-2 space-y-2">
+                      <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+                        Selecciona tu Plan (${escapeHtml(getEntityLabel(pendingOnboarding.entityType ?? 'FINCA'))})
+                      </label>
+                      ${renderConditionalPlansHtml({
+                        entityType: pendingOnboarding.entityType ?? 'FINCA',
+                        selectedPlan: pendingOnboarding.planTier,
+                        mode: 'onboarding',
+                      })}
                     </div>
 
                     <!-- Logo Opcional de la Finca / Empresa (R2) -->
@@ -782,7 +992,8 @@ export async function mountAuthView(
                   </div>
                 </form>
               `
-                  : `
+                  : !registerProfileConfirmed || !selectedRegisterEntity
+                    ? `
                 ${
                   !online
                     ? `<div class="rounded-2xl p-3.5 bg-amber-50/95 border border-amber-300/70 text-amber-900 text-xs font-semibold">
@@ -790,9 +1001,35 @@ export async function mountAuthView(
                       </div>`
                     : ''
                 }
-                <form id="auth-register-form" class="space-y-3">
+                ${renderEntitySelectorCardsHtml({ selected: selectedRegisterEntity, context: 'register' })}
+              `
+                    : `
+                ${
+                  !online
+                    ? `<div class="rounded-2xl p-3.5 bg-amber-50/95 border border-amber-300/70 text-amber-900 text-xs font-semibold">
+                        📡 ${escapeHtml(ONLINE_REQUIRED_MSG)}
+                      </div>`
+                    : ''
+                }
+                <div class="rounded-2xl px-3.5 py-2.5 bg-[#E9F2EC] border border-[#B7E4C7] flex flex-wrap items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#143022]">
+                    <span>${selectedRegisterEntity === 'AGROINDUSTRIA' ? '🏭' : '🚜'}</span>
+                    <span>Registrando como: ${escapeHtml(getEntityLabel(selectedRegisterEntity))}</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-change-entity="register"
+                    class="text-[11px] font-semibold text-[#1B4332] hover:text-[#9C4F32] underline cursor-pointer"
+                  >
+                    Cambiar perfil
+                  </button>
+                </div>
+
+                <form id="auth-register-form" class="space-y-3 view-enter">
                   <div>
-                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre completo *</label>
+                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1">
+                      ${selectedRegisterEntity === 'AGROINDUSTRIA' ? 'Nombre del Representante / Responsable *' : 'Nombre completo *'}
+                    </label>
                     <div class="relative">
                       <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#556159]">
                         ${USER_MAIL_SVG}
@@ -814,11 +1051,11 @@ export async function mountAuthView(
                         type="email"
                         required
                         class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                        placeholder="correo@finca.ve"
+                        placeholder="${selectedRegisterEntity === 'AGROINDUSTRIA' ? 'compras@agroindustria.ve' : 'correo@finca.ve'}"
                       />
                     </div>
                     <div>
-                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Contraseña *</label>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Contraseña (mín. 8 caracteres) *</label>
                       <div class="relative">
                         <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-[#556159]">
                           ${LOCK_SVG}
@@ -827,10 +1064,10 @@ export async function mountAuthView(
                           name="password"
                           type="password"
                           required
-                          minlength="6"
+                          minlength="8"
                           autocomplete="new-password"
                           class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 pl-9 pr-10 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                          placeholder="Mínimo 6 caracteres"
+                          placeholder="Mínimo 8 caracteres"
                         />
                         <button
                           type="button"
@@ -844,19 +1081,44 @@ export async function mountAuthView(
                       </div>
                     </div>
                   </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre de la Finca / Unidad de Producción *</label>
-                    <input
-                      name="finca_nombre"
-                      type="text"
-                      required
-                      class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                      placeholder="Ej. Hato La Esperanza"
-                    />
-                  </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                  ${
+                    selectedRegisterEntity === 'AGROINDUSTRIA'
+                      ? `
                     <div>
-                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Estado de Venezuela *</label>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Razón Social de la Empresa / Agroindustria *</label>
+                      <input
+                        name="finca_nombre"
+                        type="text"
+                        required
+                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        placeholder="Ej. Procesadora Agroindustrial Carabobo C.A."
+                      />
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">RIF / ID Fiscal *</label>
+                        <input
+                          name="rif"
+                          type="text"
+                          required
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono uppercase text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="Ej. J-30482910-4"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Sector Industrial *</label>
+                        <select
+                          name="sector_industrial"
+                          required
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                        >
+                          ${SECTOR_INDUSTRIAL_OPTIONS.map((sec) => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('')}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Estado de Operación Principal *</label>
                       <select
                         name="codigo_estado"
                         class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 font-mono text-xs text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
@@ -865,21 +1127,70 @@ export async function mountAuthView(
                         ${ESTADOS_VENEZUELA.map((e) => `<option value="${e.code}">${e.code} · ${e.name}</option>`).join('')}
                       </select>
                     </div>
-                    <div>
-                      <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Rol Inicial *</label>
-                      <select
-                        name="rol"
-                        class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
-                        required
-                      >
-                        <option value="PRODUCTOR">PRODUCTOR / VETERINARIO</option>
-                        <option value="INSPECTOR">INSPECTOR / COMPRADOR</option>
-                      </select>
+                    <input type="hidden" name="rol" value="PRODUCTOR" />
+                  `
+                      : `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Nombre de la Finca / Unidad de Producción *</label>
+                        <input
+                          name="finca_nombre"
+                          type="text"
+                          required
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="Ej. Hato La Esperanza"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Hierro / Código Sanitario (opcional)</label>
+                        <input
+                          name="codigo_sanitario"
+                          type="text"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3.5 text-sm font-mono text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          placeholder="Ej. HLE-VE-01"
+                        />
+                      </div>
                     </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Estado de Venezuela *</label>
+                        <select
+                          name="codigo_estado"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 font-mono text-xs text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          required
+                        >
+                          ${ESTADOS_VENEZUELA.map((e) => `<option value="${e.code}">${e.code} · ${e.name}</option>`).join('')}
+                        </select>
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-[#3C4B42] mb-1">Rol Inicial *</label>
+                        <select
+                          name="rol"
+                          class="w-full h-11 rounded-xl border border-stone-300/90 bg-white/90 px-3 text-xs font-semibold text-[#1F2421] focus:outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/30 transition"
+                          required
+                        >
+                          <option value="PRODUCTOR">PRODUCTOR / VETERINARIO</option>
+                          <option value="INSPECTOR">INSPECTOR / COMPRADOR</option>
+                        </select>
+                      </div>
+                    </div>
+                  `
+                  }
+
+                  <!-- Planes Condicionales según Perfil Elegido -->
+                  <div class="pt-1 space-y-2">
+                    <label class="block text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+                      Planes Disponibles para ${escapeHtml(getEntityLabel(selectedRegisterEntity))}
+                    </label>
+                    ${renderConditionalPlansHtml({
+                      entityType: selectedRegisterEntity,
+                      selectedPlan: selectedRegisterPlan,
+                      mode: 'onboarding',
+                    })}
                   </div>
 
                   <p class="text-[11px] text-[#556159] bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-900/10">
-                    🛡️ Enrolamiento inicial online: genera automáticamente tu unidad productiva, llave privada no extraíble (<span class="font-mono">extractable: false</span>) y Certificado Mini-PKI en <span class="font-mono">IndexedDB</span>.
+                    🛡️ Enrolamiento inicial online: persiste tu perfil <strong>${escapeHtml(selectedRegisterEntity)}</strong> en Turso y genera tu llave hardware no extraíble (<span class="font-mono">extractable: false</span>) + Certificado Mini-PKI.
                   </p>
 
                   <button
@@ -887,7 +1198,7 @@ export async function mountAuthView(
                     ${busy ? 'disabled' : ''}
                     class="w-full h-11 rounded-xl bg-gradient-to-r from-[#143022] via-[#1B4332] to-[#2D6A4F] hover:from-[#1B4332] hover:to-[#34785A] text-white text-sm font-semibold ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-8px_rgba(20,48,34,0.55)] transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
                   >
-                    <span>${busy ? 'Generando Certificado Mini-PKI…' : 'Crear Cuenta y Emitir Certificado'}</span>
+                    <span>${busy ? 'Creando cuenta y certificado…' : 'Crear Cuenta y Emitir Certificado'}</span>
                   </button>
                 </form>
               `
@@ -963,6 +1274,105 @@ export async function mountAuthView(
         feedbackMsg = '';
         showGoogleOfficialButton = false;
         render();
+      });
+    });
+
+    // Paso 1 Obligatorio: Seleccionar Perfil (FINCA vs AGROINDUSTRIA)
+    root.querySelectorAll<HTMLButtonElement>('[data-pick-entity]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const picked = btn.dataset.pickEntity as EntityType;
+        const ctx = btn.dataset.entityCtx;
+        if (picked !== 'FINCA' && picked !== 'AGROINDUSTRIA') return;
+        feedbackMsg = '';
+        if (ctx === 'onboarding' && pendingOnboarding) {
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            entityType: picked,
+            planTier: getDefaultPlanForEntity(picked),
+            rolUnidad:
+              picked === 'AGROINDUSTRIA'
+                ? 'Director / Comprador B2B'
+                : 'Productor / Propietario',
+          };
+        } else {
+          selectedRegisterEntity = picked;
+          selectedRegisterPlan = getDefaultPlanForEntity(picked);
+        }
+        render();
+      });
+    });
+
+    // Confirmar Perfil Elegido -> Habilitar Formulario Adaptativo y Planes Condicionales
+    root.querySelectorAll<HTMLButtonElement>('[data-confirm-entity]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ctx = btn.dataset.confirmEntity;
+        feedbackMsg = '';
+        if (ctx === 'onboarding' && pendingOnboarding) {
+          if (!pendingOnboarding.entityType) return;
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            entityConfirmed: true,
+          };
+        } else {
+          if (!selectedRegisterEntity) return;
+          registerProfileConfirmed = true;
+        }
+        render();
+      });
+    });
+
+    // Cambiar Perfil en cualquier momento antes de finalizar el alta
+    root.querySelectorAll<HTMLButtonElement>('[data-change-entity]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ctx = btn.dataset.changeEntity;
+        feedbackMsg = '';
+        if (ctx === 'onboarding' && pendingOnboarding) {
+          syncOnboardingDraftFromDom();
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            entityConfirmed: false,
+          };
+        } else {
+          registerProfileConfirmed = false;
+        }
+        render();
+      });
+    });
+
+    // Selección de Plan Condicional (Registro normal u Onboarding Google) preservando borradores
+    root.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const plan = btn.dataset.selectPlan as PlanTier;
+        if (plan !== 'SEMILLA' && plan !== 'FINCA_PRO' && plan !== 'AGROINDUSTRIA_B2B') return;
+        if (pendingOnboarding) {
+          syncOnboardingDraftFromDom();
+          pendingOnboarding = {
+            ...pendingOnboarding,
+            planTier: plan,
+          };
+          render();
+          return;
+        }
+        // Preservar campos escritos en #auth-register-form al cambiar plan
+        const regForm = root.querySelector<HTMLFormElement>('#auth-register-form');
+        const snapshot: Record<string, string> = {};
+        if (regForm) {
+          new FormData(regForm).forEach((v, k) => {
+            snapshot[k] = String(v);
+          });
+        }
+        selectedRegisterPlan = plan;
+        render();
+        const nextForm = root.querySelector<HTMLFormElement>('#auth-register-form');
+        if (nextForm) {
+          Object.entries(snapshot).forEach(([k, v]) => {
+            const el = nextForm.elements.namedItem(k) as
+              | HTMLInputElement
+              | HTMLSelectElement
+              | null;
+            if (el) el.value = v;
+          });
+        }
       });
     });
 
@@ -1142,6 +1552,11 @@ export async function mountAuthView(
             logo_empresa_url?: string | null;
             rol_unidad?: string | null;
             unidad_id?: string | null;
+            entity_type?: EntityType | null;
+            plan_tier?: PlanTier | null;
+            codigo_sanitario?: string | null;
+            rif?: string | null;
+            sector_industrial?: string | null;
             latitud?: number | null;
             longitud?: number | null;
             ubicacion_publica?: number;
@@ -1152,12 +1567,18 @@ export async function mountAuthView(
         }
 
         const u = payload.user;
+        const resolvedEntity: EntityType = u.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA';
         completeSignIn({
           email: u.email,
           nombre: u.name,
           rol: u.rol,
           credentialId: u.id,
           unidadId: u.unidad_id || appState.activeUnidadId,
+          entityType: resolvedEntity,
+          planTier: u.plan_tier || getDefaultPlanForEntity(resolvedEntity),
+          codigoSanitario: u.codigo_sanitario || undefined,
+          rif: u.rif || undefined,
+          sectorIndustrial: u.sector_industrial || undefined,
           finca: u.finca || undefined,
           ubicacion: u.ubicacion || undefined,
           telefono: u.telefono || undefined,
@@ -1218,6 +1639,11 @@ export async function mountAuthView(
               logo_empresa_url?: string | null;
               rol_unidad?: string | null;
               unidad_id?: string | null;
+              entity_type?: EntityType | null;
+              plan_tier?: PlanTier | null;
+              codigo_sanitario?: string | null;
+              rif?: string | null;
+              sector_industrial?: string | null;
               latitud?: number | null;
               longitud?: number | null;
               ubicacion_publica?: number;
@@ -1225,12 +1651,18 @@ export async function mountAuthView(
           };
           if (apiRes.ok && apiData.ok && apiData.user) {
             const u = apiData.user;
+            const resolvedEntity: EntityType = u.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : 'FINCA';
             completeSignIn({
               email: u.email,
               nombre: u.name,
               rol: u.rol,
               credentialId: u.id,
               unidadId: u.unidad_id || appState.activeUnidadId,
+              entityType: resolvedEntity,
+              planTier: u.plan_tier || getDefaultPlanForEntity(resolvedEntity),
+              codigoSanitario: u.codigo_sanitario || undefined,
+              rif: u.rif || undefined,
+              sectorIndustrial: u.sector_industrial || undefined,
               finca: u.finca || undefined,
               ubicacion: u.ubicacion || undefined,
               telefono: u.telefono || undefined,
@@ -1265,12 +1697,15 @@ export async function mountAuthView(
           throw new Error('Contraseña incorrecta.');
         }
 
+        const localEntity: EntityType = found.entityType ?? 'FINCA';
         completeSignIn({
           email: found.email,
           nombre: found.nombre,
           rol: found.rol,
           credentialId: found.credentialId,
           unidadId: found.unidadId || appState.activeUnidadId,
+          entityType: localEntity,
+          planTier: found.planTier ?? getDefaultPlanForEntity(localEntity),
           provider: 'LOCAL',
           authenticatedAt: new Date().toISOString(),
         });
@@ -1378,13 +1813,20 @@ export async function mountAuthView(
       void handleStrictBiometricLogin('FACE_ID');
     });
 
-    // Submit Registro (OBLIGATORIAMENTE ONLINE)
+    // Submit Registro (OBLIGATORIAMENTE ONLINE + Validación de entity_type en Backend Turso)
     root.querySelector<HTMLFormElement>('#auth-register-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
 
       if (!isNavigatorOnline()) {
         feedbackKind = 'error';
         feedbackMsg = ONLINE_REQUIRED_MSG;
+        render();
+        return;
+      }
+
+      if (!selectedRegisterEntity || !registerProfileConfirmed) {
+        feedbackKind = 'error';
+        feedbackMsg = 'Selecciona primero si te registras como Finca / Productor o Agroindustria / Empresa B2B.';
         render();
         return;
       }
@@ -1396,24 +1838,90 @@ export async function mountAuthView(
       const fincaNombre = String(fd.get('finca_nombre') || '').trim();
       const codigoEstado = String(fd.get('codigo_estado') || 'VE-G');
       const rol = String(fd.get('rol') || 'PRODUCTOR') as DemoRoleProfile;
+      const codigoSanitario = String(fd.get('codigo_sanitario') || '').trim();
+      const rif = String(fd.get('rif') || '').trim().toUpperCase();
+      const sectorIndustrial = String(fd.get('sector_industrial') || '').trim();
+
+      if (password.length < 8) {
+        feedbackKind = 'error';
+        feedbackMsg = 'La contraseña debe tener al menos 8 caracteres.';
+        render();
+        return;
+      }
+
+      if (selectedRegisterEntity === 'AGROINDUSTRIA' && !rif) {
+        feedbackKind = 'error';
+        feedbackMsg = 'El RIF / ID Fiscal es obligatorio para cuentas de Agroindustria / Empresa B2B.';
+        render();
+        return;
+      }
 
       busy = true;
       feedbackMsg = '';
       render();
 
       try {
-        const accounts = loadLocalAccounts();
-        if (accounts.some((a) => a.email.toLowerCase() === email)) {
-          throw new Error('Ese correo ya está registrado. Inicia sesión con tu contraseña.');
-        }
-
         const db = await getLocalDb();
         const nowIso = new Date().toISOString();
         const unidadId = generateUUIDv7();
         const estadoInfo = ESTADOS_VENEZUELA.find((st) => st.code === codigoEstado);
+        const ubicacionTexto = estadoInfo ? `${estadoInfo.name}, Venezuela` : 'Venezuela';
+
+        // 1. Registrar en Backend Turso con validación estricta de entity_type y plan_tier
+        const regRes = await fetch('/api/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'register',
+            nombre,
+            email,
+            password,
+            entity_type: selectedRegisterEntity,
+            plan_tier: selectedRegisterPlan,
+            finca: fincaNombre,
+            ubicacion: ubicacionTexto,
+            unidad_id: unidadId,
+            rol,
+            codigo_sanitario: selectedRegisterEntity === 'FINCA' ? codigoSanitario || undefined : undefined,
+            rif: selectedRegisterEntity === 'AGROINDUSTRIA' ? rif : undefined,
+            sector_industrial:
+              selectedRegisterEntity === 'AGROINDUSTRIA' ? sectorIndustrial || undefined : undefined,
+          }),
+        });
+        const regPayload = (await regRes.json()) as {
+          ok?: boolean;
+          error?: string;
+          user?: {
+            id: string;
+            email: string;
+            name: string;
+            rol: DemoRoleProfile;
+            finca?: string | null;
+            ubicacion?: string | null;
+            empresa_slug?: string | null;
+            rol_unidad?: string | null;
+            unidad_id?: string | null;
+            entity_type?: EntityType | null;
+            plan_tier?: PlanTier | null;
+            codigo_sanitario?: string | null;
+            rif?: string | null;
+            sector_industrial?: string | null;
+          };
+        };
+
+        if (!regRes.ok || !regPayload.ok || !regPayload.user) {
+          throw new Error(regPayload.error || 'No se pudo completar el registro en Turso.');
+        }
+
+        const createdUser = regPayload.user;
+        const resolvedUnidadId = createdUser.unidad_id || unidadId;
+        const resolvedEntity: EntityType =
+          createdUser.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : selectedRegisterEntity;
+        const resolvedPlan: PlanTier =
+          createdUser.plan_tier || selectedRegisterPlan || getDefaultPlanForEntity(resolvedEntity);
 
         const nuevaUnidad: UnidadProduccionRecord = {
-          id: unidadId,
+          id: resolvedUnidadId,
           nombre: fincaNombre,
           codigo_estado: codigoEstado,
           municipio: estadoInfo?.name ?? 'Capital',
@@ -1424,38 +1932,52 @@ export async function mountAuthView(
         };
         await db.put('unidades_produccion', nuevaUnidad);
 
+        // 2. Mantener intacto el flujo WebAuthn / Passkeys + Certificado Mini-PKI local
         const reg = await registerWebAuthnDeviceCredential({
+          credentialId: createdUser.id,
           titularNombre: nombre,
           preferSimulation: true,
         });
         await issueLocalDelegationCertificate({
           credentialId: reg.credentialId,
-          unidadId,
+          unidadId: resolvedUnidadId,
           rol: mapDemoRoleToDbRole(rol),
           titularNombre: nombre,
           codigoEstado,
         });
 
         const passwordHash = await sha256Hex(password);
+        const accounts = loadLocalAccounts().filter((a) => a.email.toLowerCase() !== email);
         accounts.push({
           email,
           passwordHash,
           nombre,
           rol,
           credentialId: reg.credentialId,
-          unidadId,
+          unidadId: resolvedUnidadId,
           codigoEstado,
+          entityType: resolvedEntity,
+          planTier: resolvedPlan,
           provider: 'LOCAL',
           createdAt: nowIso,
         });
         saveLocalAccounts(accounts);
 
         completeSignIn({
-          email,
-          nombre,
-          rol,
+          email: createdUser.email,
+          nombre: createdUser.name,
+          rol: createdUser.rol,
           credentialId: reg.credentialId,
-          unidadId,
+          unidadId: resolvedUnidadId,
+          finca: createdUser.finca || fincaNombre,
+          ubicacion: createdUser.ubicacion || ubicacionTexto,
+          empresaSlug: createdUser.empresa_slug || undefined,
+          rolUnidad: createdUser.rol_unidad || undefined,
+          entityType: resolvedEntity,
+          planTier: resolvedPlan,
+          codigoSanitario: createdUser.codigo_sanitario || codigoSanitario || undefined,
+          rif: createdUser.rif || rif || undefined,
+          sectorIndustrial: createdUser.sector_industrial || sectorIndustrial || undefined,
           provider: 'LOCAL',
           authenticatedAt: nowIso,
         });
@@ -1483,7 +2005,11 @@ export async function mountAuthView(
           const verifyRes = await fetch('/api/auth/google', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ credential: response.credential }),
+            body: JSON.stringify({
+              credential: response.credential,
+              entity_type: selectedRegisterEntity || undefined,
+              plan_tier: selectedRegisterEntity ? selectedRegisterPlan : undefined,
+            }),
           });
 
           const payload = (await verifyRes.json()) as {
@@ -1506,6 +2032,11 @@ export async function mountAuthView(
               logo_empresa_url?: string | null;
               rol_unidad?: string | null;
               unidad_id?: string | null;
+              entity_type?: EntityType | null;
+              plan_tier?: PlanTier | null;
+              codigo_sanitario?: string | null;
+              rif?: string | null;
+              sector_industrial?: string | null;
               latitud?: number | null;
               longitud?: number | null;
               ubicacion_publica?: number | null;
@@ -1550,7 +2081,15 @@ export async function mountAuthView(
             });
           }
 
-          // Si aún no tiene finca o ubicación en Turso, desplegar Onboarding obligatorio
+          const resolvedGoogleEntity: EntityType =
+            payload.user.entity_type === 'AGROINDUSTRIA'
+              ? 'AGROINDUSTRIA'
+              : selectedRegisterEntity ?? 'FINCA';
+          const resolvedGooglePlan: PlanTier =
+            payload.user.plan_tier ||
+            (selectedRegisterEntity ? selectedRegisterPlan : getDefaultPlanForEntity(resolvedGoogleEntity));
+
+          // Si aún no tiene finca o ubicación en Turso, desplegar Onboarding obligatorio (con Paso 1 de Perfil)
           if (payload.needsOnboarding || !payload.user.finca || !payload.user.ubicacion) {
             busy = false;
             showGoogleOfficialButton = false;
@@ -1566,11 +2105,21 @@ export async function mountAuthView(
               telefono: payload.user.telefono ?? '',
               correoContacto: payload.user.correo_contacto || verifiedEmail,
               sitioWeb: payload.user.sitio_web ?? '',
-              rolUnidad: payload.user.rol_unidad || 'Productor / Propietario',
+              rolUnidad:
+                payload.user.rol_unidad ||
+                (selectedRegisterEntity === 'AGROINDUSTRIA'
+                  ? 'Director / Comprador B2B'
+                  : 'Productor / Propietario'),
               logoEmpresaUrl: payload.user.logo_empresa_url ?? '',
               latitud: payload.user.latitud ?? null,
               longitud: payload.user.longitud ?? null,
               ubicacionPublica: Number(payload.user.ubicacion_publica ?? 0) === 1,
+              entityType: selectedRegisterEntity ?? (payload.user.entity_type === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA' : null),
+              entityConfirmed: Boolean(selectedRegisterEntity && registerProfileConfirmed),
+              planTier: resolvedGooglePlan,
+              codigoSanitario: payload.user.codigo_sanitario ?? '',
+              rif: payload.user.rif ?? '',
+              sectorIndustrial: payload.user.sector_industrial ?? SECTOR_INDUSTRIAL_OPTIONS[0],
             };
             render();
             return;
@@ -1588,6 +2137,11 @@ export async function mountAuthView(
             empresaSlug: payload.user.empresa_slug ?? undefined,
             logoEmpresaUrl: payload.user.logo_empresa_url ?? undefined,
             rolUnidad: payload.user.rol_unidad ?? undefined,
+            entityType: resolvedGoogleEntity,
+            planTier: resolvedGooglePlan,
+            codigoSanitario: payload.user.codigo_sanitario ?? undefined,
+            rif: payload.user.rif ?? undefined,
+            sectorIndustrial: payload.user.sector_industrial ?? undefined,
             latitud: payload.user.latitud ?? null,
             longitud: payload.user.longitud ?? null,
             ubicacionPublica: Number(payload.user.ubicacion_publica ?? 0) === 1,
@@ -1698,7 +2252,12 @@ export async function mountAuthView(
         correoContacto: String(fd.get('correo_contacto') || pendingOnboarding.correoContacto).trim(),
         sitioWeb: String(fd.get('sitio_web') || pendingOnboarding.sitioWeb).trim(),
         rolUnidad: String(fd.get('rol_unidad') || pendingOnboarding.rolUnidad).trim(),
-        ubicacionPublica: form.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked ?? pendingOnboarding.ubicacionPublica,
+        codigoSanitario: String(fd.get('codigo_sanitario') ?? pendingOnboarding.codigoSanitario).trim(),
+        rif: String(fd.get('rif') ?? pendingOnboarding.rif).trim().toUpperCase(),
+        sectorIndustrial: String(fd.get('sector_industrial') || pendingOnboarding.sectorIndustrial).trim(),
+        ubicacionPublica:
+          form.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked ??
+          pendingOnboarding.ubicacionPublica,
       };
     };
 
@@ -1766,6 +2325,10 @@ export async function mountAuthView(
         e.preventDefault();
         if (!pendingOnboarding) return;
 
+        const chosenEntity: EntityType = pendingOnboarding.entityType ?? 'FINCA';
+        const chosenPlan: PlanTier =
+          pendingOnboarding.planTier || getDefaultPlanForEntity(chosenEntity);
+
         const formEl = e.currentTarget as HTMLFormElement;
         const fd = new FormData(formEl);
         const finca = String(fd.get('finca') || '').trim();
@@ -1776,13 +2339,22 @@ export async function mountAuthView(
         const sitioWeb = String(fd.get('sitio_web') || '').trim();
         const rolUnidad =
           String(fd.get('rol_unidad') || '').trim() || 'Productor / Propietario';
+        const codigoSanitario = String(fd.get('codigo_sanitario') || '').trim();
+        const rif = String(fd.get('rif') || '').trim().toUpperCase();
+        const sectorIndustrial = String(fd.get('sector_industrial') || '').trim();
         const ubicacionPublica = Boolean(
           formEl.querySelector<HTMLInputElement>('input[name="ubicacion_publica"]')?.checked,
         );
 
         if (!finca || !ubicacion || !telefono) {
           feedbackKind = 'error';
-          feedbackMsg = 'Completa el nombre de la finca, ubicación y teléfono de contacto.';
+          feedbackMsg = 'Completa el nombre/razón social, ubicación y teléfono de contacto.';
+          render();
+          return;
+        }
+        if (chosenEntity === 'AGROINDUSTRIA' && !rif) {
+          feedbackKind = 'error';
+          feedbackMsg = 'El RIF / ID Fiscal es obligatorio para cuentas de Agroindustria / Empresa B2B.';
           render();
           return;
         }
@@ -1795,11 +2367,16 @@ export async function mountAuthView(
           correoContacto,
           sitioWeb,
           rolUnidad,
+          codigoSanitario,
+          rif,
+          sectorIndustrial,
+          entityType: chosenEntity,
+          planTier: chosenPlan,
           ubicacionPublica,
         };
         busy = true;
         feedbackKind = 'info';
-        feedbackMsg = 'Guardando tu Unidad de Producción en Turso…';
+        feedbackMsg = 'Guardando tu perfil de entidad en Turso…';
         render();
 
         try {
@@ -1808,7 +2385,10 @@ export async function mountAuthView(
 
           const res = await fetch('/api/empresa', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Email': pendingOnboarding.email,
+            },
             body: JSON.stringify({
               email: pendingOnboarding.email,
               nombre: pendingOnboarding.nombre,
@@ -1820,6 +2400,12 @@ export async function mountAuthView(
               logo_empresa_url: pendingOnboarding.logoEmpresaUrl || undefined,
               rol_unidad: rolUnidad,
               unidad_id: unidadId,
+              entity_type: chosenEntity,
+              plan_tier: chosenPlan,
+              codigo_sanitario: chosenEntity === 'FINCA' ? codigoSanitario || undefined : undefined,
+              rif: chosenEntity === 'AGROINDUSTRIA' ? rif : undefined,
+              sector_industrial:
+                chosenEntity === 'AGROINDUSTRIA' ? sectorIndustrial || undefined : undefined,
               latitud: pendingOnboarding.latitud,
               longitud: pendingOnboarding.longitud,
               ubicacion_publica: ubicacionPublica ? 1 : 0,
@@ -1838,6 +2424,11 @@ export async function mountAuthView(
               sitio_web?: string | null;
               logo_empresa_url?: string | null;
               rol_unidad?: string;
+              entity_type?: EntityType;
+              plan_tier?: PlanTier;
+              codigo_sanitario?: string | null;
+              rif?: string | null;
+              sector_industrial?: string | null;
               latitud?: number | null;
               longitud?: number | null;
               ubicacion_publica?: number;
@@ -1847,6 +2438,10 @@ export async function mountAuthView(
           if (!res.ok || !payload.ok || !payload.empresa) {
             throw new Error(payload.error || 'No se pudo guardar la unidad de producción en Turso.');
           }
+
+          const finalEntity: EntityType = payload.empresa.entity_type || chosenEntity;
+          const finalPlan: PlanTier =
+            payload.empresa.plan_tier || chosenPlan || getDefaultPlanForEntity(finalEntity);
 
           completeSignIn({
             email: pendingOnboarding.email,
@@ -1859,6 +2454,11 @@ export async function mountAuthView(
             logoEmpresaUrl: payload.empresa.logo_empresa_url || pendingOnboarding.logoEmpresaUrl || undefined,
             empresaSlug: payload.empresa.empresa_slug,
             rolUnidad,
+            entityType: finalEntity,
+            planTier: finalPlan,
+            codigoSanitario: payload.empresa.codigo_sanitario || codigoSanitario || undefined,
+            rif: payload.empresa.rif || rif || undefined,
+            sectorIndustrial: payload.empresa.sector_industrial || sectorIndustrial || undefined,
             latitud: pendingOnboarding.latitud,
             longitud: pendingOnboarding.longitud,
             ubicacionPublica,

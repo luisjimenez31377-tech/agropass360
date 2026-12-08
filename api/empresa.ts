@@ -2,6 +2,9 @@ import { createClient, type Client } from '@libsql/client';
 import {
   enforceRateLimit,
   getHeaderValue,
+  normalizeEntityType,
+  normalizePlanTierForEntity,
+  parseEntityTypeStrict,
   sanitizeEmail,
   sanitizeOptionalText,
   sanitizeText,
@@ -47,6 +50,11 @@ interface EmpresaUpsertBody {
   latitud?: number | null;
   longitud?: number | null;
   ubicacion_publica?: number | boolean;
+  entity_type?: string;
+  plan_tier?: string;
+  codigo_sanitario?: string;
+  rif?: string;
+  sector_industrial?: string;
 }
 
 async function safeAlter(client: Client, sql: string): Promise<void> {
@@ -97,6 +105,11 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN latitud REAL`,
     `ALTER TABLE usuarios ADD COLUMN longitud REAL`,
     `ALTER TABLE usuarios ADD COLUMN ubicacion_publica INTEGER DEFAULT 0`,
+    `ALTER TABLE usuarios ADD COLUMN entity_type TEXT DEFAULT 'FINCA'`,
+    `ALTER TABLE usuarios ADD COLUMN plan_tier TEXT DEFAULT 'SEMILLA'`,
+    `ALTER TABLE usuarios ADD COLUMN codigo_sanitario TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN rif TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN sector_industrial TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
@@ -230,7 +243,94 @@ export default async function handler(
       typeof body.longitud === 'number' && Number.isFinite(body.longitud) ? body.longitud : null;
     const ubicacionPublica =
       body.ubicacion_publica === true || body.ubicacion_publica === 1 ? 1 : 0;
+    const rawEntityProvided = body.entity_type !== undefined && body.entity_type !== null && String(body.entity_type).trim() !== '';
+    const parsedEntityType = parseEntityTypeStrict(body.entity_type);
+    if (rawEntityProvided && !parsedEntityType) {
+      res.status(400).json({
+        ok: false,
+        error: 'Valor de `entity_type` inválido. Debe ser `FINCA` o `AGROINDUSTRIA`.',
+      });
+      return;
+    }
+    const codigoSanitario = sanitizeOptionalText(body.codigo_sanitario, 80);
+    const rif = sanitizeOptionalText(body.rif, 40);
+    const sectorIndustrial = sanitizeOptionalText(body.sector_industrial, 120);
     const nowIso = new Date().toISOString();
+
+    // Actualización dedicada de plan_tier / entity_type desde la sección Planes del perfil
+    if (email && (body.plan_tier || parsedEntityType) && !logoEmpresaUrl && (!finca || !ubicacion || !telefono)) {
+      if (!tursoUrl) {
+        res.status(503).json({
+          ok: false,
+          error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
+        });
+        return;
+      }
+      const planClient = createClient({
+        url: tursoUrl,
+        authToken: tursoToken || undefined,
+      });
+      try {
+        await ensureEmpresaSchema(planClient);
+        const allowedRate = await enforceRateLimit({
+          req,
+          res,
+          tier: 'WRITE',
+          endpoint: '/api/empresa',
+          client: planClient,
+          actorHint: actorEmail,
+        });
+        if (!allowedRate) return;
+
+        const ownership = await verifyStrictResourceOwnership({
+          client: planClient,
+          endpoint: '/api/empresa',
+          method: 'POST',
+          actorEmail,
+          actorUserId,
+          targetOwnerEmail: email,
+          resourceDesc: `plan de suscripción (${email})`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes autorización para modificar el plan de otra cuenta.',
+          });
+          return;
+        }
+
+        const curRes = await planClient.execute({
+          sql: `SELECT entity_type FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+          args: [email],
+        });
+        const finalEntity = parsedEntityType ?? normalizeEntityType(curRes.rows[0]?.entity_type);
+        const finalPlan = normalizePlanTierForEntity(body.plan_tier, finalEntity);
+
+        await planClient.execute({
+          sql: `UPDATE usuarios SET entity_type = ?, plan_tier = ?, updated_at = ? WHERE LOWER(email) = ?`,
+          args: [finalEntity, finalPlan, nowIso, email],
+        });
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          empresa: {
+            email,
+            entity_type: finalEntity,
+            plan_tier: finalPlan,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: `Error actualizando plan en Turso: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        planClient.close();
+      }
+      return;
+    }
 
     // Actualización rápida dedicada de logotipo de empresa sin requerir todos los campos del formulario
     if (email && logoEmpresaUrl && (!finca || !ubicacion || !telefono)) {
@@ -330,7 +430,7 @@ export default async function handler(
       if (!allowedRate) return;
 
       const existing = await client.execute({
-        sql: `SELECT id, nombre, rol, empresa_slug, unidad_id FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
+        sql: `SELECT id, nombre, rol, empresa_slug, unidad_id, entity_type, plan_tier FROM usuarios WHERE LOWER(email) = ? LIMIT 1`,
         args: [email],
       });
 
@@ -393,6 +493,14 @@ export default async function handler(
       const empresaSlug =
         existingSlug || (await generateUniqueSlug(client, finca, email));
 
+      const resolvedEntityType =
+        parsedEntityType ??
+        (existing.rows.length > 0 ? normalizeEntityType(existing.rows[0].entity_type) : 'FINCA');
+      const resolvedPlanTier = normalizePlanTierForEntity(
+        body.plan_tier ?? (existing.rows.length > 0 ? existing.rows[0].plan_tier : undefined),
+        resolvedEntityType,
+      );
+
       if (existing.rows.length > 0) {
         const userId = String(existing.rows[0].id);
         const finalNombre = nombre || String(existing.rows[0].nombre ?? email.split('@')[0]);
@@ -408,6 +516,11 @@ export default async function handler(
                     latitud = COALESCE(?, latitud),
                     longitud = COALESCE(?, longitud),
                     ubicacion_publica = ?,
+                    entity_type = ?,
+                    plan_tier = ?,
+                    codigo_sanitario = COALESCE(?, codigo_sanitario),
+                    rif = COALESCE(?, rif),
+                    sector_industrial = COALESCE(?, sector_industrial),
                     updated_at = ?
                 WHERE id = ?`,
           args: [
@@ -425,6 +538,11 @@ export default async function handler(
             latitud,
             longitud,
             ubicacionPublica,
+            resolvedEntityType,
+            resolvedPlanTier,
+            codigoSanitario,
+            rif,
+            sectorIndustrial,
             nowIso,
             userId,
           ],
@@ -435,8 +553,10 @@ export default async function handler(
           sql: `INSERT INTO usuarios (
             id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
             sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
-            unidad_id, latitud, longitud, ubicacion_publica, created_at, updated_at
-          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            unidad_id, latitud, longitud, ubicacion_publica,
+            entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             newId,
             email,
@@ -454,6 +574,11 @@ export default async function handler(
             latitud,
             longitud,
             ubicacionPublica,
+            resolvedEntityType,
+            resolvedPlanTier,
+            codigoSanitario,
+            rif,
+            sectorIndustrial,
             nowIso,
             nowIso,
           ],
@@ -479,6 +604,11 @@ export default async function handler(
           latitud,
           longitud,
           ubicacion_publica: ubicacionPublica,
+          entity_type: resolvedEntityType,
+          plan_tier: resolvedPlanTier,
+          codigo_sanitario: codigoSanitario,
+          rif,
+          sector_industrial: sectorIndustrial,
         },
       });
     } catch (err) {
@@ -534,7 +664,8 @@ export default async function handler(
     const userRes = await client.execute({
       sql: `SELECT nombre, finca, ubicacion, telefono, correo_contacto, sitio_web,
                    descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
-                   unidad_id, latitud, longitud, ubicacion_publica
+                   unidad_id, latitud, longitud, ubicacion_publica,
+                   entity_type, plan_tier, codigo_sanitario, rif, sector_industrial
             FROM usuarios
             WHERE LOWER(empresa_slug) = ?
             LIMIT 1`,
@@ -552,6 +683,9 @@ export default async function handler(
     const rawLat = row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null;
     const rawLng = row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null;
 
+    const publicEntityType = normalizeEntityType(row.entity_type);
+    const publicPlanTier = normalizePlanTierForEntity(row.plan_tier, publicEntityType);
+
     const empresaPublica = {
       finca: String(row.finca ?? 'Unidad Productiva AgroPass 360'),
       propietario_nombre: String(row.nombre ?? ''),
@@ -566,6 +700,11 @@ export default async function handler(
       ubicacion_publica: isPublicGps ? 1 : 0,
       latitud: isPublicGps && rawLat !== null && Number.isFinite(rawLat) ? rawLat : null,
       longitud: isPublicGps && rawLng !== null && Number.isFinite(rawLng) ? rawLng : null,
+      entity_type: publicEntityType,
+      plan_tier: publicPlanTier,
+      codigo_sanitario: row.codigo_sanitario ? String(row.codigo_sanitario) : null,
+      rif: row.rif ? String(row.rif) : null,
+      sector_industrial: row.sector_industrial ? String(row.sector_industrial) : null,
     };
 
     const animales: Array<{
