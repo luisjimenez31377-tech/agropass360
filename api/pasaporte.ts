@@ -116,6 +116,8 @@ interface PasaportePostBody {
     price_usd?: number | null;
     price_unit?: string | null;
     show_price_public?: number | boolean;
+    doc_origen_url?: string | null;
+    foto_activo_url?: string | null;
     created_at?: string;
     updated_at?: string;
   };
@@ -137,9 +139,12 @@ interface PasaportePostBody {
     price_usd?: number | null;
     price_unit?: string | null;
     show_price_public?: number | boolean;
+    doc_origen_url?: string | null;
+    foto_activo_url?: string | null;
     created_at?: string;
     updated_at?: string;
   };
+  demo_mode?: boolean;
   evento?: {
     event_id: string;
     unidad_id: string;
@@ -160,6 +165,17 @@ interface PasaportePostBody {
   };
   estado_sanitario_update?: string;
   fecha_fin_retiro_update?: string | null;
+}
+
+function sanitizeAssetMediaUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 3_500_000) return null;
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+  if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
 }
 
 function formatErrorMessage(err: unknown): string {
@@ -325,6 +341,8 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
     `ALTER TABLE animales ADD COLUMN price_usd REAL`,
     `ALTER TABLE animales ADD COLUMN price_unit TEXT`,
     `ALTER TABLE animales ADD COLUMN show_price_public INTEGER DEFAULT 0`,
+    `ALTER TABLE animales ADD COLUMN doc_origen_url TEXT`,
+    `ALTER TABLE animales ADD COLUMN foto_activo_url TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE lotes_cultivo ADD COLUMN token_publico TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN hash_sha3_256 TEXT`,
@@ -335,6 +353,8 @@ async function ensurePasaporteSchema(client: Client): Promise<void> {
     `ALTER TABLE lotes_cultivo ADD COLUMN price_usd REAL`,
     `ALTER TABLE lotes_cultivo ADD COLUMN price_unit TEXT`,
     `ALTER TABLE lotes_cultivo ADD COLUMN show_price_public INTEGER DEFAULT 0`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN doc_origen_url TEXT`,
+    `ALTER TABLE lotes_cultivo ADD COLUMN foto_activo_url TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_unidades_owner_id ON unidades_produccion(owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_animales_owner_id ON animales(owner_id)`,
     `CREATE INDEX IF NOT EXISTS idx_lotes_owner_id ON lotes_cultivo(owner_id)`,
@@ -1026,6 +1046,18 @@ export default async function handler(
         const cleanPriceUnit = sanitizeOptionalText(a.price_unit, 40) || (cleanPriceUsd ? 'por ejemplar' : null);
         const showPricePublic =
           a.show_price_public === true || a.show_price_public === 1 ? 1 : 0;
+        const cleanDocOrigenUrl = sanitizeAssetMediaUrl(a.doc_origen_url);
+        const cleanFotoActivoUrl = sanitizeAssetMediaUrl(a.foto_activo_url);
+        const allowDemoBypass = Boolean(postActor.isSuperAdmin && body.demo_mode === true);
+        if (!allowDemoBypass && (!cleanDocOrigenUrl || !cleanFotoActivoUrl)) {
+          res.status(400).json({
+            ok: false,
+            code: 'ASSET_EVIDENCE_REQUIRED',
+            error:
+              'Debes adjuntar obligatoriamente el documento de respaldo (certificado/genealogía/guía INSAI) y la fotografía real del animal para emitir el pasaporte.',
+          });
+          return;
+        }
 
         await client.execute({
           sql: `INSERT INTO animales (
@@ -1034,9 +1066,10 @@ export default async function handler(
             metadatos_especie, estado_sanitario, fecha_fin_retiro, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
             price_usd, price_unit, show_price_public,
+            doc_origen_url, foto_activo_url,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             owner_id = COALESCE(animales.owner_id, excluded.owner_id),
             especie = excluded.especie,
@@ -1058,6 +1091,8 @@ export default async function handler(
             price_usd = excluded.price_usd,
             price_unit = excluded.price_unit,
             show_price_public = excluded.show_price_public,
+            doc_origen_url = COALESCE(excluded.doc_origen_url, animales.doc_origen_url),
+            foto_activo_url = COALESCE(excluded.foto_activo_url, animales.foto_activo_url),
             hash_sha3_256 = excluded.hash_sha3_256,
             firma_ed25519 = excluded.firma_ed25519,
             firma_mldsa65 = excluded.firma_mldsa65,
@@ -1088,6 +1123,8 @@ export default async function handler(
             cleanPriceUsd,
             cleanPriceUnit,
             showPricePublic,
+            cleanDocOrigenUrl,
+            cleanFotoActivoUrl,
             pqc.hash_sha3_256,
             pqc.firma_ed25519,
             pqc.firma_mldsa65,
@@ -1221,6 +1258,18 @@ export default async function handler(
         const cleanLotePriceUnit = sanitizeOptionalText(l.price_unit, 40) || (cleanLotePriceUsd ? 'por lote' : null);
         const showLotePricePublic =
           l.show_price_public === true || l.show_price_public === 1 ? 1 : 0;
+        const cleanLoteDocOrigenUrl = sanitizeAssetMediaUrl(l.doc_origen_url);
+        const cleanLoteFotoActivoUrl = sanitizeAssetMediaUrl(l.foto_activo_url);
+        const allowLoteDemoBypass = Boolean(postActor.isSuperAdmin && body.demo_mode === true);
+        if (!allowLoteDemoBypass && (!cleanLoteDocOrigenUrl || !cleanLoteFotoActivoUrl)) {
+          res.status(400).json({
+            ok: false,
+            code: 'ASSET_EVIDENCE_REQUIRED',
+            error:
+              'Debes adjuntar obligatoriamente el documento de respaldo (certificado/guía INSAI) y la fotografía real del lote de cosecha para emitir el pasaporte.',
+          });
+          return;
+        }
 
         await client.execute({
           sql: `INSERT INTO lotes_cultivo (
@@ -1228,9 +1277,10 @@ export default async function handler(
             fecha_siembra, fecha_cosecha_estimada, estado_lote, ultimo_hash,
             seq_actual, publico_vitrina, token_publico,
             price_usd, price_unit, show_price_public,
+            doc_origen_url, foto_activo_url,
             hash_sha3_256, firma_ed25519, firma_mldsa65, pqc_algoritmo, nonce_unico,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             owner_id = COALESCE(lotes_cultivo.owner_id, excluded.owner_id),
             codigo_lote = excluded.codigo_lote,
@@ -1247,6 +1297,8 @@ export default async function handler(
             price_usd = excluded.price_usd,
             price_unit = excluded.price_unit,
             show_price_public = excluded.show_price_public,
+            doc_origen_url = COALESCE(excluded.doc_origen_url, lotes_cultivo.doc_origen_url),
+            foto_activo_url = COALESCE(excluded.foto_activo_url, lotes_cultivo.foto_activo_url),
             hash_sha3_256 = excluded.hash_sha3_256,
             firma_ed25519 = excluded.firma_ed25519,
             firma_mldsa65 = excluded.firma_mldsa65,
@@ -1272,6 +1324,8 @@ export default async function handler(
             cleanLotePriceUsd,
             cleanLotePriceUnit,
             showLotePricePublic,
+            cleanLoteDocOrigenUrl,
+            cleanLoteFotoActivoUrl,
             pqc.hash_sha3_256,
             pqc.firma_ed25519,
             pqc.firma_mldsa65,
@@ -2456,12 +2510,15 @@ export default async function handler(
 
     // 1. Buscar en `animales` por id, identificador_visual o token_publico
     let recordOwnerId: string | null = null;
+    let docOrigenUrl: string | null = null;
+    let fotoActivoUrl: string | null = null;
     const animalRes = await client.execute({
       sql: `SELECT id, owner_id, unidad_id, especie, modalidad_registro, identificador_visual, nombre,
                    raza, sexo, fecha_nacimiento, proposito, peso_actual_kg,
                    estado_sanitario, fecha_fin_retiro, ultimo_hash, seq_actual,
                    token_publico, hash_sha3_256, firma_ed25519, firma_mldsa65,
                    pqc_algoritmo, nonce_unico, price_usd, price_unit,
+                   doc_origen_url, foto_activo_url,
                    COALESCE(show_price_public, 0) AS show_price_public, created_at
             FROM animales
             WHERE id = ?
@@ -2478,6 +2535,8 @@ export default async function handler(
       recordOwnerId = r.owner_id ? String(r.owner_id) : null;
       unidadId = r.unidad_id ? String(r.unidad_id) : null;
       ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
+      docOrigenUrl = r.doc_origen_url ? String(r.doc_origen_url) : null;
+      fotoActivoUrl = r.foto_activo_url ? String(r.foto_activo_url) : null;
       const pesoNum =
         r.peso_actual_kg !== null && r.peso_actual_kg !== undefined
           ? Number(r.peso_actual_kg)
@@ -2558,6 +2617,7 @@ export default async function handler(
                      ultimo_hash, seq_actual, token_publico,
                      hash_sha3_256, firma_ed25519, firma_mldsa65,
                      pqc_algoritmo, nonce_unico, price_usd, price_unit,
+                     doc_origen_url, foto_activo_url,
                      COALESCE(show_price_public, 0) AS show_price_public, created_at
               FROM lotes_cultivo
               WHERE id = ?
@@ -2574,6 +2634,8 @@ export default async function handler(
         recordOwnerId = r.owner_id ? String(r.owner_id) : null;
         unidadId = r.unidad_id ? String(r.unidad_id) : null;
         ultimoHash = r.ultimo_hash ? String(r.ultimo_hash) : null;
+        docOrigenUrl = r.doc_origen_url ? String(r.doc_origen_url) : null;
+        fotoActivoUrl = r.foto_activo_url ? String(r.foto_activo_url) : null;
         const showPublicLote = Number(r.show_price_public ?? 0) === 1;
         const rawPriceLote =
           r.price_usd !== null && r.price_usd !== undefined ? Number(r.price_usd) : null;
@@ -2788,7 +2850,9 @@ export default async function handler(
       ok: true,
       tipo,
       registro,
-      foto_url: fotoUrl,
+      foto_url: fotoUrl || fotoActivoUrl,
+      foto_activo_url: fotoActivoUrl || fotoUrl,
+      doc_origen_url: docOrigenUrl,
       eventos,
       empresa,
       verificacion,

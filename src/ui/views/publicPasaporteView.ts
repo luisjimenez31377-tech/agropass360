@@ -21,6 +21,8 @@ interface PublicPassportPayload {
   tipo: 'ANIMAL' | 'LOTE';
   registro: Record<string, unknown>;
   foto_url: string | null;
+  foto_activo_url?: string | null;
+  doc_origen_url?: string | null;
   eventos: PublicPassportEvent[];
   empresa: {
     seller_owner_id?: string | null;
@@ -138,6 +140,8 @@ export async function mountPublicPasaporteView(
     Number(r.show_price_public) === 1 && Number.isFinite(rawPriceUsd) && rawPriceUsd > 0;
   const priceUnit = typeof r.price_unit === 'string' && r.price_unit.trim() ? r.price_unit.trim() : null;
   const cartCount = getCartItemCount();
+  const realAssetPhotoUrl = data.foto_url || data.foto_activo_url || null;
+  const docOrigenUrl = data.doc_origen_url || null;
   const hasPublicMapCoords =
     Boolean(data.empresa) &&
     Number(data.empresa?.ubicacion_publica ?? 0) === 1 &&
@@ -184,10 +188,10 @@ export async function mountPublicPasaporteView(
           <div class="h-2 w-full bg-gradient-to-r from-[#0f3d24] via-[#2D6A4F] to-[#B85D3B]"></div>
 
           ${
-            data.foto_url
+            realAssetPhotoUrl
               ? `<div class="p-3 sm:p-4 bg-[#0f3d24]/[0.06] border-b border-stone-200/70">
                   <img
-                    src="${escapeHtml(data.foto_url)}"
+                    src="${escapeHtml(realAssetPhotoUrl)}"
                     alt="${escapeHtml(title)}"
                     class="w-full max-h-[360px] object-contain rounded-2xl bg-[#0f3d24]/[0.06] mx-auto"
                   />
@@ -212,6 +216,21 @@ export async function mountPublicPasaporteView(
                   }">
                     ${escapeHtml(statusLabel)}
                   </span>
+                  ${
+                    docOrigenUrl
+                      ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#FEF3C7] text-[#92400E] border border-[#D4AF37]/50">
+                          <span>📑</span>
+                          <span>Respaldo Documental Verificado</span>
+                        </span>
+                        <button
+                          type="button"
+                          id="btn-view-public-origin-doc"
+                          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#143022] text-white hover:bg-[#1B4332] transition cursor-pointer"
+                        >
+                          <span>📄 Ver Respaldo (Certificado / INSAI)</span>
+                        </button>`
+                      : ''
+                  }
                 </div>
                 <h1 class="text-2xl sm:text-3xl font-bold text-[#143022] tracking-tight break-words">
                   ${escapeHtml(title)}
@@ -441,7 +460,7 @@ export async function mountPublicPasaporteView(
       tipo: data.tipo,
       title,
       subtitle,
-      foto_url: data.foto_url,
+      foto_url: realAssetPhotoUrl,
       price_usd: hasPublicPrice ? rawPriceUsd : null,
       price_unit: hasPublicPrice ? priceUnit : null,
       show_price_public: hasPublicPrice ? 1 : 0,
@@ -452,6 +471,38 @@ export async function mountPublicPasaporteView(
     });
     updatePublicCartBadge();
   });
+
+  if (docOrigenUrl) {
+    root.querySelector('#btn-view-public-origin-doc')?.addEventListener('click', () => {
+      const isPdf = /^data:application\/pdf/i.test(docOrigenUrl) || /\.pdf(\?|$)/i.test(docOrigenUrl);
+      const modal = document.createElement('div');
+      modal.className =
+        'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/70 backdrop-blur-sm';
+      modal.innerHTML = `
+        <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+          <div class="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between gap-3">
+            <h4 class="text-sm font-bold text-[#1B4332] truncate">📑 Respaldo Documental Verificado · ${escapeHtml(title)}</h4>
+            <div class="flex items-center gap-2">
+              <a href="${escapeHtml(docOrigenUrl)}" download="respaldo-documental-agropass" class="px-2.5 py-1 rounded-lg bg-[#E9F2EC] text-[#1B4332] text-xs font-bold hover:bg-[#D8EAE0]">⬇ Descargar</a>
+              <button type="button" data-close-origin-doc class="w-7 h-7 rounded-full bg-stone-100 hover:bg-stone-200 text-xs font-bold cursor-pointer">✕</button>
+            </div>
+          </div>
+          <div class="p-4 overflow-auto flex-1 bg-stone-50 flex items-center justify-center">
+            ${
+              isPdf
+                ? `<iframe src="${escapeHtml(docOrigenUrl)}" class="w-full h-[65vh] rounded-xl border border-stone-200 bg-white"></iframe>`
+                : `<img src="${escapeHtml(docOrigenUrl)}" alt="Respaldo documental de ${escapeHtml(title)}" class="max-h-[68vh] w-auto rounded-xl border border-stone-200 shadow-sm" />`
+            }
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.querySelector('[data-close-origin-doc]')?.addEventListener('click', () => modal.remove());
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.remove();
+      });
+    });
+  }
 
   if (hasPublicMapCoords && data.empresa) {
     const miniMapEl = root.querySelector<HTMLElement>('#public-pasaporte-minimap');

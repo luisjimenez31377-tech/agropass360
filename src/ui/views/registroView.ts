@@ -404,7 +404,55 @@ let selectedCultivoKey = 'maiz';
 let stagedPhotoFile: File | null = null;
 let stagedCompressed: CompressedWebPResult | null = null;
 let stagedPhotoUrl: string | null = null;
+let stagedOriginDocDataUrl: string | null = null;
+let stagedOriginDocName: string | null = null;
+let demoBypassEnabled = false;
 let issuedPassport: IssuedPassportState | null = null;
+
+const MAX_ORIGIN_DOC_BYTES = 2 * 1024 * 1024;
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('No se pudo codificar la fotografía.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readOriginDocAsDataUrl(file: File): Promise<string> {
+  if (file.size > MAX_ORIGIN_DOC_BYTES) {
+    throw new Error(`El documento "${file.name}" supera el límite de 2 MB.`);
+  }
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  const isImage = file.type.startsWith('image/');
+  if (!isPdf && !isImage) {
+    throw new Error(`Formato no válido para "${file.name}". Usa una imagen (JPG/PNG/WebP) o PDF.`);
+  }
+  const rawDataUrl = await blobToDataUrl(file);
+  if (isPdf || file.size <= 350 * 1024) {
+    return rawDataUrl;
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
 
 interface RegistroDraftData {
   subTab: RegistroSubTab;
@@ -669,7 +717,7 @@ function clearRegistroDraft(): void {
   }
 }
 
-function renderPhotoPreviewHtml(): string {
+function renderPhotoPreviewHtml(required = false): string {
   if (stagedCompressed && stagedPhotoUrl) {
     return `<div class="flex items-center gap-3">
       <img src="${stagedPhotoUrl}" alt="Vista previa WebP" class="w-16 h-16 rounded-xl object-contain bg-[#0f3d24]/[0.06] border border-[#D5CEC0] shrink-0" />
@@ -679,7 +727,16 @@ function renderPhotoPreviewHtml(): string {
       </div>
     </div>`;
   }
-  return 'Opcional. Elige una foto de tu galería o tómala al instante; se comprime automáticamente a WebP sin borrar el formulario.';
+  return required
+    ? 'Obligatoria. Elige una fotografía real del activo de tu galería o tómala al instante; se comprime automáticamente a WebP.'
+    : 'Opcional. Elige una foto de tu galería o tómala al instante; se comprime automáticamente a WebP sin borrar el formulario.';
+}
+
+function renderOriginDocStatusHtml(): string {
+  if (stagedOriginDocDataUrl && stagedOriginDocName) {
+    return `<span class="font-mono text-[11px] font-bold text-[#1B4332]">✔ Documento listo: ${escapeHtml(stagedOriginDocName)}</span>`;
+  }
+  return '<span class="text-[11px] text-[#5C645E]">Obligatorio: Certificado de nacimiento, registro genealógico o guía INSAI (Imagen o PDF, máx. 2 MB).</span>';
 }
 
 function clearStagedPhoto(): void {
@@ -689,6 +746,8 @@ function clearStagedPhoto(): void {
   stagedPhotoFile = null;
   stagedCompressed = null;
   stagedPhotoUrl = null;
+  stagedOriginDocDataUrl = null;
+  stagedOriginDocName = null;
 }
 
 function renderCommercialPricingBoxHtml(scope: 'pecuario' | 'cultivo'): string {
@@ -736,28 +795,60 @@ function renderCommercialPricingBoxHtml(scope: 'pecuario' | 'cultivo'): string {
   `;
 }
 
-function renderPhotoDropzone(): string {
+function renderPhotoDropzone(scope: 'pecuario' | 'cultivo' | 'evento' = 'evento'): string {
+  const isAssetPassport = scope === 'pecuario' || scope === 'cultivo';
+  const photoTitle =
+    scope === 'pecuario'
+      ? 'Fotografía Real del Animal (con hierro o arete) *'
+      : scope === 'cultivo'
+        ? 'Fotografía Real del Lote de Cosecha *'
+        : 'Evidencia Fotográfica WebP (~60–80 KB)';
+
   return `
-    <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <label class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
-          Evidencia Fotográfica WebP (~60–80 KB)
-        </label>
-        <span class="font-mono text-[11px] text-[#7F4F24]">Compresión automática para Cloudflare R2</span>
-      </div>
-      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-        <input id="registro-photo-gallery-input" data-photo-input type="file" accept="image/*" class="hidden" />
-        <input id="registro-photo-camera-input" data-photo-input type="file" accept="image/*" capture="environment" class="hidden" />
-        <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
-          <button type="button" id="btn-registro-photo-gallery" class="agro-btn-secondary text-xs text-center">
-            <span>🖼️ Subir de Galería</span>
-          </button>
-          <button type="button" id="btn-registro-photo-camera" class="agro-btn-primary text-xs text-center">
-            <span>📸 Tomar Foto</span>
-          </button>
+    <div class="space-y-4">
+      ${
+        isAssetPassport
+          ? `
+        <div class="p-4 rounded-2xl bg-[#FCFBF8] border border-[#D4AF37]/45 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="registro-origin-doc-input" class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+              Documento de Respaldo del Activo *
+            </label>
+            <span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E]">Imagen o PDF · Obligatorio</span>
+          </div>
+          <input
+            id="registro-origin-doc-input"
+            type="file"
+            accept="image/*,.pdf,application/pdf"
+            class="agro-input text-xs"
+          />
+          <div id="registro-origin-doc-status">
+            ${renderOriginDocStatusHtml()}
+          </div>
+        </div>`
+          : ''
+      }
+      <div class="p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2] space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="text-xs font-bold uppercase tracking-wide text-[#1B4332]">
+            ${photoTitle}
+          </label>
+          <span class="font-mono text-[11px] text-[#7F4F24]">Compresión automática WebP · Cloudflare R2 + Turso</span>
         </div>
-        <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1 min-w-0">
-          ${renderPhotoPreviewHtml()}
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <input id="registro-photo-gallery-input" data-photo-input type="file" accept="image/*" class="hidden" />
+          <input id="registro-photo-camera-input" data-photo-input type="file" accept="image/*" capture="environment" class="hidden" />
+          <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+            <button type="button" id="btn-registro-photo-gallery" class="agro-btn-secondary text-xs text-center">
+              <span>🖼️ Subir de Galería</span>
+            </button>
+            <button type="button" id="btn-registro-photo-camera" class="agro-btn-primary text-xs text-center">
+              <span>📸 Tomar Foto</span>
+            </button>
+          </div>
+          <div id="registro-photo-status" class="text-xs text-[#5C645E] flex-1 min-w-0">
+            ${renderPhotoPreviewHtml(isAssetPassport)}
+          </div>
         </div>
       </div>
     </div>
@@ -988,6 +1079,10 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             >
               🌾 Cacao Porcelana (Puerto Cabello)
             </button>
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-300 text-[11px] font-semibold text-[#7F4F24] cursor-pointer">
+              <input type="checkbox" id="chk-superadmin-demo-bypass" ${demoBypassEnabled ? 'checked' : ''} class="rounded border-amber-400 text-[#1B4332]" />
+              <span>Modo Demo rápido (omitir adjuntos)</span>
+            </label>
           </div>
         </div>`
             : ''
@@ -1200,7 +1295,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
               ${renderAiCommercialBoxHtml(hasUltra)}
 
-              ${renderPhotoDropzone()}
+              ${renderPhotoDropzone('pecuario')}
 
               <div class="flex justify-end">
                 <button type="submit" class="agro-btn-primary w-full sm:w-auto">
@@ -1305,7 +1400,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
               ${renderAiCommercialBoxHtml(hasUltra)}
 
-              ${renderPhotoDropzone()}
+              ${renderPhotoDropzone('cultivo')}
 
               <div class="flex justify-end">
                 <button type="submit" class="agro-btn-primary w-full sm:w-auto">
@@ -1771,8 +1866,15 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
   // Botones Modo Demo Guiado en Vivo (Exclusivo SUPER_ADMIN)
   if (canUseDemoMode) {
+    const demoBypassChk = container.querySelector<HTMLInputElement>('#chk-superadmin-demo-bypass');
+    demoBypassChk?.addEventListener('change', () => {
+      demoBypassEnabled = Boolean(demoBypassChk.checked);
+    });
+
     container.querySelector('#btn-demo-pecuario')?.addEventListener('click', (e) => {
       e.preventDefault();
+      demoBypassEnabled = true;
+      if (demoBypassChk) demoBypassChk.checked = true;
       if (activeSubTab === 'pecuario' && selectedSpecies === 'BOVINO' && selectedModalidad === 'INDIVIDUAL' && activeFormEl) {
         applyDemoPresetToForm(activeFormEl, 'pecuario');
         pushToast('Caso Demo Pecuario cargado (Toro Brahman Rojo · 680 kg). Listo para firmar.', 'info');
@@ -1789,6 +1891,8 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
 
     container.querySelector('#btn-demo-agricola')?.addEventListener('click', (e) => {
       e.preventDefault();
+      demoBypassEnabled = true;
+      if (demoBypassChk) demoBypassChk.checked = true;
       if (activeSubTab === 'cultivos' && activeFormEl) {
         applyDemoPresetToForm(activeFormEl, 'agricola');
         pushToast('Caso Demo Agrícola cargado (Cacao Porcelana · CAC-2026-09). Listo para firmar.', 'info');
@@ -1907,6 +2011,34 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     photoCameraInput?.click();
   });
 
+  const originDocInput = container.querySelector<HTMLInputElement>('#registro-origin-doc-input');
+  originDocInput?.addEventListener('change', async () => {
+    const file = originDocInput.files?.[0];
+    if (!file) return;
+    const statusEl = container.querySelector<HTMLElement>('#registro-origin-doc-status');
+    if (statusEl) {
+      statusEl.innerHTML =
+        '<span class="font-semibold text-[#1B4332]">Procesando documento de respaldo…</span>';
+    }
+    try {
+      const docDataUrl = await readOriginDocAsDataUrl(file);
+      stagedOriginDocDataUrl = docDataUrl;
+      stagedOriginDocName = file.name;
+      if (statusEl) {
+        statusEl.innerHTML = renderOriginDocStatusHtml();
+      }
+      pushToast(`Documento "${file.name}" adjuntado como respaldo del activo.`, 'success');
+    } catch (err) {
+      stagedOriginDocDataUrl = null;
+      stagedOriginDocName = null;
+      if (statusEl) {
+        statusEl.innerHTML = renderOriginDocStatusHtml();
+      }
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+      originDocInput.value = '';
+    }
+  });
+
   // Inputs de foto WebP — actualiza SOLO #registro-photo-status sin re-renderizar el formulario
   container.querySelectorAll<HTMLInputElement>('[data-photo-input]').forEach((photoInput) => {
     photoInput.addEventListener('change', async () => {
@@ -2012,6 +2144,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         : null;
 
     try {
+      const isDemoBypass = Boolean(canUseDemoMode && demoBypassEnabled);
       let fotoSha256: string | null = null;
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
@@ -2020,10 +2153,28 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       if (!compressedPhoto && stagedPhotoFile) {
         compressedPhoto = await compressImageToWebP(stagedPhotoFile);
       }
+      if (!isDemoBypass) {
+        if (!stagedOriginDocDataUrl) {
+          pushToast(
+            'Debes adjuntar obligatoriamente el documento de respaldo (certificado/genealogía/guía INSAI) antes de emitir.',
+            'warning',
+          );
+          return;
+        }
+        if (!compressedPhoto) {
+          pushToast(
+            'Debes adjuntar obligatoriamente la fotografía real del animal (con su hierro o arete) antes de emitir.',
+            'warning',
+          );
+          return;
+        }
+      }
+      let fotoActivoDataUrl: string | null = null;
       if (compressedPhoto) {
         fotoSha256 = compressedPhoto.foto_sha256;
         photoSizeKb = compressedPhoto.peso_bytes / 1024;
         photoPreviewUrl = URL.createObjectURL(compressedPhoto.blob);
+        fotoActivoDataUrl = await blobToDataUrl(compressedPhoto.blob);
       }
 
       const { envelope, eventRecord } = await signChainedEvent({
@@ -2084,8 +2235,14 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             }
           : undefined,
         unidad: unidadActual,
-        animal: { ...animalRecord, publico_vitrina: 1 },
+        animal: {
+          ...animalRecord,
+          publico_vitrina: 1,
+          doc_origen_url: stagedOriginDocDataUrl,
+          foto_activo_url: fotoActivoDataUrl,
+        },
         evento: eventRecord,
+        demo_mode: isDemoBypass,
       });
 
       if (compressedPhoto) {
@@ -2147,6 +2304,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
     const nowIso = new Date().toISOString();
 
     try {
+      const isDemoBypass = Boolean(canUseDemoMode && demoBypassEnabled);
       let fotoSha256: string | null = null;
       let photoPreviewUrl: string | null = null;
       let photoSizeKb: number | null = null;
@@ -2155,10 +2313,28 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
       if (!compressedPhoto && stagedPhotoFile) {
         compressedPhoto = await compressImageToWebP(stagedPhotoFile);
       }
+      if (!isDemoBypass) {
+        if (!stagedOriginDocDataUrl) {
+          pushToast(
+            'Debes adjuntar obligatoriamente el documento de respaldo (certificado/genealogía/guía INSAI) antes de emitir.',
+            'warning',
+          );
+          return;
+        }
+        if (!compressedPhoto) {
+          pushToast(
+            'Debes adjuntar obligatoriamente la fotografía real del lote de cosecha antes de emitir.',
+            'warning',
+          );
+          return;
+        }
+      }
+      let fotoActivoDataUrl: string | null = null;
       if (compressedPhoto) {
         fotoSha256 = compressedPhoto.foto_sha256;
         photoSizeKb = compressedPhoto.peso_bytes / 1024;
         photoPreviewUrl = URL.createObjectURL(compressedPhoto.blob);
+        fotoActivoDataUrl = await blobToDataUrl(compressedPhoto.blob);
       }
 
       const { envelope, eventRecord } = await signChainedEvent({
@@ -2214,8 +2390,14 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
             }
           : undefined,
         unidad: unidadActual,
-        lote: { ...loteRecord, publico_vitrina: 1 },
+        lote: {
+          ...loteRecord,
+          publico_vitrina: 1,
+          doc_origen_url: stagedOriginDocDataUrl,
+          foto_activo_url: fotoActivoDataUrl,
+        },
         evento: eventRecord,
+        demo_mode: isDemoBypass,
       });
 
       if (compressedPhoto) {
