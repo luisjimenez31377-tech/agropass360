@@ -92,12 +92,26 @@ interface AccessLogRow {
   created_at: string;
 }
 
+interface AdminTursoUserRow {
+  id: string;
+  email: string;
+  nombre: string;
+  rol: string;
+  entity_type: string | null;
+  plan_tier: string | null;
+  email_verified: number;
+  created_at: string;
+}
+
 let activeAdminTab: AdminSubTab = 'monetizacion';
 
 export function setActiveAdminTab(tab: AdminSubTab): void {
   activeAdminTab = tab;
   if (tab === 'accesos') {
     accessLogsLoaded = false;
+  }
+  if (tab === 'usuarios') {
+    adminUsersLoaded = false;
   }
 }
 let accessLogsCache: AccessLogRow[] = [];
@@ -107,6 +121,11 @@ let accessLogsError = '';
 let accessFilterIp = '';
 let accessFilterEmail = '';
 let accessFilterEvent = 'ALL';
+
+let adminUsersCache: AdminTursoUserRow[] = [];
+let adminUsersLoaded = false;
+let adminUsersLoading = false;
+let adminUsersError = '';
 
 let adminPaymentMethods: AdminPaymentMethodRow[] = [];
 let adminPayments: AdminSubscriptionPaymentRow[] = [];
@@ -222,9 +241,60 @@ async function fetchAccessLogsFromTurso(): Promise<void> {
   }
 }
 
+async function fetchAdminUsersFromTurso(): Promise<void> {
+  const session = appState.currentSession;
+  if (!session) return;
+  adminUsersLoading = true;
+  adminUsersError = '';
+  try {
+    const token = btoa(
+      JSON.stringify({
+        email: session.email,
+        usuario_id: session.credentialId,
+        username: session.nombre,
+      }),
+    );
+    const params = new URLSearchParams({
+      action: 'users',
+      email: session.email,
+      usuario_id: session.credentialId,
+      username: session.nombre,
+    });
+    const res = await fetch(`/api/admin-pqc?${params.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'X-User-Email': session.email,
+        'X-Actor-Email': session.email,
+        'X-User-Id': session.credentialId,
+        'X-User-Name': session.nombre,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      users?: AdminTursoUserRow[];
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || 'No se pudieron cargar los usuarios de Turso.');
+    }
+    adminUsersCache = payload.users ?? [];
+    adminUsersLoaded = true;
+  } catch (err) {
+    adminUsersError = err instanceof Error ? err.message : String(err);
+  } finally {
+    adminUsersLoading = false;
+  }
+}
+
 export async function renderAdminView(container: HTMLElement): Promise<void> {
   if (activeAdminTab === 'accesos' && !accessLogsLoaded && !accessLogsLoading) {
     await fetchAccessLogsFromTurso();
+  }
+  if (activeAdminTab === 'usuarios' && !adminUsersLoaded && !adminUsersLoading) {
+    await fetchAdminUsersFromTurso();
   }
   if (activeAdminTab === 'pagos' && !adminPaymentsLoaded && !adminPaymentsLoading) {
     await fetchAdminPaymentsOverview();
@@ -716,6 +786,76 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
       `
                 : activeAdminTab === 'usuarios'
                   ? `
+        <section class="agro-card p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h3 class="text-lg font-bold text-[#1B4332]">Cuentas Registradas en Turso (Borrado Físico en Cascada)</h3>
+              <p class="text-xs text-[#5C645E]">
+                Elimina cuentas de forma irreversible junto con sus pasaportes, imágenes vinculadas, órdenes, mensajes y accesos.
+              </p>
+            </div>
+            <button type="button" id="btn-refresh-admin-users" class="agro-btn-secondary text-xs self-start sm:self-center">
+              <span>${adminUsersLoading ? 'Cargando…' : '🔄 Actualizar Lista'}</span>
+            </button>
+          </div>
+
+          ${
+            adminUsersError
+              ? `<div class="rounded-xl p-3 bg-red-50 border border-red-200 text-xs font-semibold text-red-800">⚠️ ${escapeHtml(adminUsersError)}</div>`
+              : adminUsersCache.length === 0
+                ? `<p class="text-xs text-[#5C645E] py-4 text-center rounded-2xl bg-[#FCFBF8] border border-dashed border-[#D5CEC0]">
+                    No se encontraron usuarios registrados en Turso.
+                  </p>`
+                : `
+                  <div class="space-y-2.5">
+                    ${adminUsersCache
+                      .map((u) => {
+                        const rolUpper = (u.rol || 'COMPRADOR').toUpperCase();
+                        const isProtected =
+                          rolUpper === 'SUPER_ADMIN' ||
+                          u.id === appState.currentSession?.credentialId ||
+                          (Boolean(u.email) &&
+                            Boolean(appState.currentSession?.email) &&
+                            u.email.toLowerCase() === appState.currentSession!.email.toLowerCase());
+                        return `
+                          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FCFBF8] border border-[#E2DDD2] text-xs">
+                            <div class="min-w-0">
+                              <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-bold text-sm text-[#1F2421]">${escapeHtml(u.nombre || u.email || u.id)}</span>
+                                <span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#E9F2EC] text-[#1B4332]">${escapeHtml(rolUpper)}</span>
+                                ${u.entity_type ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">${escapeHtml(u.entity_type)}</span>` : ''}
+                                ${u.plan_tier ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">${escapeHtml(u.plan_tier)}</span>` : ''}
+                                <span class="font-mono text-[10px] px-2 py-0.5 rounded-full ${u.email_verified === 1 ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-700'}">
+                                  ${u.email_verified === 1 ? '✔ Verificado' : 'Sin verificar'}
+                                </span>
+                              </div>
+                              <p class="mt-1 font-mono text-[11px] text-[#5C645E] break-all">
+                                ${escapeHtml(u.email || 'sin correo')} · ID: ${escapeHtml(u.id)}${u.created_at ? ` · Registro: ${escapeHtml(u.created_at.slice(0, 10))}` : ''}
+                              </p>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                              ${
+                                isProtected
+                                  ? `<span class="font-mono text-[10px] px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]">🔒 Protegido</span>`
+                                  : `<button
+                                      type="button"
+                                      data-delete-turso-user="${escapeHtml(u.id)}"
+                                      data-user-label="${escapeHtml(u.email || u.nombre || u.id)}"
+                                      class="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition cursor-pointer"
+                                    >
+                                      🗑️ Eliminar Cuenta
+                                    </button>`
+                              }
+                            </div>
+                          </div>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                `
+          }
+        </section>
+
         <section class="agro-card p-5 space-y-5">
           <h3 class="text-lg font-bold text-[#1B4332]">CRUD de Usuarios y Certificados Mini-PKI</h3>
           <form id="form-new-cred" class="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
@@ -1706,6 +1846,70 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
       await db.delete('credenciales_dispositivo', id);
       pushToast('Usuario / credencial eliminada.', 'info');
       void renderAdminView(container);
+    });
+  });
+
+  container.querySelector<HTMLButtonElement>('#btn-refresh-admin-users')?.addEventListener('click', async () => {
+    adminUsersLoaded = false;
+    await renderAdminView(container);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-delete-turso-user]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const userId = btn.dataset.deleteTursoUser;
+      const userLabel = btn.dataset.userLabel || userId || '';
+      const session = appState.currentSession;
+      if (!userId || !session) return;
+
+      const confirmed = window.confirm(
+        `¿Eliminar permanentemente la cuenta "${userLabel}"?\n\nEsta acción es IRREVERSIBLE y eliminará de forma física en Turso:\n• La credencial del usuario (no podrá volver a iniciar sesión)\n• Todos sus pasaportes, animales, lotes y eventos sanitarios\n• Sus imágenes vinculadas en vitrina y órdenes comerciales\n• Su historial de accesos y solicitudes de pago`,
+      );
+      if (!confirmed) return;
+
+      btn.disabled = true;
+      btn.textContent = 'Eliminando…';
+      try {
+        const token = btoa(
+          JSON.stringify({
+            email: session.email,
+            usuario_id: session.credentialId,
+            username: session.nombre,
+          }),
+        );
+        const res = await fetch('/api/admin-pqc', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-User-Email': session.email,
+            'X-Actor-Email': session.email,
+            'X-User-Id': session.credentialId,
+            'X-User-Name': session.nombre,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: 'delete_user',
+            target_user_id: userId,
+            email: session.email,
+            usuario_id: session.credentialId,
+            username: session.nombre,
+          }),
+        });
+        const payload = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'No se pudo eliminar el usuario.');
+        }
+        pushToast(`Cuenta "${userLabel}" y todos sus datos eliminados permanentemente.`, 'success');
+        adminUsersLoaded = false;
+        await renderAdminView(container);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '🗑️ Eliminar Cuenta';
+        pushToast(
+          `Error al eliminar cuenta: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
     });
   });
 }

@@ -41,13 +41,14 @@ interface VercelResponseLike {
 }
 
 interface AdminPqcBody {
-  action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper';
+  action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper' | 'delete_user';
   actor_email?: string;
   email?: string;
   usuario_id?: string;
   username?: string;
   record_id?: string;
   record_tipo?: 'ANIMAL' | 'LOTE';
+  target_user_id?: string;
 }
 
 function cleanEnv(raw: string | undefined): string {
@@ -98,6 +99,39 @@ function extractIdentityFromBearer(authHeader: string): {
   }
 }
 
+function isKnownSuperAdminIdentity(e: string, u: string, idVal: string): boolean {
+  const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+  const envAdminUser = cleanEnv(process.env.SUPER_ADMIN_USERNAME).toLowerCase();
+  const eLow = e.trim().toLowerCase();
+  const uLow = u.trim().toLowerCase();
+  if (eLow && (eLow === 'luisjimenez31377@gmail.com' || (Boolean(envAdmin) && eLow === envAdmin))) {
+    return true;
+  }
+  if (
+    eLow === 'luistech' ||
+    uLow === 'luistech' ||
+    (Boolean(envAdminUser) && (eLow === envAdminUser || uLow === envAdminUser))
+  ) {
+    return true;
+  }
+  if (idVal === 'cred-super-admin-001' || idVal === 'cred-super-admin-local-001') {
+    return true;
+  }
+  return false;
+}
+
+async function execSafeDelete(
+  client: Client,
+  sql: string,
+  args: (string | number | null)[],
+): Promise<void> {
+  try {
+    await client.execute({ sql, args });
+  } catch {
+    // Ignorar tablas o columnas inexistentes en despliegues previos
+  }
+}
+
 async function isSuperAdminInTurso(
   client: Client,
   emailRaw: string,
@@ -108,27 +142,6 @@ async function isSuperAdminInTurso(
   const userId = sanitizeText(userIdRaw, 128);
   const username = sanitizeText(usernameRaw, 128);
   const usernameLower = username.toLowerCase();
-  const envAdmin = cleanEnv(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
-  const envAdminUser = cleanEnv(process.env.SUPER_ADMIN_USERNAME).toLowerCase();
-
-  const isKnownSuperAdminIdentity = (e: string, u: string, idVal: string): boolean => {
-    const eLow = e.trim().toLowerCase();
-    const uLow = u.trim().toLowerCase();
-    if (eLow && (eLow === 'luisjimenez31377@gmail.com' || (Boolean(envAdmin) && eLow === envAdmin))) {
-      return true;
-    }
-    if (
-      eLow === 'luistech' ||
-      uLow === 'luistech' ||
-      (Boolean(envAdminUser) && (eLow === envAdminUser || uLow === envAdminUser))
-    ) {
-      return true;
-    }
-    if (idVal === 'cred-super-admin-001' || idVal === 'cred-super-admin-local-001') {
-      return true;
-    }
-    return false;
-  };
 
   if (!email && !userId && !username) {
     return { authorized: false, resolvedEmail: '' };
@@ -370,6 +383,43 @@ export default async function handler(
           access_logs: accessLogs,
           total: accessLogs.length,
         });
+        return;
+      }
+
+      if (getAction === 'users') {
+        let rows: Array<Record<string, unknown>> = [];
+        try {
+          const usersRes = await client.execute({
+            sql: `SELECT id, email, nombre, rol, entity_type, plan_tier, email_verified, created_at
+                  FROM usuarios
+                  ORDER BY created_at DESC
+                  LIMIT 200`,
+            args: [],
+          });
+          rows = usersRes.rows as Array<Record<string, unknown>>;
+        } catch {
+          const fallbackRes = await client.execute({
+            sql: `SELECT id, email, nombre, rol, created_at
+                  FROM usuarios
+                  ORDER BY created_at DESC
+                  LIMIT 200`,
+            args: [],
+          });
+          rows = fallbackRes.rows as Array<Record<string, unknown>>;
+        }
+
+        const users = rows.map((r) => ({
+          id: String(r.id ?? ''),
+          email: String(r.email ?? ''),
+          nombre: String(r.nombre ?? ''),
+          rol: String(r.rol ?? 'COMPRADOR'),
+          entity_type: r.entity_type ? String(r.entity_type) : null,
+          plan_tier: r.plan_tier ? String(r.plan_tier) : null,
+          email_verified: Number(r.email_verified ?? 0),
+          created_at: String(r.created_at ?? ''),
+        }));
+
+        res.status(200).json({ ok: true, users, total: users.length });
         return;
       }
 
@@ -664,6 +714,155 @@ export default async function handler(
         ed25519Valid: verifyTampered.ed25519Valid,
         mldsa65Valid: verifyTampered.mldsa65Valid,
         verifyDurationMs: verifyTampered.verifyDurationMs,
+      });
+      return;
+    }
+
+    // ========================================================================
+    // POST action: "delete_user" — Borrado físico completo en cascada (SUPER_ADMIN)
+    // ========================================================================
+    if (action === 'delete_user') {
+      const targetUserId = sanitizeText(body.target_user_id, 128);
+      if (!targetUserId) {
+        res.status(400).json({ ok: false, error: 'Falta target_user_id para eliminar el usuario.' });
+        return;
+      }
+
+      const targetRes = await client.execute({
+        sql: `SELECT id, email, nombre, rol FROM usuarios WHERE id = ? LIMIT 1`,
+        args: [targetUserId],
+      });
+      if (targetRes.rows.length === 0) {
+        res.status(404).json({ ok: false, error: 'Usuario no encontrado en Turso.' });
+        return;
+      }
+
+      const targetRow = targetRes.rows[0];
+      const targetId = String(targetRow.id ?? '');
+      const targetEmail = sanitizeEmail(targetRow.email);
+      const targetNombre = sanitizeText(targetRow.nombre, 128);
+      const targetRol = String(targetRow.rol ?? '').trim().toUpperCase();
+
+      const isSelf =
+        (Boolean(rawActorUserId) && targetId === rawActorUserId) ||
+        (Boolean(targetEmail) &&
+          Boolean(actorEmail) &&
+          targetEmail.toLowerCase() === actorEmail.toLowerCase());
+      if (isSelf) {
+        res.status(403).json({
+          ok: false,
+          error: 'No puedes eliminar tu propia cuenta de SUPER_ADMIN.',
+        });
+        return;
+      }
+
+      if (
+        targetRol === 'SUPER_ADMIN' ||
+        isKnownSuperAdminIdentity(targetEmail, targetNombre, targetId)
+      ) {
+        res.status(403).json({
+          ok: false,
+          error: 'Protección de seguridad: no está permitido eliminar otro usuario SUPER_ADMIN.',
+        });
+        return;
+      }
+
+      // 1. Mensajes de órdenes y órdenes comerciales
+      await execSafeDelete(
+        client,
+        `DELETE FROM order_messages
+         WHERE order_id IN (
+           SELECT id FROM commercial_orders WHERE buyer_user_id = ? OR seller_owner_id = ?
+         )`,
+        [targetId, targetId],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM order_messages WHERE sender_user_id = ?`,
+        [targetId],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM commercial_orders WHERE buyer_user_id = ? OR seller_owner_id = ?`,
+        [targetId, targetId],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM shared_passport_guides
+         WHERE sender_user_id = ? OR recipient_user_id = ? OR (LOWER(recipient_email) = LOWER(?) AND ? != '')`,
+        [targetId, targetId, targetEmail, targetEmail],
+      );
+
+      // 2. Eventos sanitarios, historial de trazabilidad y pasaportes / unidades
+      await execSafeDelete(
+        client,
+        `DELETE FROM eventos_sanitarios
+         WHERE owner_id = ? OR animal_id IN (SELECT id FROM animales WHERE owner_id = ?)`,
+        [targetId, targetId],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM eventos_sanitarios
+         WHERE lote_id IN (SELECT id FROM lotes_cultivo WHERE owner_id = ?)`,
+        [targetId],
+      );
+      await execSafeDelete(client, `DELETE FROM registros_sanitarios WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM trazabilidad_eventos WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM historial_trazabilidad WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM animales WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM lotes_cultivo WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM pasaportes WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM passports WHERE owner_id = ?`, [targetId]);
+      await execSafeDelete(client, `DELETE FROM unidades_produccion WHERE owner_id = ?`, [targetId]);
+
+      // 3. Bitácora de accesos, códigos OTP/verificación, pagos y vinculaciones de empresa/equipo
+      await execSafeDelete(
+        client,
+        `DELETE FROM access_logs WHERE user_id = ? OR (LOWER(email) = LOWER(?) AND ? != '')`,
+        [targetId, targetEmail, targetEmail],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM password_reset_otps WHERE user_id = ? OR (LOWER(email) = LOWER(?) AND ? != '')`,
+        [targetId, targetEmail, targetEmail],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM subscription_payments WHERE user_id = ? OR (LOWER(user_email) = LOWER(?) AND ? != '')`,
+        [targetId, targetEmail, targetEmail],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM equipo_miembros WHERE owner_id = ? OR user_id = ? OR (LOWER(email) = LOWER(?) AND ? != '')`,
+        [targetId, targetId, targetEmail, targetEmail],
+      );
+      await execSafeDelete(
+        client,
+        `DELETE FROM empresas WHERE owner_id = ? OR user_id = ? OR (LOWER(email) = LOWER(?) AND ? != '')`,
+        [targetId, targetId, targetEmail, targetEmail],
+      );
+
+      // 4. Eliminación física definitiva de la credencial en usuarios
+      await client.execute({
+        sql: `DELETE FROM usuarios WHERE id = ?`,
+        args: [targetId],
+      });
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: 'POST',
+        actor_email: actorEmail,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: 'USER_HARD_DELETE',
+        severity: 'WARNING',
+        detail: `Borrado físico en cascada ejecutado por SUPER_ADMIN sobre usuario ${targetEmail || targetNombre || targetId} (${targetId}).`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        deleted_user_id: targetId,
+        deleted_email: targetEmail,
       });
       return;
     }
