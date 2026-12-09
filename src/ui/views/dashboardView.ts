@@ -765,6 +765,17 @@ export async function renderDashboardView(container: HTMLElement): Promise<void>
           : ''
       }
       <div id="dashboard-seller-order-alert" class="hidden"></div>
+      ${
+        session && session.rol !== 'SUPER_ADMIN' && session.kybStatus !== 'APROBADO'
+          ? `<div class="rounded-2xl p-4 bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p class="font-bold">🔒 Verificación Legal KYB pendiente (${escapeHtml(session.kybStatus ?? 'NO_ENVIADO')})</p>
+                <p class="mt-0.5 text-[11px]">La emisión de nuevos pasaportes y publicación en vitrina están bloqueadas hasta completar tu KYB en Perfil y recibir aprobación de <span class="font-mono">SUPER_ADMIN</span>.</p>
+              </div>
+              <button type="button" data-nav-tab="perfil" class="agro-btn-primary text-xs shrink-0">Completar KYB en Perfil</button>
+            </div>`
+          : ''
+      }
       <!-- Cabecera de Unidad Productiva -->
       <section class="glass-card rounded-3xl p-4 sm:p-6 relative overflow-hidden">
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">

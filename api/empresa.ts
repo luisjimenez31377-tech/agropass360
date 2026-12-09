@@ -61,6 +61,21 @@ interface EmpresaUpsertBody {
   codigo_sanitario?: string;
   rif?: string;
   sector_industrial?: string;
+  kyb_submit?: boolean;
+  kyb_rif?: string;
+  kyb_runoppa_url?: string;
+  kyb_hierro_url?: string;
+}
+
+function sanitizeKybDocUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 3_500_000) return null;
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+  if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
 }
 
 async function safeAlter(client: Client, sql: string): Promise<void> {
@@ -123,6 +138,11 @@ async function ensureEmpresaSchema(client: Client): Promise<void> {
     `ALTER TABLE usuarios ADD COLUMN promo_months_used INTEGER DEFAULT 0`,
     `ALTER TABLE usuarios ADD COLUMN farm_owner_id TEXT`,
     `ALTER TABLE usuarios ADD COLUMN team_role TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN kyb_status TEXT DEFAULT 'NO_ENVIADO'`,
+    `ALTER TABLE usuarios ADD COLUMN kyb_rif TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN kyb_runoppa_url TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN kyb_hierro_url TEXT`,
+    `ALTER TABLE usuarios ADD COLUMN kyb_notas TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_empresa_slug ON usuarios(empresa_slug)`,
     `ALTER TABLE animales ADD COLUMN publico_vitrina INTEGER DEFAULT 1`,
     `ALTER TABLE animales ADD COLUMN price_usd REAL`,
@@ -344,6 +364,10 @@ export default async function handler(
     const codigoSanitario = sanitizeOptionalText(body.codigo_sanitario, 80);
     const rif = sanitizeOptionalText(body.rif, 40);
     const sectorIndustrial = sanitizeOptionalText(body.sector_industrial, 120);
+    const kybSubmit = Boolean(body.kyb_submit);
+    const kybRif = (sanitizeOptionalText(body.kyb_rif ?? body.rif, 40) ?? '').toUpperCase() || null;
+    const kybRunoppaUrl = sanitizeKybDocUrl(body.kyb_runoppa_url);
+    const kybHierroUrl = sanitizeKybDocUrl(body.kyb_hierro_url);
     const nowIso = new Date().toISOString();
 
     // Actualización simplificada de perfil para COMPRADOR (solo nombre y teléfono, sin finca ni planes)
@@ -517,6 +541,94 @@ export default async function handler(
         });
       } finally {
         planClient.close();
+      }
+      return;
+    }
+
+    // Envío dedicado de Verificación Legal del Productor (KYB) sin requerir reenviar toda la finca
+    if (email && kybSubmit && !finca) {
+      if (!kybRif || kybRif.length < 6 || !kybRunoppaUrl || !kybHierroUrl) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Debes ingresar un RIF válido y adjuntar obligatoriamente la Constancia RUNOPPA/Tenencia y el Registro de Hierro/Mercantil.',
+        });
+        return;
+      }
+      if (!tursoUrl) {
+        res.status(503).json({
+          ok: false,
+          error: 'TURSO_DATABASE_URL no está configurada en el servidor.',
+        });
+        return;
+      }
+      const kybClient = createClient({
+        url: tursoUrl,
+        authToken: tursoToken || undefined,
+      });
+      try {
+        await ensureEmpresaSchema(kybClient);
+        const allowedRate = await enforceRateLimit({
+          req,
+          res,
+          tier: 'WRITE',
+          endpoint: '/api/empresa',
+          client: kybClient,
+          actorHint: actorEmail,
+        });
+        if (!allowedRate) return;
+
+        const ownership = await verifyStrictResourceOwnership({
+          client: kybClient,
+          endpoint: '/api/empresa',
+          method: req.method || 'POST',
+          actorEmail,
+          actorUserId,
+          targetOwnerEmail: email,
+          resourceDesc: `recaudos KYB (${email})`,
+        });
+        if (!ownership.allowed) {
+          res.status(403).json({
+            ok: false,
+            code: 'IDOR_FORBIDDEN',
+            error: 'No tienes autorización para actualizar los recaudos KYB de otra cuenta.',
+          });
+          return;
+        }
+
+        await kybClient.execute({
+          sql: `UPDATE usuarios
+                SET kyb_status = 'PENDIENTE',
+                    kyb_rif = ?,
+                    kyb_runoppa_url = ?,
+                    kyb_hierro_url = ?,
+                    kyb_notas = NULL,
+                    rif = COALESCE(?, rif),
+                    updated_at = ?
+                WHERE LOWER(email) = ?`,
+          args: [kybRif, kybRunoppaUrl, kybHierroUrl, kybRif, nowIso, email],
+        });
+
+        res.status(200).json({
+          ok: true,
+          persistedInTurso: true,
+          empresa: {
+            email,
+            rif: kybRif,
+            kyb_status: 'PENDIENTE',
+            kyb_rif: kybRif,
+            kyb_runoppa_url: kybRunoppaUrl,
+            kyb_hierro_url: kybHierroUrl,
+            kyb_notas: null,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: `Error guardando recaudos KYB en Turso: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        kybClient.close();
       }
       return;
     }
@@ -746,6 +858,11 @@ export default async function handler(
                     codigo_sanitario = COALESCE(?, codigo_sanitario),
                     rif = COALESCE(?, rif),
                     sector_industrial = COALESCE(?, sector_industrial),
+                    kyb_status = CASE WHEN ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL THEN 'PENDIENTE' ELSE COALESCE(kyb_status, 'NO_ENVIADO') END,
+                    kyb_rif = COALESCE(?, kyb_rif),
+                    kyb_runoppa_url = COALESCE(?, kyb_runoppa_url),
+                    kyb_hierro_url = COALESCE(?, kyb_hierro_url),
+                    kyb_notas = CASE WHEN ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL THEN NULL ELSE kyb_notas END,
                     updated_at = ?
                 WHERE id = ?`,
           args: [
@@ -768,22 +885,34 @@ export default async function handler(
             resolvedEntityType,
             resolvedPlanTier,
             codigoSanitario,
-            rif,
+            rif ?? kybRif,
             sectorIndustrial,
+            kybRif,
+            kybRunoppaUrl,
+            kybHierroUrl,
+            kybRif,
+            kybRunoppaUrl,
+            kybHierroUrl,
+            kybRif,
+            kybRunoppaUrl,
+            kybHierroUrl,
             nowIso,
             userId,
           ],
         });
       } else {
         const newId = `user-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const initialKybStatus =
+          kybRif && kybRunoppaUrl && kybHierroUrl ? 'PENDIENTE' : 'NO_ENVIADO';
         await client.execute({
           sql: `INSERT INTO usuarios (
             id, email, nombre, rol, provider, finca, ubicacion, telefono, correo_contacto,
             sitio_web, descripcion_empresa, empresa_slug, logo_empresa_url, rol_unidad,
             unidad_id, latitud, longitud, latitude, longitude, ubicacion_publica,
             entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
+            kyb_status, kyb_rif, kyb_runoppa_url, kyb_hierro_url,
             created_at, updated_at
-          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 'PRODUCTOR', 'LOCAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             newId,
             email,
@@ -806,8 +935,12 @@ export default async function handler(
             resolvedEntityType,
             resolvedPlanTier,
             codigoSanitario,
-            rif,
+            rif ?? kybRif,
             sectorIndustrial,
+            initialKybStatus,
+            kybRif,
+            kybRunoppaUrl,
+            kybHierroUrl,
             nowIso,
             nowIso,
           ],
@@ -840,6 +973,9 @@ export default async function handler(
           codigo_sanitario: finalCodigoSanitario,
           rif: finalRif,
           sector_industrial: finalSectorIndustrial,
+          kyb_status:
+            kybRif && kybRunoppaUrl && kybHierroUrl ? 'PENDIENTE' : undefined,
+          kyb_rif: kybRif ?? undefined,
         },
       });
     } catch (err) {
@@ -935,7 +1071,9 @@ export default async function handler(
                      entity_type, plan_tier, codigo_sanitario, rif, sector_industrial,
                      subscription_cycle, subscription_expires_at,
                      COALESCE(promo_months_used, 0) AS promo_months_used,
-                     farm_owner_id, team_role
+                     farm_owner_id, team_role,
+                     COALESCE(kyb_status, 'NO_ENVIADO') AS kyb_status,
+                     kyb_rif, kyb_runoppa_url, kyb_hierro_url, kyb_notas
               FROM usuarios
               WHERE LOWER(email) = ?
               LIMIT 1`,
@@ -1016,6 +1154,11 @@ export default async function handler(
           promo_months_used: Number(effectiveRow.promo_months_used ?? 0) || 0,
           farm_owner_id: farmOwnerId || null,
           team_role: row.team_role ? String(row.team_role) : null,
+          kyb_status: row.kyb_status ? String(row.kyb_status) : 'NO_ENVIADO',
+          kyb_rif: row.kyb_rif ? String(row.kyb_rif) : null,
+          kyb_runoppa_url: row.kyb_runoppa_url ? String(row.kyb_runoppa_url) : null,
+          kyb_hierro_url: row.kyb_hierro_url ? String(row.kyb_hierro_url) : null,
+          kyb_notas: row.kyb_notas ? String(row.kyb_notas) : null,
         },
       });
       return;

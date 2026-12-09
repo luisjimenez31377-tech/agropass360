@@ -365,6 +365,12 @@ async function persistPasaporteInTurso(payload: Record<string, unknown>): Promis
   unidad_id: string;
   token_publico: string;
 }> {
+  const session = appState.currentSession;
+  if (session && session.rol !== 'SUPER_ADMIN' && session.kybStatus !== 'APROBADO') {
+    throw new Error(
+      'Verificación Legal KYB requerida: completa tu RIF, RUNOPPA y Registro de Hierro en Perfil y espera aprobación de SUPER_ADMIN.',
+    );
+  }
   const res = await fetch('/api/pasaporte', {
     method: 'POST',
     headers: buildAuthHeaders(appState.currentSession, { 'Content-Type': 'application/json' }),
@@ -881,6 +887,7 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
   const session = appState.currentSession;
   const canUseDemoMode = isSuperAdminSession();
   const hasUltra = isHaciendaUltraSession(session);
+  const kybBlocked = Boolean(session && session.rol !== 'SUPER_ADMIN' && session.kybStatus !== 'APROBADO');
   const parsedCsvPreview = activeSubTab === 'csv' && csvRawText ? parseCsvRows(csvRawText, csvImportMode) : [];
   if (unidades.length === 0) {
     const now = new Date().toISOString();
@@ -918,6 +925,17 @@ export async function renderRegistroView(container: HTMLElement): Promise<void> 
         loadError
           ? `<div class="rounded-2xl p-4 bg-red-50/95 border border-red-200 text-red-900 text-xs sm:text-sm font-semibold">
               ⚠️ Error de conexión con Turso: ${escapeHtml(loadError)}
+            </div>`
+          : ''
+      }
+      ${
+        kybBlocked
+          ? `<div class="mb-4 rounded-2xl p-4 bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p class="font-bold">🔒 Emisión de pasaportes bloqueada por Verificación Legal KYB (${escapeHtml(session?.kybStatus ?? 'NO_ENVIADO')})</p>
+                <p class="mt-0.5 text-[11px]">Debes cargar tu RIF, Constancia RUNOPPA y Registro de Hierro en <strong>Perfil</strong> y contar con aprobación de <span class="font-mono">SUPER_ADMIN</span>.</p>
+              </div>
+              <button type="button" data-nav-tab="perfil" class="agro-btn-primary text-xs shrink-0">Ir a Verificación KYB</button>
             </div>`
           : ''
       }

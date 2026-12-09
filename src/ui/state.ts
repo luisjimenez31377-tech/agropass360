@@ -42,6 +42,8 @@ export type PlanTier =
 export type TeamRole = 'PROPIETARIO' | 'VETERINARIO' | 'CAPORAL';
 export type BillingCycle = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
 
+export type KybStatus = 'NO_ENVIADO' | 'PENDIENTE' | 'APROBADO' | 'RECHAZADO';
+
 export interface ActiveSession {
   email: string;
   nombre: string;
@@ -67,6 +69,11 @@ export interface ActiveSession {
   codigoSanitario?: string;
   rif?: string;
   sectorIndustrial?: string;
+  kybStatus?: KybStatus;
+  kybRif?: string | null;
+  kybRunoppaUrl?: string | null;
+  kybHierroUrl?: string | null;
+  kybNotas?: string | null;
   rol: DemoRoleProfile;
   credentialId: string;
   unidadId: string;
@@ -200,6 +207,11 @@ export async function hydrateSessionProfileFromTurso(
         promo_months_used?: number | null;
         farm_owner_id?: string | null;
         team_role?: TeamRole | null;
+        kyb_status?: KybStatus | null;
+        kyb_rif?: string | null;
+        kyb_runoppa_url?: string | null;
+        kyb_hierro_url?: string | null;
+        kyb_notas?: string | null;
       } | null;
     };
 
@@ -252,6 +264,11 @@ export async function hydrateSessionProfileFromTurso(
       codigoSanitario: e.codigo_sanitario ?? active.codigoSanitario,
       rif: e.rif ?? active.rif,
       sectorIndustrial: e.sector_industrial ?? active.sectorIndustrial,
+      kybStatus: e.kyb_status ?? active.kybStatus ?? 'NO_ENVIADO',
+      kybRif: e.kyb_rif !== undefined ? e.kyb_rif : (active.kybRif ?? null),
+      kybRunoppaUrl: e.kyb_runoppa_url !== undefined ? e.kyb_runoppa_url : (active.kybRunoppaUrl ?? null),
+      kybHierroUrl: e.kyb_hierro_url !== undefined ? e.kyb_hierro_url : (active.kybHierroUrl ?? null),
+      kybNotas: e.kyb_notas !== undefined ? e.kyb_notas : (active.kybNotas ?? null),
     });
   } catch {
     return active;

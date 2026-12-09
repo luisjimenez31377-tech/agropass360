@@ -689,6 +689,38 @@ function verifyChainIntegrity(events: EventRow[], ultimoHash: string | null): {
   };
 }
 
+async function ensureKybApprovedOrSuperAdmin(
+  client: Client,
+  ownerId: string | null,
+  email: string,
+  isSuperAdmin: boolean,
+): Promise<boolean> {
+  if (isSuperAdmin) return true;
+  try {
+    await client.execute({
+      sql: `ALTER TABLE usuarios ADD COLUMN kyb_status TEXT DEFAULT 'NO_ENVIADO'`,
+      args: [],
+    });
+  } catch {
+    // la columna ya existe
+  }
+  try {
+    const res = await client.execute({
+      sql: `SELECT rol, COALESCE(kyb_status, 'NO_ENVIADO') AS kyb_status
+            FROM usuarios
+            WHERE (id = ? AND ? != '') OR (LOWER(email) = ? AND ? != '')
+            LIMIT 1`,
+      args: [ownerId ?? '', ownerId ?? '', email, email],
+    });
+    if (res.rows.length === 0) return false;
+    const rol = String(res.rows[0].rol ?? '').trim().toUpperCase();
+    const kybStatus = String(res.rows[0].kyb_status ?? 'NO_ENVIADO').trim().toUpperCase();
+    return rol === 'SUPER_ADMIN' || kybStatus === 'APROBADO';
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
@@ -765,6 +797,21 @@ export default async function handler(
           ok: false,
           code: 'UNAUTHORIZED_OWNER_REQUIRED',
           error: 'Sesión autenticada requerida para registrar o firmar pasaportes.',
+        });
+        return;
+      }
+      const kybOk = await ensureKybApprovedOrSuperAdmin(
+        client,
+        postActor.ownerId,
+        reqEmail,
+        postActor.isSuperAdmin,
+      );
+      if (!kybOk) {
+        res.status(403).json({
+          ok: false,
+          code: 'KYB_REQUIRED',
+          error:
+            'Verificación Legal del Productor (KYB) requerida. Carga tu RIF, RUNOPPA y Registro de Hierro en Perfil para emitir pasaportes.',
         });
         return;
       }
@@ -1582,6 +1629,23 @@ export default async function handler(
       const tipo = body.tipo;
       const id = (body.id ?? '').trim();
       const updates = body.updates ?? {};
+      if (updates.publico_vitrina === true || updates.publico_vitrina === 1) {
+        const kybOk = await ensureKybApprovedOrSuperAdmin(
+          client,
+          actor.ownerId,
+          actor.email,
+          actor.isSuperAdmin,
+        );
+        if (!kybOk) {
+          res.status(403).json({
+            ok: false,
+            code: 'KYB_REQUIRED',
+            error:
+              'Verificación Legal del Productor (KYB) requerida para publicar pasaportes en la vitrina pública.',
+          });
+          return;
+        }
+      }
       const nowIso = new Date().toISOString();
       const expiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 

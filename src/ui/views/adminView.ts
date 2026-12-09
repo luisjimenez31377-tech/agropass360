@@ -100,6 +100,11 @@ interface AdminTursoUserRow {
   entity_type: string | null;
   plan_tier: string | null;
   email_verified: number;
+  kyb_status?: string | null;
+  kyb_rif?: string | null;
+  kyb_runoppa_url?: string | null;
+  kyb_hierro_url?: string | null;
+  kyb_notas?: string | null;
   created_at: string;
 }
 
@@ -811,6 +816,15 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                     ${adminUsersCache
                       .map((u) => {
                         const rolUpper = (u.rol || 'COMPRADOR').toUpperCase();
+                        const kybStatus = (u.kyb_status || 'NO_ENVIADO').toUpperCase();
+                        const kybBadgeCls =
+                          kybStatus === 'APROBADO'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : kybStatus === 'PENDIENTE'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : kybStatus === 'RECHAZADO'
+                                ? 'bg-red-100 text-red-800 border-red-300'
+                                : 'bg-stone-100 text-stone-600 border-stone-200';
                         const isProtected =
                           rolUpper === 'SUPER_ADMIN' ||
                           u.id === appState.currentSession?.credentialId ||
@@ -828,12 +842,48 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
                                 <span class="font-mono text-[10px] px-2 py-0.5 rounded-full ${u.email_verified === 1 ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-700'}">
                                   ${u.email_verified === 1 ? '✔ Verificado' : 'Sin verificar'}
                                 </span>
+                                <span class="font-mono text-[10px] px-2 py-0.5 rounded-full border ${kybBadgeCls}">
+                                  KYB: ${escapeHtml(kybStatus)}
+                                </span>
                               </div>
                               <p class="mt-1 font-mono text-[11px] text-[#5C645E] break-all">
-                                ${escapeHtml(u.email || 'sin correo')} · ID: ${escapeHtml(u.id)}${u.created_at ? ` · Registro: ${escapeHtml(u.created_at.slice(0, 10))}` : ''}
+                                ${escapeHtml(u.email || 'sin correo')} · ID: ${escapeHtml(u.id)}${u.kyb_rif ? ` · RIF: ${escapeHtml(u.kyb_rif)}` : ''}${u.created_at ? ` · Registro: ${escapeHtml(u.created_at.slice(0, 10))}` : ''}
                               </p>
+                              ${
+                                u.kyb_runoppa_url || u.kyb_hierro_url
+                                  ? `<div class="mt-2 flex flex-wrap items-center gap-2">
+                                      ${
+                                        u.kyb_runoppa_url
+                                          ? `<button type="button" data-preview-kyb-doc="${escapeHtml(u.kyb_runoppa_url)}" data-preview-title="Constancia RUNOPPA / Tenencia · ${escapeHtml(u.email || u.id)}" class="px-2.5 py-1 rounded-lg bg-[#E9F2EC] text-[#1B4332] font-semibold text-[11px] hover:bg-[#D8EAE0] cursor-pointer">📄 Ver RUNOPPA / Tierra</button>`
+                                          : ''
+                                      }
+                                      ${
+                                        u.kyb_hierro_url
+                                          ? `<button type="button" data-preview-kyb-doc="${escapeHtml(u.kyb_hierro_url)}" data-preview-title="Registro de Hierro / Mercantil · ${escapeHtml(u.email || u.id)}" class="px-2.5 py-1 rounded-lg bg-[#E9F2EC] text-[#1B4332] font-semibold text-[11px] hover:bg-[#D8EAE0] cursor-pointer">📄 Ver Hierro / Mercantil</button>`
+                                          : ''
+                                      }
+                                    </div>`
+                                  : ''
+                              }
+                              ${u.kyb_notas ? `<p class="mt-1 text-[11px] text-red-700">Nota KYB: ${escapeHtml(u.kyb_notas)}</p>` : ''}
                             </div>
-                            <div class="flex items-center gap-2 shrink-0">
+                            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                              ${
+                                !isProtected && (u.kyb_runoppa_url || u.kyb_hierro_url || kybStatus !== 'NO_ENVIADO')
+                                  ? `
+                                    ${
+                                      kybStatus !== 'APROBADO'
+                                        ? `<button type="button" data-kyb-approve="${escapeHtml(u.id)}" data-user-label="${escapeHtml(u.email || u.nombre || u.id)}" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition cursor-pointer">✅ Aprobar Productor</button>`
+                                        : ''
+                                    }
+                                    ${
+                                      kybStatus !== 'RECHAZADO'
+                                        ? `<button type="button" data-kyb-reject="${escapeHtml(u.id)}" data-user-label="${escapeHtml(u.email || u.nombre || u.id)}" class="px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition cursor-pointer">❌ Rechazar</button>`
+                                        : ''
+                                    }
+                                  `
+                                  : ''
+                              }
                               ${
                                 isProtected
                                   ? `<span class="font-mono text-[10px] px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]">🔒 Protegido</span>`
@@ -1910,6 +1960,125 @@ export async function renderAdminView(container: HTMLElement): Promise<void> {
           'error',
         );
       }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-preview-kyb-doc]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const docUrl = btn.dataset.previewKybDoc || '';
+      const docTitle = btn.dataset.previewTitle || 'Documento Legal KYB';
+      if (!docUrl) return;
+      const isPdf = /^data:application\/pdf/i.test(docUrl) || /\.pdf(\?|$)/i.test(docUrl);
+      const modal = document.createElement('div');
+      modal.className =
+        'fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#14261D]/70 backdrop-blur-sm';
+      modal.innerHTML = `
+        <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+          <div class="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between gap-3">
+            <h4 class="text-sm font-bold text-[#1B4332] truncate">${escapeHtml(docTitle)}</h4>
+            <div class="flex items-center gap-2">
+              <a href="${escapeHtml(docUrl)}" download="recaudo-kyb" class="px-2.5 py-1 rounded-lg bg-[#E9F2EC] text-[#1B4332] text-xs font-bold hover:bg-[#D8EAE0]">⬇ Descargar</a>
+              <button type="button" data-close-kyb-preview class="w-7 h-7 rounded-full bg-stone-100 hover:bg-stone-200 text-xs font-bold cursor-pointer">✕</button>
+            </div>
+          </div>
+          <div class="p-4 overflow-auto flex-1 bg-stone-50 flex items-center justify-center">
+            ${
+              isPdf
+                ? `<iframe src="${escapeHtml(docUrl)}" class="w-full h-[65vh] rounded-xl border border-stone-200 bg-white"></iframe>`
+                : `<img src="${escapeHtml(docUrl)}" alt="${escapeHtml(docTitle)}" class="max-h-[68vh] w-auto rounded-xl border border-stone-200 shadow-sm" />`
+            }
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.querySelector('[data-close-kyb-preview]')?.addEventListener('click', () => modal.remove());
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.remove();
+      });
+    });
+  });
+
+  const handleKybDecision = async (
+    userId: string,
+    userLabel: string,
+    decision: 'APROBADO' | 'RECHAZADO',
+    btn: HTMLButtonElement,
+  ) => {
+    const session = appState.currentSession;
+    if (!session) return;
+    let kybNotas = '';
+    if (decision === 'RECHAZADO') {
+      const reason = window.prompt(
+        `Motivo del rechazo KYB para "${userLabel}" (visible al productor):`,
+        'Documentos ilegibles o RIF no coincide.',
+      );
+      if (reason === null) return;
+      kybNotas = reason.trim();
+    } else if (!window.confirm(`¿Aprobar Verificación Legal (KYB) de "${userLabel}"?`)) {
+      return;
+    }
+
+    btn.disabled = true;
+    try {
+      const token = btoa(
+        JSON.stringify({
+          email: session.email,
+          usuario_id: session.credentialId,
+          username: session.nombre,
+        }),
+      );
+      const res = await fetch('/api/admin-pqc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-User-Email': session.email,
+          'X-Actor-Email': session.email,
+          'X-User-Id': session.credentialId,
+          'X-User-Name': session.nombre,
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'review_kyb',
+          target_user_id: userId,
+          decision,
+          kyb_notas: kybNotas || undefined,
+          email: session.email,
+          usuario_id: session.credentialId,
+          username: session.nombre,
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'No se pudo actualizar el estado KYB.');
+      }
+      pushToast(
+        decision === 'APROBADO'
+          ? `Productor "${userLabel}" aprobado (KYB APROBADO).`
+          : `KYB rechazado para "${userLabel}".`,
+        decision === 'APROBADO' ? 'success' : 'info',
+      );
+      adminUsersLoaded = false;
+      await renderAdminView(container);
+    } catch (err) {
+      btn.disabled = false;
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  container.querySelectorAll<HTMLButtonElement>('[data-kyb-approve]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const userId = btn.dataset.kybApprove;
+      const userLabel = btn.dataset.userLabel || userId || '';
+      if (userId) void handleKybDecision(userId, userLabel, 'APROBADO', btn);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-kyb-reject]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const userId = btn.dataset.kybReject;
+      const userLabel = btn.dataset.userLabel || userId || '';
+      if (userId) void handleKybDecision(userId, userLabel, 'RECHAZADO', btn);
     });
   });
 }

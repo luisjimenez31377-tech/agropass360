@@ -71,6 +71,46 @@ interface FarmTeamMemberItem {
 }
 
 const ACCOUNTS_STORAGE_KEY = 'agropass360_local_accounts_v1';
+const MAX_KYB_FILE_BYTES = 2 * 1024 * 1024;
+
+async function readKybDocumentAsDataUrl(file: File): Promise<string> {
+  if (file.size > MAX_KYB_FILE_BYTES) {
+    throw new Error(`El archivo "${file.name}" supera el límite de 2 MB.`);
+  }
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  const isImage = file.type.startsWith('image/');
+  if (!isPdf && !isImage) {
+    throw new Error(`Formato no válido para "${file.name}". Usa una imagen (JPG/PNG/WebP) o PDF.`);
+  }
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error(`No se pudo leer el archivo "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+  if (isPdf || file.size <= 350 * 1024) {
+    return rawDataUrl;
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
 
 let lastProfileFeedback = '';
 let lastFpTestResult: { ok: boolean; text: string } | null = null;
@@ -289,8 +329,19 @@ export async function renderPerfilView(
             </div>
 
             <div>
-              <label class="block text-xs font-semibold text-[#5C645E] mb-1" id="upgrade-doc-label">Código Sanitario / Guía INSAI o RIF (Validación Documental)</label>
-              <input name="doc_ref" type="text" placeholder="Ej. J-40123456-7 o INSAI-2026-001" class="agro-input font-mono text-xs" />
+              <label class="block text-xs font-semibold text-[#5C645E] mb-1" id="upgrade-doc-label">RIF Legal (Ej. J-12345678-9 o V-12345678-9) *</label>
+              <input name="rif" type="text" required placeholder="Ej. J-40123456-7" class="agro-input font-mono text-xs uppercase" />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Constancia RUNOPPA / Tenencia de Tierra (Imagen o PDF) *</label>
+                <input name="kyb_runoppa_file" type="file" accept="image/*,.pdf,application/pdf" required class="agro-input text-[11px]" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-[#5C645E] mb-1">Registro de Hierro y Señales / Reg. Mercantil (Imagen o PDF) *</label>
+                <input name="kyb_hierro_file" type="file" accept="image/*,.pdf,application/pdf" required class="agro-input text-[11px]" />
+              </div>
             </div>
 
             <div class="flex flex-wrap justify-end gap-2 pt-2">
@@ -326,14 +377,24 @@ export async function renderPerfilView(
         const nextPlan = String(fd.get('plan_tier') || 'SEMILLA');
         const finca = String(fd.get('finca') || '').trim();
         const ubicacion = String(fd.get('ubicacion') || '').trim();
-        const docRef = String(fd.get('doc_ref') || '').trim();
+        const rifVal = String(fd.get('rif') || '').trim().toUpperCase();
+        const runoppaFile = fd.get('kyb_runoppa_file') as File | null;
+        const hierroFile = fd.get('kyb_hierro_file') as File | null;
+        if (!rifVal || !runoppaFile || runoppaFile.size === 0 || !hierroFile || hierroFile.size === 0) {
+          pushToast('Debes ingresar el RIF y adjuntar ambos recaudos legales (RUNOPPA y Registro de Hierro).', 'warning');
+          return;
+        }
         const submitBtn = overlay.querySelector<HTMLButtonElement>('#btn-submit-upgrade-modal');
         if (submitBtn) {
           submitBtn.disabled = true;
-          submitBtn.textContent = 'Activando perfil...';
+          submitBtn.textContent = 'Subiendo recaudos y activando...';
         }
 
         try {
+          const [kybRunoppaUrl, kybHierroUrl] = await Promise.all([
+            readKybDocumentAsDataUrl(runoppaFile),
+            readKybDocumentAsDataUrl(hierroFile),
+          ]);
           const res = await fetch('/api/empresa', {
             method: 'POST',
             headers: {
@@ -349,8 +410,10 @@ export async function renderPerfilView(
               ubicacion,
               entity_type: nextEntity,
               plan_tier: nextPlan === 'SEMILLA' ? 'SEMILLA' : (nextEntity === 'AGROINDUSTRIA' ? 'AGROINDUSTRIA_B2B' : 'SEMILLA'),
-              codigo_sanitario: nextEntity === 'FINCA' ? docRef || undefined : undefined,
-              rif: nextEntity === 'AGROINDUSTRIA' ? docRef || undefined : undefined,
+              rif: rifVal,
+              kyb_rif: rifVal,
+              kyb_runoppa_url: kybRunoppaUrl,
+              kyb_hierro_url: kybHierroUrl,
             }),
           });
           const payload = (await res.json()) as { ok?: boolean; error?: string };
@@ -363,8 +426,12 @@ export async function renderPerfilView(
             entityType: nextEntity,
             planTier: nextPlan === 'SEMILLA' ? 'SEMILLA' : session.planTier,
             rol: 'PRODUCTOR',
-            codigoSanitario: nextEntity === 'FINCA' ? docRef || undefined : undefined,
-            rif: nextEntity === 'AGROINDUSTRIA' ? docRef || undefined : undefined,
+            rif: rifVal,
+            kybStatus: 'PENDIENTE',
+            kybRif: rifVal,
+            kybRunoppaUrl,
+            kybHierroUrl,
+            kybNotas: null,
           });
           closeModal();
           if (nextPlan === 'FINCA_PRO' || nextPlan === 'HACIENDA_ULTRA' || nextPlan === 'AGROINDUSTRIA_B2B') {
@@ -775,6 +842,79 @@ export async function renderPerfilView(
         `
         }
       </section>
+
+      <!-- Bloque 0.4: Verificación Legal del Productor (KYB) -->
+      ${
+        session.rol !== 'SUPER_ADMIN'
+          ? (() => {
+              const kybStatus = (session.kybStatus ?? 'NO_ENVIADO').toUpperCase();
+              const kybRifActual = session.kybRif ?? rifActual ?? '';
+              const badgeCls =
+                kybStatus === 'APROBADO'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : kybStatus === 'PENDIENTE'
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : kybStatus === 'RECHAZADO'
+                      ? 'bg-red-100 text-red-800 border-red-300'
+                      : 'bg-stone-100 text-stone-700 border-stone-300';
+              return `
+                <section id="perfil-kyb-section" class="agro-card p-5 sm:p-6 space-y-4">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <span class="text-[11px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${badgeCls}">
+                        Verificación Legal KYB · ${escapeHtml(kybStatus)}
+                      </span>
+                      <h3 class="mt-2 text-lg font-bold text-[#1B4332]">Recaudos Legales del Productor (KYB)</h3>
+                      <p class="text-xs text-[#5C645E]">
+                        Requerido para emitir nuevos pasaportes y publicar lotes/ejemplares en la vitrina pública.
+                      </p>
+                    </div>
+                  </div>
+                  ${
+                    kybStatus === 'APROBADO'
+                      ? `<div class="rounded-2xl p-4 bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold">
+                          ✅ Tu unidad productiva cuenta con Verificación Legal KYB aprobada (RIF <span class="font-mono">${escapeHtml(kybRifActual || 'Registrado')}</span>). Tienes acceso completo para emitir pasaportes y publicar en vitrina.
+                        </div>`
+                      : `
+                        ${
+                          kybStatus === 'PENDIENTE'
+                            ? `<div class="rounded-2xl p-3.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                                ⏳ Tus recaudos están en revisión por <span class="font-mono">SUPER_ADMIN</span>. Mientras se aprueba, la emisión de pasaportes y publicación en vitrina permanecen bloqueadas.
+                              </div>`
+                            : kybStatus === 'RECHAZADO'
+                              ? `<div class="rounded-2xl p-3.5 bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
+                                  ❌ Verificación rechazada${session.kybNotas ? `: ${escapeHtml(session.kybNotas)}` : '.'} Corrige y vuelve a enviar tus documentos.
+                                </div>`
+                              : `<div class="rounded-2xl p-3.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                                  🔒 Completa tu RIF y adjunta ambos recaudos legales para habilitar la emisión de pasaportes y publicación en vitrina.
+                                </div>`
+                        }
+                        <form id="form-perfil-kyb" class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end p-4 rounded-2xl bg-[#F6F4EE] border border-[#E2DDD2]">
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">RIF (Ej. J-12345678-9 o V-...) *</label>
+                            <input name="kyb_rif" type="text" required value="${escapeHtml(kybRifActual)}" placeholder="J-40123456-7" class="agro-input font-mono text-xs uppercase" />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Constancia RUNOPPA / Tenencia (Img/PDF) *</label>
+                            <input name="kyb_runoppa_file" type="file" accept="image/*,.pdf,application/pdf" required class="agro-input text-[11px]" />
+                          </div>
+                          <div>
+                            <label class="block text-xs font-semibold text-[#5C645E] mb-1">Registro Hierro / Reg. Mercantil (Img/PDF) *</label>
+                            <input name="kyb_hierro_file" type="file" accept="image/*,.pdf,application/pdf" required class="agro-input text-[11px]" />
+                          </div>
+                          <div class="sm:col-span-3 flex justify-end">
+                            <button type="submit" id="btn-submit-perfil-kyb" class="agro-btn-primary text-xs">
+                              <span>📤 Enviar Recaudos KYB a Revisión</span>
+                            </button>
+                          </div>
+                        </form>
+                      `
+                  }
+                </section>
+              `;
+            })()
+          : ''
+      }
 
       <!-- Bloque 0.5: Planes y Suscripciones Condicionales según Perfil de Entidad -->
       <section class="agro-card p-5 sm:p-6 space-y-4">
@@ -1792,6 +1932,66 @@ export async function renderPerfilView(
         );
       }
     });
+  });
+
+  // Envío de Verificación Legal del Productor (KYB)
+  container.querySelector<HTMLFormElement>('#form-perfil-kyb')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formEl = e.currentTarget as HTMLFormElement;
+    const fd = new FormData(formEl);
+    const kybRif = String(fd.get('kyb_rif') || '').trim().toUpperCase();
+    const runoppaFile = fd.get('kyb_runoppa_file') as File | null;
+    const hierroFile = fd.get('kyb_hierro_file') as File | null;
+    if (!kybRif || kybRif.length < 6 || !runoppaFile || runoppaFile.size === 0 || !hierroFile || hierroFile.size === 0) {
+      pushToast('Ingresa un RIF válido y adjunta ambos documentos obligatorios (RUNOPPA y Registro de Hierro/Mercantil).', 'warning');
+      return;
+    }
+
+    const submitBtn = formEl.querySelector<HTMLButtonElement>('#btn-submit-perfil-kyb');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Subiendo recaudos KYB…';
+    }
+
+    try {
+      const [kybRunoppaUrl, kybHierroUrl] = await Promise.all([
+        readKybDocumentAsDataUrl(runoppaFile),
+        readKybDocumentAsDataUrl(hierroFile),
+      ]);
+      const res = await fetch('/api/empresa', {
+        method: 'POST',
+        headers: buildAuthHeaders(session, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          email: session.email,
+          actor_email: session.email,
+          usuario_id: session.credentialId,
+          kyb_submit: true,
+          kyb_rif: kybRif,
+          kyb_runoppa_url: kybRunoppaUrl,
+          kyb_hierro_url: kybHierroUrl,
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'No se pudieron guardar los recaudos KYB.');
+      }
+      updateActiveSession({
+        rif: kybRif,
+        kybStatus: 'PENDIENTE',
+        kybRif,
+        kybRunoppaUrl,
+        kybHierroUrl,
+        kybNotas: null,
+      });
+      pushToast('Recaudos KYB enviados. Quedan pendientes de aprobación por SUPER_ADMIN.', 'success');
+      void renderPerfilView(container, { skipHydrate: true });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '📤 Enviar Recaudos KYB a Revisión';
+      }
+    }
   });
 
   // Guardar Cambios de Perfil y Sincronizar con Turso (POST /api/empresa)

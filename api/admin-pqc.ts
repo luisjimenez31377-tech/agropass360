@@ -41,7 +41,7 @@ interface VercelResponseLike {
 }
 
 interface AdminPqcBody {
-  action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper' | 'delete_user';
+  action?: 'sign_demo' | 'simulate_replay' | 'simulate_tamper' | 'delete_user' | 'review_kyb';
   actor_email?: string;
   email?: string;
   usuario_id?: string;
@@ -49,6 +49,8 @@ interface AdminPqcBody {
   record_id?: string;
   record_tipo?: 'ANIMAL' | 'LOTE';
   target_user_id?: string;
+  decision?: 'APROBADO' | 'RECHAZADO';
+  kyb_notas?: string;
 }
 
 function cleanEnv(raw: string | undefined): string {
@@ -387,10 +389,24 @@ export default async function handler(
       }
 
       if (getAction === 'users') {
+        const kybAlters = [
+          `ALTER TABLE usuarios ADD COLUMN kyb_status TEXT DEFAULT 'NO_ENVIADO'`,
+          `ALTER TABLE usuarios ADD COLUMN kyb_rif TEXT`,
+          `ALTER TABLE usuarios ADD COLUMN kyb_runoppa_url TEXT`,
+          `ALTER TABLE usuarios ADD COLUMN kyb_hierro_url TEXT`,
+          `ALTER TABLE usuarios ADD COLUMN kyb_notas TEXT`,
+        ];
+        for (const stmt of kybAlters) {
+          await execSafeDelete(client, stmt, []);
+        }
+
         let rows: Array<Record<string, unknown>> = [];
         try {
           const usersRes = await client.execute({
-            sql: `SELECT id, email, nombre, rol, entity_type, plan_tier, email_verified, created_at
+            sql: `SELECT id, email, nombre, rol, entity_type, plan_tier, email_verified,
+                         COALESCE(kyb_status, 'NO_ENVIADO') AS kyb_status,
+                         kyb_rif, kyb_runoppa_url, kyb_hierro_url, kyb_notas,
+                         created_at
                   FROM usuarios
                   ORDER BY created_at DESC
                   LIMIT 200`,
@@ -416,6 +432,11 @@ export default async function handler(
           entity_type: r.entity_type ? String(r.entity_type) : null,
           plan_tier: r.plan_tier ? String(r.plan_tier) : null,
           email_verified: Number(r.email_verified ?? 0),
+          kyb_status: r.kyb_status ? String(r.kyb_status) : 'NO_ENVIADO',
+          kyb_rif: r.kyb_rif ? String(r.kyb_rif) : null,
+          kyb_runoppa_url: r.kyb_runoppa_url ? String(r.kyb_runoppa_url) : null,
+          kyb_hierro_url: r.kyb_hierro_url ? String(r.kyb_hierro_url) : null,
+          kyb_notas: r.kyb_notas ? String(r.kyb_notas) : null,
           created_at: String(r.created_at ?? ''),
         }));
 
@@ -863,6 +884,67 @@ export default async function handler(
         ok: true,
         deleted_user_id: targetId,
         deleted_email: targetEmail,
+      });
+      return;
+    }
+
+    // ========================================================================
+    // POST action: "review_kyb" — Aprobar o rechazar Verificación Legal (KYB)
+    // ========================================================================
+    if (action === 'review_kyb') {
+      const targetUserId = sanitizeText(body.target_user_id, 128);
+      const decision = String(body.decision ?? '').trim().toUpperCase();
+      const kybNotas = sanitizeText(body.kyb_notas, 400) || null;
+      if (!targetUserId || (decision !== 'APROBADO' && decision !== 'RECHAZADO')) {
+        res.status(400).json({
+          ok: false,
+          error: 'Se requieren `target_user_id` y `decision` (APROBADO | RECHAZADO).',
+        });
+        return;
+      }
+
+      const kybAlters = [
+        `ALTER TABLE usuarios ADD COLUMN kyb_status TEXT DEFAULT 'NO_ENVIADO'`,
+        `ALTER TABLE usuarios ADD COLUMN kyb_rif TEXT`,
+        `ALTER TABLE usuarios ADD COLUMN kyb_runoppa_url TEXT`,
+        `ALTER TABLE usuarios ADD COLUMN kyb_hierro_url TEXT`,
+        `ALTER TABLE usuarios ADD COLUMN kyb_notas TEXT`,
+      ];
+      for (const stmt of kybAlters) {
+        await execSafeDelete(client, stmt, []);
+      }
+
+      const nowIso = new Date().toISOString();
+      const upd = await client.execute({
+        sql: `UPDATE usuarios
+              SET kyb_status = ?,
+                  kyb_notas = ?,
+                  updated_at = ?
+              WHERE id = ?`,
+        args: [decision, kybNotas, nowIso, targetUserId],
+      });
+
+      if (upd.rowsAffected === 0) {
+        res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+        return;
+      }
+
+      await logApiAuditEvent(client, {
+        endpoint: '/api/admin-pqc',
+        method: 'POST',
+        actor_email: actorEmail,
+        status_code: 200,
+        latency_ms: performance.now() - tStart,
+        event_type: decision === 'APROBADO' ? 'KYB_APPROVED' : 'KYB_REJECTED',
+        severity: decision === 'APROBADO' ? 'SUCCESS' : 'WARNING',
+        detail: `KYB ${decision} para usuario ${targetUserId}${kybNotas ? ` (${kybNotas})` : ''}.`,
+      });
+
+      res.status(200).json({
+        ok: true,
+        target_user_id: targetUserId,
+        kyb_status: decision,
+        kyb_notas: kybNotas,
       });
       return;
     }
